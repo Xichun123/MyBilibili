@@ -135,3 +135,133 @@ func TestStoreSyncExcludesSecretsAndPersistsWebDAVConfig(t *testing.T) {
 		t.Fatalf("expected cloud favorite to be applied")
 	}
 }
+
+func TestMergeSamePlaylistConcurrentEditsNoOverwrite(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	trackA := bilibili.Track{BVID: "BV1AAA", CID: 1, Title: "Song A"}
+	trackZ := bilibili.Track{BVID: "BV1ZZZ", CID: 9, Title: "Song Z"}
+	trackX := bilibili.Track{BVID: "BV1XXX", CID: 2, Title: "Mac Added X"}
+	trackY := bilibili.Track{BVID: "BV1YYY", CID: 3, Title: "Android Added Y"}
+
+	// 设备 A（本地）离线往同一歌单 p1 新增 X（10:05）
+	local := SyncPayload{
+		UpdatedAt: t0.Add(5 * time.Minute),
+		Playlists: []Playlist{
+			{
+				ID:            "p1",
+				Name:          "通勤歌单",
+				NameUpdatedAt: t0,
+				CreatedAt:     t0,
+				UpdatedAt:     t0.Add(5 * time.Minute),
+				Tracks:        []bilibili.Track{trackA, trackZ, trackX},
+				TrackAdded: map[string]time.Time{
+					trackA.Key(): t0,
+					trackZ.Key(): t0,
+					trackX.Key(): t0.Add(5 * time.Minute),
+				},
+			},
+		},
+	}
+
+	// 设备 B（云端）离线往同一歌单 p1 新增 Y（10:10）、改名（10:11）、删除 Z（10:12）
+	remote := SyncPayload{
+		UpdatedAt: t0.Add(12 * time.Minute),
+		Playlists: []Playlist{
+			{
+				ID:            "p1",
+				Name:          "通勤精选",
+				NameUpdatedAt: t0.Add(11 * time.Minute),
+				CreatedAt:     t0,
+				UpdatedAt:     t0.Add(12 * time.Minute),
+				Tracks:        []bilibili.Track{trackA, trackY},
+				TrackAdded: map[string]time.Time{
+					trackA.Key(): t0,
+					trackZ.Key(): t0,
+					trackY.Key(): t0.Add(10 * time.Minute),
+				},
+				TrackRemoved: map[string]time.Time{
+					trackZ.Key(): t0.Add(12 * time.Minute),
+				},
+			},
+		},
+	}
+
+	merged := MergeSyncPayloads(local, remote)
+	if len(merged.Playlists) != 1 {
+		t.Fatalf("expected 1 merged playlist, got %d", len(merged.Playlists))
+	}
+	pl := merged.Playlists[0]
+	if pl.Name != "通勤精选" {
+		t.Fatalf("expected newer playlist name '通勤精选', got %q", pl.Name)
+	}
+	// 核心断言：X（较早改的 Mac）与 Y（较晚改的 Android）必须双双保留，且 Z 因 10:12 的移除墓碑被删掉
+	if len(pl.Tracks) != 3 ||
+		pl.Tracks[0].Key() != trackA.Key() ||
+		pl.Tracks[1].Key() != trackX.Key() ||
+		pl.Tracks[2].Key() != trackY.Key() {
+		t.Fatalf("expected tracks [A, X, Y] without overwrite, got %+v", pl.Tracks)
+	}
+
+	// 再次在 10:15 重新把 Z 加回歌单，合并后 Z 应能正常恢复
+	reAdded := SyncPayload{
+		UpdatedAt: t0.Add(15 * time.Minute),
+		Playlists: []Playlist{
+			{
+				ID:            "p1",
+				Name:          "通勤精选",
+				NameUpdatedAt: t0.Add(11 * time.Minute),
+				CreatedAt:     t0,
+				UpdatedAt:     t0.Add(15 * time.Minute),
+				Tracks:        []bilibili.Track{trackA, trackX, trackY, trackZ},
+				TrackAdded: map[string]time.Time{
+					trackA.Key(): t0,
+					trackX.Key(): t0.Add(5 * time.Minute),
+					trackY.Key(): t0.Add(10 * time.Minute),
+					trackZ.Key(): t0.Add(15 * time.Minute),
+				},
+			},
+		},
+	}
+	merged2 := MergeSyncPayloads(merged, reAdded)
+	if len(merged2.Playlists[0].Tracks) != 4 || merged2.Playlists[0].Tracks[3].Key() != trackZ.Key() {
+		t.Fatalf("expected re-added track Z to revive, got %+v", merged2.Playlists[0].Tracks)
+	}
+
+	// 等价判断：同一份快照仅 UpdatedAt 不同时应判定等价，避免冗余云端写入
+	copyPayload := merged2
+	copyPayload.UpdatedAt = t0.Add(99 * time.Minute)
+	if !SyncPayloadsEqual(merged2, copyPayload) {
+		t.Fatalf("expected identical payloads with different UpdatedAt to be equal")
+	}
+}
+
+func TestMergeHistoryChronologicalOrder(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	trackA := bilibili.Track{BVID: "BV1A", CID: 1, Title: "First"}
+	trackB := bilibili.Track{BVID: "BV1B", CID: 2, Title: "Second"}
+	trackC := bilibili.Track{BVID: "BV1C", CID: 3, Title: "Third"}
+
+	local := SyncPayload{
+		UpdatedAt: t0.Add(3 * time.Minute),
+		History:   []bilibili.Track{trackC, trackA},
+		HistoryUpdated: map[string]time.Time{
+			trackA.Key(): t0.Add(1 * time.Minute),
+			trackC.Key(): t0.Add(3 * time.Minute),
+		},
+	}
+	remote := SyncPayload{
+		UpdatedAt: t0.Add(2 * time.Minute),
+		History:   []bilibili.Track{trackB},
+		HistoryUpdated: map[string]time.Time{
+			trackB.Key(): t0.Add(2 * time.Minute),
+		},
+	}
+
+	merged := MergeSyncPayloads(local, remote)
+	if len(merged.History) != 3 ||
+		merged.History[0].Key() != trackC.Key() ||
+		merged.History[1].Key() != trackB.Key() ||
+		merged.History[2].Key() != trackA.Key() {
+		t.Fatalf("expected history order [C, B, A], got %+v", merged.History)
+	}
+}

@@ -101,10 +101,11 @@ type App struct {
 	webdavUsername  string
 	webdavPassword  string
 	webdavRemoteDir string
-	webdavAutoSync  bool
-	webdavBusy      bool
-	webdavStatus    string
-	webdavStatusErr bool
+	webdavAutoSync    bool
+	webdavBusy        bool
+	webdavPendingSync bool
+	webdavStatus      string
+	webdavStatusErr   bool
 	autoSyncMu      sync.Mutex
 	autoSyncTimer   *time.Timer
 
@@ -489,10 +490,15 @@ func (a *App) RunWebDAVSync(mode string, quiet bool) {
 
 	a.dataMu.Lock()
 	if a.webdavBusy {
+		// 同步进行期间收到新的双向同步请求时标记补同步，待本轮结束后自动续跑，避免改动被丢弃
+		if mode == "" || mode == "sync" {
+			a.webdavPendingSync = true
+		}
 		a.dataMu.Unlock()
 		return
 	}
 	a.webdavBusy = true
+	a.webdavPendingSync = false
 	a.webdavStatus = "正在执行" + actionLabel + "…"
 	a.webdavStatusErr = false
 	a.dataMu.Unlock()
@@ -516,6 +522,8 @@ func (a *App) RunWebDAVSync(mode string, quiet bool) {
 
 		a.dataMu.Lock()
 		a.webdavBusy = false
+		needFollowUp := a.webdavPendingSync
+		a.webdavPendingSync = false
 		if err != nil {
 			a.webdavStatus = err.Error()
 			a.webdavStatusErr = true
@@ -530,6 +538,9 @@ func (a *App) RunWebDAVSync(mode string, quiet bool) {
 			a.invalidate()
 		} else {
 			a.showToast(msg)
+		}
+		if needFollowUp && err == nil {
+			a.RunWebDAVSync("sync", true)
 		}
 	}()
 }

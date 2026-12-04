@@ -56,28 +56,19 @@ func TestAppViewNavigationAndPlaylistFlow(t *testing.T) {
 	if err := tt.Click("132K 标准"); err != nil {
 		t.Fatalf("click 132K 标准: %v", err)
 	}
-	if err := tt.Click("已隐藏（点击开启）"); err != nil {
-		t.Fatalf("click MV lyrics toggle: %v", err)
+	if err := tt.Click("原视频（MV）叠加歌词"); err != nil {
+		t.Fatalf("click MV lyrics switch: %v", err)
 	}
-	if !tt.HasText("已开启（点击隐藏）") {
-		t.Fatalf("expected MV lyrics toggle to update to 已开启（点击隐藏）")
+	if err := tt.Click("桌面悬浮歌词"); err != nil {
+		t.Fatalf("click desk lyrics switch: %v", err)
 	}
-	if err := tt.Click("开启桌面歌词"); err != nil {
-		t.Fatalf("click 开启桌面歌词: %v", err)
-	}
-	if !tt.HasText("关闭桌面歌词") {
-		t.Fatalf("expected desk lyrics toggle to update to 关闭桌面歌词")
-	}
-	tt.Scroll(600, 400, 0, 480)
+	tt.Scroll(600, 400, 0, 640)
 	tt.Frame()
 	if err := tt.Click("2 GB"); err != nil {
 		t.Fatalf("click 2 GB cache cap: %v", err)
 	}
-	if err := tt.Click("开启自动同步"); err != nil {
-		t.Fatalf("click 开启自动同步: %v", err)
-	}
-	if !tt.HasText("已开启自动同步") {
-		t.Fatalf("expected WebDAV auto-sync toggle to update to 已开启自动同步")
+	if err := tt.Click("WebDAV 自动同步"); err != nil {
+		t.Fatalf("click WebDAV auto-sync switch: %v", err)
 	}
 
 	// 4. 切换到 B 站收藏页（游客态应显示扫码登录引导）

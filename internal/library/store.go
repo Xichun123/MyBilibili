@@ -13,12 +13,16 @@ import (
 )
 
 // Playlist 表示一个本地自建或从 B 站导入的歌单。
+// 歌单内单曲按 LWW-Element-Set 维护增删时间戳，确保多端离线同时修改同一歌单时互不覆盖。
 type Playlist struct {
-	ID        string           `json:"id"`
-	Name      string           `json:"name"`
-	CreatedAt time.Time        `json:"created_at"`
-	UpdatedAt time.Time        `json:"updated_at,omitempty"`
-	Tracks    []bilibili.Track `json:"tracks"`
+	ID            string               `json:"id"`
+	Name          string               `json:"name"`
+	NameUpdatedAt time.Time            `json:"name_updated_at,omitempty"`
+	CreatedAt     time.Time            `json:"created_at"`
+	UpdatedAt     time.Time            `json:"updated_at,omitempty"`
+	Tracks        []bilibili.Track     `json:"tracks"`
+	TrackAdded    map[string]time.Time `json:"track_added,omitempty"`
+	TrackRemoved  map[string]time.Time `json:"track_removed,omitempty"`
 }
 
 // WebDAVConfig 保存设备本地的 WebDAV 同步连接配置（不会上传到云端）。
@@ -66,6 +70,7 @@ type State struct {
 	Playlists          []Playlist           `json:"playlists"`
 	DeletedPlaylists   map[string]time.Time `json:"deleted_playlists,omitempty"`
 	History            []bilibili.Track     `json:"history"`
+	HistoryUpdated     map[string]time.Time `json:"history_updated,omitempty"`
 	SearchHistory      []string             `json:"search_history,omitempty"`
 	LyricOffsets       map[string]float64   `json:"lyric_offsets"`
 	LyricOffsetUpdated map[string]time.Time `json:"lyric_offset_updated,omitempty"`
@@ -111,6 +116,7 @@ func Open(path string) (*Store, error) {
 			FavoriteUpdated:    make(map[string]time.Time),
 			FavoriteRemoved:    make(map[string]time.Time),
 			DeletedPlaylists:   make(map[string]time.Time),
+			HistoryUpdated:     make(map[string]time.Time),
 			LyricOffsets:       make(map[string]float64),
 			LyricOffsetUpdated: make(map[string]time.Time),
 			ThemeMode:          "dark",
@@ -162,11 +168,22 @@ func (s *Store) ensureMapsLocked() {
 	if s.state.DeletedPlaylists == nil {
 		s.state.DeletedPlaylists = make(map[string]time.Time)
 	}
+	if s.state.HistoryUpdated == nil {
+		s.state.HistoryUpdated = make(map[string]time.Time)
+	}
 	if s.state.LyricOffsets == nil {
 		s.state.LyricOffsets = make(map[string]float64)
 	}
 	if s.state.LyricOffsetUpdated == nil {
 		s.state.LyricOffsetUpdated = make(map[string]time.Time)
+	}
+	for i := range s.state.Playlists {
+		if s.state.Playlists[i].TrackAdded == nil {
+			s.state.Playlists[i].TrackAdded = make(map[string]time.Time)
+		}
+		if s.state.Playlists[i].TrackRemoved == nil {
+			s.state.Playlists[i].TrackRemoved = make(map[string]time.Time)
+		}
 	}
 }
 
@@ -305,6 +322,8 @@ func (s *Store) History() []bilibili.Track {
 // RecordHistory 将曲目记入最近播放列表头部并去重，最多保留 100 条。
 func (s *Store) RecordHistory(track bilibili.Track) error {
 	s.mu.Lock()
+	s.ensureMapsLocked()
+	now := time.Now().UTC()
 	key := track.Key()
 	filtered := make([]bilibili.Track, 0, len(s.state.History)+1)
 	filtered = append(filtered, track)
@@ -318,7 +337,10 @@ func (s *Store) RecordHistory(track bilibili.Track) error {
 		}
 	}
 	s.state.History = filtered
-	s.state.LibraryUpdatedAt = time.Now().UTC()
+	if key != "" {
+		s.state.HistoryUpdated[key] = now
+	}
+	s.state.LibraryUpdatedAt = now
 	err := s.saveLocked()
 	s.mu.Unlock()
 	return err
@@ -368,10 +390,16 @@ func (s *Store) Playlists() []Playlist {
 	defer s.mu.RUnlock()
 	out := make([]Playlist, len(s.state.Playlists))
 	for i, pl := range s.state.Playlists {
-		pl.Tracks = append([]bilibili.Track(nil), pl.Tracks...)
-		out[i] = pl
+		out[i] = clonePlaylist(pl)
 	}
 	return out
+}
+
+func clonePlaylist(pl Playlist) Playlist {
+	pl.Tracks = append([]bilibili.Track(nil), pl.Tracks...)
+	pl.TrackAdded = cloneTimeMap(pl.TrackAdded)
+	pl.TrackRemoved = cloneTimeMap(pl.TrackRemoved)
+	return pl
 }
 
 func (s *Store) CreatePlaylist(name string, initialTracks []bilibili.Track) (Playlist, error) {
@@ -382,12 +410,28 @@ func (s *Store) CreatePlaylist(name string, initialTracks []bilibili.Track) (Pla
 	s.mu.Lock()
 	s.ensureMapsLocked()
 	now := time.Now().UTC()
+	added := make(map[string]time.Time, len(initialTracks))
+	tracks := make([]bilibili.Track, 0, len(initialTracks))
+	for _, tr := range initialTracks {
+		k := tr.Key()
+		if k == "" {
+			continue
+		}
+		if _, dup := added[k]; dup {
+			continue
+		}
+		tracks = append(tracks, tr)
+		added[k] = now
+	}
 	pl := Playlist{
-		ID:        fmt.Sprintf("pl_%d", now.UnixNano()),
-		Name:      name,
-		CreatedAt: now,
-		UpdatedAt: now,
-		Tracks:    append([]bilibili.Track(nil), initialTracks...),
+		ID:            fmt.Sprintf("pl_%d", now.UnixNano()),
+		Name:          name,
+		NameUpdatedAt: now,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Tracks:        tracks,
+		TrackAdded:    added,
+		TrackRemoved:  make(map[string]time.Time),
 	}
 	s.state.Playlists = append(s.state.Playlists, pl)
 	delete(s.state.DeletedPlaylists, pl.ID)
@@ -397,12 +441,14 @@ func (s *Store) CreatePlaylist(name string, initialTracks []bilibili.Track) (Pla
 	if err == nil {
 		s.notifyLibraryChanged()
 	}
-	return pl, err
+	return clonePlaylist(pl), err
 }
 
 func (s *Store) AddTrackToPlaylist(playlistID string, track bilibili.Track) error {
 	s.mu.Lock()
+	s.ensureMapsLocked()
 	now := time.Now().UTC()
+	key := track.Key()
 	changed := false
 	found := false
 	for i := range s.state.Playlists {
@@ -412,13 +458,16 @@ func (s *Store) AddTrackToPlaylist(playlistID string, track bilibili.Track) erro
 		found = true
 		dup := false
 		for _, existing := range s.state.Playlists[i].Tracks {
-			if existing.Key() == track.Key() {
+			if existing.Key() == key {
 				dup = true
 				break
 			}
 		}
 		if !dup {
 			s.state.Playlists[i].Tracks = append(s.state.Playlists[i].Tracks, track)
+			if key != "" {
+				s.state.Playlists[i].TrackAdded[key] = now
+			}
 			s.state.Playlists[i].UpdatedAt = now
 			s.state.LibraryUpdatedAt = now
 			changed = true
@@ -442,6 +491,7 @@ func (s *Store) AddTrackToPlaylist(playlistID string, track bilibili.Track) erro
 
 func (s *Store) RemoveTrackFromPlaylist(playlistID, trackKey string) error {
 	s.mu.Lock()
+	s.ensureMapsLocked()
 	now := time.Now().UTC()
 	changed := false
 	for i := range s.state.Playlists {
@@ -452,6 +502,9 @@ func (s *Store) RemoveTrackFromPlaylist(playlistID, trackKey string) error {
 		for j, t := range tracks {
 			if t.Key() == trackKey {
 				s.state.Playlists[i].Tracks = append(tracks[:j], tracks[j+1:]...)
+				if trackKey != "" {
+					s.state.Playlists[i].TrackRemoved[trackKey] = now
+				}
 				s.state.Playlists[i].UpdatedAt = now
 				s.state.LibraryUpdatedAt = now
 				changed = true

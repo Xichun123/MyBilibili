@@ -53,7 +53,17 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 				Angle: 180,
 			})
 		})
-		ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Children(func() {
+		fgCol := ui.Column(c.Key("desk-np-fg")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+		if !a.isHeadless {
+			entered := ui.Local(fgCol, "np-enter", func() bool { return false })
+			pose := ui.Pose{}
+			if !*entered {
+				pose, *entered = ui.Pose{Y: 20, Scale: 0.985, Fade: 0.4}, true
+				c.Invalidate()
+			}
+			fgCol.AnimatePose(pose, ui.Animation{Spring: vaulSheetSpring})
+		}
+		fgCol.Children(func() {
 			// 顶栏（兼做窗口拖拽区，自动避让 macOS 红黄绿交通灯与 Windows/Linux 窗口按钮）
 			ui.Row(c).FillWidth().Height(topBarH).Padding(0, topRight, 0, topLeft).Justify(ui.SpaceBetween).AlignItems(ui.Center).DragWindow().Children(func() {
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
@@ -95,20 +105,20 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 						}
 
 						if snap.Track.TotalPages > 1 {
-							if pillBadge(c.Key("np-detail"), fmt.Sprintf("%dP 分集", snap.Track.TotalPages), "查看全部视频分 P", false, textMain, colorInk) {
+							if glassPill(c.Key("np-detail"), fmt.Sprintf("%dP 分集", snap.Track.TotalPages), "查看全部视频分 P", false) {
 								a.nowPlayingOpen = false
 								a.OpenVideoDetail(snap.Track.BVID)
 							}
 						}
 
-						if pillBadge(c.Key("np-mv-cover"), "封面小窗", "在封面位置播放原视频", snap.VideoMode == player.VideoCover, textMain, colorInk) {
+						if glassPill(c.Key("np-mv-cover"), "封面小窗", "在封面位置播放原视频", snap.VideoMode == player.VideoCover) {
 							if snap.VideoMode == player.VideoCover {
 								a.setVideoModeWithWindow(player.VideoOff)
 							} else {
 								a.setVideoModeWithWindow(player.VideoCover)
 							}
 						}
-						if pillBadge(c.Key("np-mv-open"), "原视频 MV", "剧场模式看原视频 (M)", false, textMain, colorInk) {
+						if glassPill(c.Key("np-mv-open"), "原视频 MV", "剧场模式看原视频 (M)", false) {
 							a.setVideoModeWithWindow(player.VideoTheater)
 						}
 					}
@@ -120,8 +130,12 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 				// 左栏
 				ui.Column(c).Width(410).FillHeight().Justify(ui.Center).AlignItems(ui.Center).Gap(18).Children(func() {
 					// 封面位 / 内嵌小窗视频槽位
-					coverBox := ui.Box(c).Width(360).Height(248).Radius(16).Clip().Background(ui.Hex("#14151a")).
-						Shadow(0, 16, 40, 0, ui.RGBA(0, 0, 0, 0.48))
+					covKey := "desk-np-cover-empty"
+					if snap.Track != nil {
+						covKey = "desk-np-cover-" + snap.Track.Key()
+					}
+					coverBox := ui.Box(c.Key(covKey)).Width(360).Height(248).Radius(18).Clip().Background(ui.Hex("#14151a")).
+						Shadow(0, 18, 44, 0, ui.RGBA(0, 0, 0, 0.50))
 					coverBox.Children(func() {
 						if snap.VideoMode == player.VideoCover && vp != nil {
 							vp.Render(c.Key("cover-video"))
@@ -148,12 +162,8 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 									a.setVideoModeWithWindow(player.VideoOff)
 								}
 							})
-						} else if coverBmp != nil {
-							ui.Image(c, coverBmp).Fill().Fit(ui.Cover)
 						} else {
-							ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-								ui.Text(c, "♪").FontSize(56).TextColor(pal.Accent)
-							})
+							renderFadeCover(c, coverBox, coverBmp, 56, npPal.Accent)
 						}
 					})
 
@@ -217,7 +227,7 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 						if iconButton(c.Key("np-prev"), iconPrev, 22, textMain, "上一首").Clicked() {
 							a.player.Previous()
 						}
-						if playButton(c.Key("np-play"), snap.Playing, 28, textMain).Clicked() {
+						if deskHeroPlayButton(c.Key("np-play"), snap.Playing).Clicked() {
 							a.player.TogglePlayPause()
 						}
 						if iconButton(c.Key("np-next"), iconNext, 22, textMain, "下一首").Clicked() {
@@ -240,31 +250,34 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 				// 右栏：自动居中滚动歌词 & 待播队列
 				ui.Column(c).Grow(1).FillHeight().Gap(12).Children(func() {
 					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							if pillBadge(c.Key("np-tab-lrc"), "歌词", "显示滚动歌词", a.nowPlayingTab == 0, textMain, colorInk) {
-								a.nowPlayingTab = 0
-							}
-							if pillBadge(c.Key("np-tab-q"), fmt.Sprintf("待播队列 (%d)", len(snap.Queue)), "显示待播队列", a.nowPlayingTab == 1, textMain, colorInk) {
-								a.nowPlayingTab = 1
-							}
-						})
+						deskSpringSegmented(
+							c,
+							"np-right-tab",
+							[]string{"歌词", fmt.Sprintf("待播队列 (%d)", len(snap.Queue))},
+							a.nowPlayingTab,
+							npPal,
+							true,
+							func(idx int) { a.nowPlayingTab = idx },
+							"显示滚动歌词",
+							"显示待播队列",
+						).Width(236)
 
 						if a.nowPlayingTab == 0 && snap.Track != nil {
 							a.dataMu.RLock()
 							off := a.lyricOffset
 							a.dataMu.RUnlock()
 							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-								if pillBadge(c.Key("lrc-minus"), "-0.5s", "歌词提前 0.5 秒 ([)", false, textSub, colorInk) {
+								if glassPill(c.Key("lrc-minus"), "-0.5s", "歌词提前 0.5 秒 ([)", false) {
 									a.AdjustLyricOffset(-0.5)
 								}
 								ui.Text(c, fmt.Sprintf("%+.1fs", off)).FontSize(11).FontFeatures("tnum").TextColor(textMuted).NoWrap()
-								if pillBadge(c.Key("lrc-plus"), "+0.5s", "歌词延后 0.5 秒 (])", false, textSub, colorInk) {
+								if glassPill(c.Key("lrc-plus"), "+0.5s", "歌词延后 0.5 秒 (])", false) {
 									a.AdjustLyricOffset(0.5)
 								}
-								if pillBadge(c.Key("lrc-bili-sub"), "B站字幕", "切换为 B 站原视频自带字幕", false, textSub, colorInk) {
+								if glassPill(c.Key("lrc-bili-sub"), "B站字幕", "切换为 B 站原视频自带字幕", false) {
 									a.SwitchToBilibiliSubtitle()
 								}
-								if pillBadge(c.Key("lrc-manual"), "手搜歌词", "手动搜索并更换歌词", false, textSub, colorInk) {
+								if glassPill(c.Key("lrc-manual"), "手搜歌词", "手动搜索并更换歌词", false) {
 									q := cleanLyricQuery(*snap.Track)
 									a.lyricSearchInput = q
 									a.lyricModalOpen = true

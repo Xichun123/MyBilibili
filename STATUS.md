@@ -11,10 +11,16 @@
 - [x] `internal/bilibili`：访客预热、WBI 签名、扫码登录与持久化、搜索/推荐/详情分P/收藏夹/合集/DASH 流与字幕（含真实接口实测）
 - [x] `internal/dashhls` + `internal/player`：平台抽象播放引擎、纯音频流式解码与 403 续播、本地零重封装纯视频虚拟 HLS 代理（按当前音频进度预热对应分片），采用「纯音频常驻主时钟 + 静音视频画轨自动对齐」架构实现纯音频 ↔ 原视频零音频中断切换（含竞态检查与真流实测）
 - [x] `internal/cache`：128KB 磁盘分片缓存（坏块自愈 + 可配置上限 LRU 自动淘汰）与手动固定离线下载（永不自动清理，无网直接解码本地音频）
-- [x] `internal/library` + `internal/lyrics` + `internal/webdav`：本地歌单/持久化、标题清洗、网易云/LRCLIB/B站字幕多源歌词与偏移校准，以及基于时间戳与删除墓碑的 WebDAV 多端双向合并同步（含自动防抖同步，绝不上传 B 站登录态与密码）
+- [x] `internal/library` + `internal/lyrics` + `internal/webdav`：本地歌单/持久化、标题清洗、网易云/LRCLIB/B站字幕多源歌词与偏移校准，以及防覆盖 WebDAV 多端双向合并同步（歌单内单曲 LWW-Element-Set 增删时间戳、最近播放按单曲播放时间排序、HTTP ETag `If-Match`/`If-None-Match` 乐观锁 + 412 自动重拉合并重试、等价快照跳过冗余上传、同步期间新改动自动排队补同步，绝不上传 B 站登录态与密码）
 - [x] `internal/app`：
   - 全面对齐 MySpotify 的中性灰视觉与 Oklch 强调色、24×24 矢量图标集、弹簧播放/暂停按钮、自绘丝滑进度条、竖直弹出音量面板（支持滚轮调节）
   - 全屏播放页自动居中平滑滚动歌词、剧场/全屏原视频模式下鼠标静置 3 秒自动淡出控件并隐藏指针
+  - 桌面端视觉与原生动效同步升级（融合 Vaul、Motion Primitives、Sonner 与去边框分层设计语言）：
+    - 重构深浅双主题色板（深色黑曜石三层表面 `#0F1014 / #15161B / #1B1C24`，浅色浅雾画布 `#F4F5F8` 配纯白柔和阴影浮卡），去掉生硬 1px 盒框；侧边栏改为清爽无边框色块胶囊并带平滑悬停过渡
+    - 全站引入桌面端弹簧滑动分段控件（B 站收藏与合集三栏、登录弹窗、播放页毛玻璃「歌词 / 待播队列」、设置页音质/缓存/第二行歌词切换）、封面 280ms 柔和淡入（`renderFadeCover`）与发现页卡片悬停浮现播放圆钮
+    - 右侧待播队列抽屉升级为全窗遮罩 + Vaul 弹簧滑入（含小封面缩略图与点击空白关闭），登录 / 手搜歌词 / 加歌单弹窗接入弹簧缩放淡入与遮罩关闭；桌面端 Sonner 提示改置底部居中避开标题栏与控件，并区分成功/报错语义色
+    - 桌面版「外观与设置」重整为 macOS 系统设置风格分组页：三列迷你桌面窗口主题预览卡、可视化双色存储占用进度条、原生弹簧拨动开关、紧凑字号步进器、WebDAV 绿色成功状态提示及双列键帽快捷键速查卡
+    - 全屏正在播放页统一无边框毛玻璃胶囊按钮与居中白色圆形主播放/暂停按钮
   - 独立透明置顶桌面悬浮歌词窗（不抢焦点、悬停拖拽与播控、锁定后鼠标穿透并保留中央解锁热区）
   - 左侧栏「离线下载」管理页与设置页缓存上限/清理、桌面歌词开关与字号设置、默认偏好音质与原视频（MV）叠加歌词开关、WebDAV 多端同步配置
   - 底部播放条与全屏正在播放页左上角音质标均支持点击展开音质切换弹窗，可查看当前曲目全部可用档位（含 Hi-Res 无损 / 192K 高品质 / 132K 标准 / 64K 流畅）并在当前进度无缝切流
@@ -50,7 +56,7 @@
   - Go 静态检查与单元测试：`go vet ./... && go test -v -count=1 ./...` 全部通过（覆盖缓存读写/LRU 淘汰/固定下载、多端曲库合并、本地 WebDAV 测试服务双向同步与 401 鉴权、持久化、播放器、歌词、无头 UI 交互）。
   - B 站真实接口与流媒体联调：`MYBILI_LIVE=1 go test -v -count=1 ./internal/bilibili ./internal/dashhls ./internal/player ./internal/lyrics` 全部通过（实时搜索 23 条、真实 192K DASH `.m4s` 20 秒连续解码与 30 秒跳转、99 行虚拟 HLS 清单、66 行网易云同步歌词）。
   - macOS 原生构建与冒烟：`go tool mygo build` 生成 `MyBilibili.app` 与 DMG，`MYBILI_SMOKE_EXIT=1` 实机启动并干净退出通过。
-  - macOS 真窗口 E2E 回归：`e2e doctor` 全绿，`CI=1 E2E_TELEMETRY_DISABLED=1 npx e2e run` 全部真窗口用例通过（覆盖单行多小时时长高度断言、切页自动回顶、底部栏与正在播放页音质切换弹窗、以及 MV 剧场叠加歌词默认关闭与开关切换）。
+  - macOS 真窗口 E2E 与视觉巡检：`CI=1 E2E_TELEMETRY_DISABLED=1 npm run test:mac` 全部真窗口用例通过（2/2，18.7s），并完成桌面端深浅双主题 9 组真窗口两轮像素级视觉复检（发现并修复 Sonner 提示遮挡、侧边栏红条错位、队列抽屉顶白与遮罩断层、WebDAV 成功文案误红及搜索栏双层套框，复检 0 项必改项）
   - Android 编译、产物与真机实测：`go tool mygo native check internal/androidmedia`、`go tool mygo vet .`、`go test -race -count=1 ./...` 全部通过；`go tool mygo build -platform android/arm64` 成功产出 APK/AAB 并经 `aapt2` 核验 Manifest 与 `127.0.0.1` 明文安全策略；在 Android 16 物理真机（`PKJ110`，`1440×3168`）安装实测发现并修复仅提供 HE-AAC（`mp4a.40.5`）视频的 Android 硬解兜底、发现页直达输入框窄屏占位提示及亮色视频下控制按钮底色，随后沿同路径复测确认真实起播、原视频零中断同步（`42.3s -> 48.3s`）、退后台 `PlaybackService` 前台保活（`isForeground=true`）以及 `MEDIA_PAUSE` / `MEDIA_PLAY` / `MEDIA_NEXT` 后台切歌全部通过。
 
 ## 下一步候选

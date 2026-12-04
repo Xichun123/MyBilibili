@@ -18,6 +18,7 @@ type SyncPayload struct {
 	Playlists          []Playlist           `json:"playlists"`
 	DeletedPlaylists   map[string]time.Time `json:"deleted_playlists,omitempty"`
 	History            []bilibili.Track     `json:"history"`
+	HistoryUpdated     map[string]time.Time `json:"history_updated,omitempty"`
 	LyricOffsets       map[string]float64   `json:"lyric_offsets,omitempty"`
 	LyricOffsetUpdated map[string]time.Time `json:"lyric_offset_updated,omitempty"`
 	CustomNoiseWords   []string             `json:"custom_noise_words,omitempty"`
@@ -33,8 +34,7 @@ func (s *Store) ExportSyncPayload() SyncPayload {
 func (s *Store) exportSyncLocked() SyncPayload {
 	pls := make([]Playlist, len(s.state.Playlists))
 	for i, pl := range s.state.Playlists {
-		pl.Tracks = append([]bilibili.Track(nil), pl.Tracks...)
-		pls[i] = pl
+		pls[i] = clonePlaylist(pl)
 	}
 	updatedAt := s.state.LibraryUpdatedAt
 	if updatedAt.IsZero() {
@@ -48,6 +48,7 @@ func (s *Store) exportSyncLocked() SyncPayload {
 		Playlists:          pls,
 		DeletedPlaylists:   cloneTimeMap(s.state.DeletedPlaylists),
 		History:            append([]bilibili.Track(nil), s.state.History...),
+		HistoryUpdated:     cloneTimeMap(s.state.HistoryUpdated),
 		LyricOffsets:       cloneFloatMap(s.state.LyricOffsets),
 		LyricOffsetUpdated: cloneTimeMap(s.state.LyricOffsetUpdated),
 		CustomNoiseWords:   append([]string(nil), s.state.CustomNoiseWords...),
@@ -83,8 +84,7 @@ func (s *Store) applySyncLocked(p SyncPayload) {
 
 	pls := make([]Playlist, len(p.Playlists))
 	for i, pl := range p.Playlists {
-		pl.Tracks = append([]bilibili.Track(nil), pl.Tracks...)
-		pls[i] = pl
+		pls[i] = clonePlaylist(pl)
 	}
 	s.state.Playlists = pls
 	s.state.DeletedPlaylists = cloneTimeMap(p.DeletedPlaylists)
@@ -94,6 +94,7 @@ func (s *Store) applySyncLocked(p SyncPayload) {
 		hist = hist[:100]
 	}
 	s.state.History = hist
+	s.state.HistoryUpdated = cloneTimeMap(p.HistoryUpdated)
 
 	s.state.LyricOffsets = cloneFloatMap(p.LyricOffsets)
 	s.state.LyricOffsetUpdated = cloneTimeMap(p.LyricOffsetUpdated)
@@ -105,17 +106,19 @@ func (s *Store) applySyncLocked(p SyncPayload) {
 	}
 }
 
-// MergeSyncPayloads 对本地与云端两份曲库快照做确定性双向合并：
+// MergeSyncPayloads 对本地与云端两份曲库快照做确定性无覆盖双向合并：
 // - 我喜欢的音乐：按 LWW-Element-Set 合并，双端各自新喜欢的歌全部保留，较新的取消喜欢生效；
-// - 本地歌单：按歌单 ID 匹配，保留较新版本并尊重更新的删除墓碑；
-// - 歌词偏移：按单曲维度以较新修改为准；
-// - 最近播放：按较新顺序去重合并（最多 100 条）。
+// - 本地歌单：按歌单 ID 匹配，歌单内每首歌曲均按增删时间戳（LWW-Element-Set）精确合并，
+//   彻底避免双端离线同时修改同一歌单时相互覆盖；名称取较新修改时间，删除尊重较新墓碑；
+// - 最近播放：按每首歌最后播放时间降序去重合并（最多 100 条）；
+// - 歌词偏移：按单曲维度以较新修改为准。
 func MergeSyncPayloads(local, remote SyncPayload) SyncPayload {
 	out := SyncPayload{
 		UpdatedAt:          time.Now().UTC(),
 		FavoriteUpdated:    mergeMaxTimeMaps(local.FavoriteUpdated, remote.FavoriteUpdated),
 		FavoriteRemoved:    mergeMaxTimeMaps(local.FavoriteRemoved, remote.FavoriteRemoved),
 		DeletedPlaylists:   mergeMaxTimeMaps(local.DeletedPlaylists, remote.DeletedPlaylists),
+		HistoryUpdated:     mergeMaxTimeMaps(local.HistoryUpdated, remote.HistoryUpdated),
 		LyricOffsets:       make(map[string]float64),
 		LyricOffsetUpdated: make(map[string]time.Time),
 	}
@@ -170,7 +173,7 @@ func MergeSyncPayloads(local, remote SyncPayload) SyncPayload {
 		out.Favorites = append(out.Favorites, e.track)
 	}
 
-	// 2. 合并本地歌单
+	// 2. 合并本地歌单（歌单内曲目按单曲增删时间戳做 LWW-Element-Set 合并，绝不整单覆盖）
 	localPls := make(map[string]Playlist, len(local.Playlists))
 	for _, pl := range local.Playlists {
 		localPls[pl.ID] = pl
@@ -194,28 +197,16 @@ func MergeSyncPayloads(local, remote SyncPayload) SyncPayload {
 		var chosen Playlist
 		switch {
 		case hasL && !hasR:
-			chosen = lp
+			chosen = normalizePlaylist(lp, local.UpdatedAt)
 		case !hasL && hasR:
-			chosen = rp
+			chosen = normalizePlaylist(rp, remote.UpdatedAt)
 		default:
-			lt := playlistTimestamp(lp, local.UpdatedAt)
-			rt := playlistTimestamp(rp, remote.UpdatedAt)
-			switch {
-			case rt.After(lt):
-				chosen = rp
-			case lt.After(rt):
-				chosen = lp
-			default:
-				// 时间戳一致时，做曲目并集避免丢失任何一端刚加的歌
-				chosen = lp
-				chosen.Tracks = unionTracks(lp.Tracks, rp.Tracks)
-			}
+			chosen = mergeSinglePlaylist(lp, rp, local.UpdatedAt, remote.UpdatedAt)
 		}
-		plTime := playlistTimestamp(chosen, out.UpdatedAt)
+		plTime := playlistLatestTimestamp(chosen)
 		if delAt, deleted := out.DeletedPlaylists[id]; deleted && delAt.After(plTime) {
 			continue
 		}
-		chosen.Tracks = append([]bilibili.Track(nil), chosen.Tracks...)
 		mergedPls = append(mergedPls, chosen)
 	}
 	sort.SliceStable(mergedPls, func(i, j int) bool {
@@ -226,16 +217,59 @@ func MergeSyncPayloads(local, remote SyncPayload) SyncPayload {
 	})
 	out.Playlists = mergedPls
 
-	// 3. 合并最近播放（较新的一端优先排前，去重并限制 100 条）
-	firstHist, secondHist := local.History, remote.History
+	// 3. 合并最近播放（按单曲最后播放时间戳降序去重合并，最多保留 100 条）
+	type histEntry struct {
+		track    bilibili.Track
+		playedAt time.Time
+		order    int
+	}
+	histMap := make(map[string]histEntry)
+	histSeq := 0
+	ingestHist := func(tracks []bilibili.Track, upd map[string]time.Time, fallback time.Time) {
+		for idx, tr := range tracks {
+			k := tr.Key()
+			if k == "" {
+				continue
+			}
+			ts := upd[k]
+			if ts.IsZero() && !fallback.IsZero() {
+				// 无单曲时间戳时按列表位次递减微秒，保留原先后顺序
+				ts = fallback.Add(-time.Duration(idx) * time.Microsecond)
+			}
+			prev, ok := histMap[k]
+			if !ok || ts.After(prev.playedAt) {
+				histMap[k] = histEntry{track: tr, playedAt: ts, order: histSeq}
+				histSeq++
+			}
+		}
+	}
 	if remote.UpdatedAt.After(local.UpdatedAt) {
-		firstHist, secondHist = remote.History, local.History
+		ingestHist(remote.History, remote.HistoryUpdated, remote.UpdatedAt)
+		ingestHist(local.History, local.HistoryUpdated, local.UpdatedAt)
+	} else {
+		ingestHist(local.History, local.HistoryUpdated, local.UpdatedAt)
+		ingestHist(remote.History, remote.HistoryUpdated, remote.UpdatedAt)
 	}
-	hist := unionTracks(firstHist, secondHist)
-	if len(hist) > 100 {
-		hist = hist[:100]
+	histList := make([]histEntry, 0, len(histMap))
+	for k, e := range histMap {
+		if !e.playedAt.IsZero() && e.playedAt.After(out.HistoryUpdated[k]) {
+			out.HistoryUpdated[k] = e.playedAt
+		}
+		histList = append(histList, e)
 	}
-	out.History = hist
+	sort.SliceStable(histList, func(i, j int) bool {
+		if !histList[i].playedAt.Equal(histList[j].playedAt) {
+			return histList[i].playedAt.After(histList[j].playedAt)
+		}
+		return histList[i].order < histList[j].order
+	})
+	if len(histList) > 100 {
+		histList = histList[:100]
+	}
+	out.History = make([]bilibili.Track, 0, len(histList))
+	for _, e := range histList {
+		out.History = append(out.History, e.track)
+	}
 
 	// 4. 合并单曲歌词时间轴偏移
 	offsetKeys := make(map[string]struct{})
@@ -295,6 +329,196 @@ func MergeSyncPayloads(local, remote SyncPayload) SyncPayload {
 	return out
 }
 
+func normalizePlaylist(pl Playlist, fallback time.Time) Playlist {
+	out := clonePlaylist(pl)
+	base := playlistTimestamp(out, fallback)
+	if out.NameUpdatedAt.IsZero() {
+		out.NameUpdatedAt = base
+	}
+	for _, tr := range out.Tracks {
+		k := tr.Key()
+		if k != "" && out.TrackAdded[k].IsZero() {
+			out.TrackAdded[k] = base
+		}
+	}
+	return out
+}
+
+func mergeSinglePlaylist(lp, rp Playlist, localFallback, remoteFallback time.Time) Playlist {
+	l := normalizePlaylist(lp, localFallback)
+	r := normalizePlaylist(rp, remoteFallback)
+
+	// 1. 歌单名称按较新的名称修改时间生效
+	name := l.Name
+	nameAt := l.NameUpdatedAt
+	if r.NameUpdatedAt.After(nameAt) || (r.NameUpdatedAt.Equal(nameAt) && name == "") {
+		name = r.Name
+		nameAt = r.NameUpdatedAt
+	}
+
+	// 2. 创建时间取较早的非零值
+	createdAt := l.CreatedAt
+	if createdAt.IsZero() || (!r.CreatedAt.IsZero() && r.CreatedAt.Before(createdAt)) {
+		createdAt = r.CreatedAt
+	}
+
+	// 3. 歌单内单曲按 LWW-Element-Set 合并：双端新加的歌全部保留，较新的移除生效
+	addedMap := mergeMaxTimeMaps(l.TrackAdded, r.TrackAdded)
+	removedMap := mergeMaxTimeMaps(l.TrackRemoved, r.TrackRemoved)
+
+	type plTrackEntry struct {
+		track   bilibili.Track
+		addedAt time.Time
+		order   int
+	}
+	trackMap := make(map[string]plTrackEntry)
+	seq := 0
+	ingest := func(pl Playlist, fallback time.Time) {
+		for _, tr := range pl.Tracks {
+			k := tr.Key()
+			if k == "" {
+				continue
+			}
+			ts := pl.TrackAdded[k]
+			if ts.IsZero() {
+				ts = playlistTimestamp(pl, fallback)
+			}
+			prev, ok := trackMap[k]
+			if !ok || ts.After(prev.addedAt) {
+				trackMap[k] = plTrackEntry{track: tr, addedAt: ts, order: seq}
+				seq++
+			}
+		}
+	}
+	ingest(l, localFallback)
+	ingest(r, remoteFallback)
+
+	kept := make([]plTrackEntry, 0, len(trackMap))
+	for k, e := range trackMap {
+		if !e.addedAt.IsZero() && e.addedAt.After(addedMap[k]) {
+			addedMap[k] = e.addedAt
+		}
+		remAt := removedMap[k]
+		if !remAt.IsZero() && remAt.After(e.addedAt) {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	sort.SliceStable(kept, func(i, j int) bool {
+		if !kept[i].addedAt.Equal(kept[j].addedAt) {
+			return kept[i].addedAt.Before(kept[j].addedAt)
+		}
+		return kept[i].order < kept[j].order
+	})
+
+	tracks := make([]bilibili.Track, 0, len(kept))
+	for _, e := range kept {
+		tracks = append(tracks, e.track)
+	}
+
+	out := Playlist{
+		ID:            l.ID,
+		Name:          name,
+		NameUpdatedAt: nameAt,
+		CreatedAt:     createdAt,
+		UpdatedAt:     maxTime(l.UpdatedAt, r.UpdatedAt),
+		Tracks:        tracks,
+		TrackAdded:    addedMap,
+		TrackRemoved:  removedMap,
+	}
+	out.UpdatedAt = playlistLatestTimestamp(out)
+	return out
+}
+
+func playlistLatestTimestamp(pl Playlist) time.Time {
+	latest := maxTime(pl.UpdatedAt, pl.NameUpdatedAt)
+	latest = maxTime(latest, pl.CreatedAt)
+	for _, ts := range pl.TrackAdded {
+		latest = maxTime(latest, ts)
+	}
+	for _, ts := range pl.TrackRemoved {
+		latest = maxTime(latest, ts)
+	}
+	return latest
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// SyncPayloadsEqual 判断两份曲库快照在业务内容上是否完全等价（忽略快照自身的 UpdatedAt）。
+// 用于双向同步时跳过无变化的冗余云端 PUT，降低网盘限流风险。
+func SyncPayloadsEqual(a, b SyncPayload) bool {
+	if len(a.Favorites) != len(b.Favorites) ||
+		len(a.Playlists) != len(b.Playlists) ||
+		len(a.History) != len(b.History) ||
+		len(a.CustomNoiseWords) != len(b.CustomNoiseWords) ||
+		len(a.LyricOffsets) != len(b.LyricOffsets) {
+		return false
+	}
+	for i := range a.Favorites {
+		if a.Favorites[i].Key() != b.Favorites[i].Key() {
+			return false
+		}
+	}
+	if !timeMapsEqual(a.FavoriteUpdated, b.FavoriteUpdated) ||
+		!timeMapsEqual(a.FavoriteRemoved, b.FavoriteRemoved) ||
+		!timeMapsEqual(a.DeletedPlaylists, b.DeletedPlaylists) ||
+		!timeMapsEqual(a.HistoryUpdated, b.HistoryUpdated) ||
+		!timeMapsEqual(a.LyricOffsetUpdated, b.LyricOffsetUpdated) {
+		return false
+	}
+	for k, v := range a.LyricOffsets {
+		if bv, ok := b.LyricOffsets[k]; !ok || bv != v {
+			return false
+		}
+	}
+	for i := range a.History {
+		if a.History[i].Key() != b.History[i].Key() {
+			return false
+		}
+	}
+	for i := range a.CustomNoiseWords {
+		if a.CustomNoiseWords[i] != b.CustomNoiseWords[i] {
+			return false
+		}
+	}
+	for i := range a.Playlists {
+		ap, bp := a.Playlists[i], b.Playlists[i]
+		if ap.ID != bp.ID || ap.Name != bp.Name || len(ap.Tracks) != len(bp.Tracks) {
+			return false
+		}
+		if !ap.NameUpdatedAt.Equal(bp.NameUpdatedAt) || !ap.CreatedAt.Equal(bp.CreatedAt) {
+			return false
+		}
+		for j := range ap.Tracks {
+			if ap.Tracks[j].Key() != bp.Tracks[j].Key() {
+				return false
+			}
+		}
+		if !timeMapsEqual(ap.TrackAdded, bp.TrackAdded) || !timeMapsEqual(ap.TrackRemoved, bp.TrackRemoved) {
+			return false
+		}
+	}
+	return true
+}
+
+func timeMapsEqual(a, b map[string]time.Time) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, av := range a {
+		bv, ok := b[k]
+		if !ok || !av.Equal(bv) {
+			return false
+		}
+	}
+	return true
+}
+
 func playlistTimestamp(pl Playlist, fallback time.Time) time.Time {
 	if !pl.UpdatedAt.IsZero() {
 		return pl.UpdatedAt
@@ -303,25 +527,6 @@ func playlistTimestamp(pl Playlist, fallback time.Time) time.Time {
 		return pl.CreatedAt
 	}
 	return fallback
-}
-
-func unionTracks(a, b []bilibili.Track) []bilibili.Track {
-	seen := make(map[string]struct{}, len(a)+len(b))
-	out := make([]bilibili.Track, 0, len(a)+len(b))
-	for _, list := range [][]bilibili.Track{a, b} {
-		for _, tr := range list {
-			k := tr.Key()
-			if k == "" {
-				continue
-			}
-			if _, ok := seen[k]; ok {
-				continue
-			}
-			seen[k] = struct{}{}
-			out = append(out, tr)
-		}
-	}
-	return out
 }
 
 func cloneTimeMap(in map[string]time.Time) map[string]time.Time {

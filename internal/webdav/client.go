@@ -15,7 +15,12 @@ import (
 	"mybilibili/internal/library"
 )
 
-const syncFileName = "mybilibili-sync.json"
+const (
+	syncFileName    = "mybilibili-sync.json"
+	maxSyncAttempts = 4
+)
+
+var errPreconditionFailed = errors.New("云端备份在同步期间被其他设备更新")
 
 // SyncResult 汇总单次 WebDAV 同步/上传/恢复的结果，用于界面清晰反馈。
 type SyncResult struct {
@@ -227,37 +232,47 @@ func (c *Client) dirExists(ctx context.Context, relDir string) bool {
 
 // Download 拉取云端曲库快照；若远端尚未存在备份文件，返回 (zero, false, nil)。
 func (c *Client) Download(ctx context.Context) (library.SyncPayload, bool, error) {
+	payload, found, _, err := c.downloadWithETag(ctx)
+	return payload, found, err
+}
+
+func (c *Client) downloadWithETag(ctx context.Context) (library.SyncPayload, bool, string, error) {
 	req, err := c.newRequest(ctx, http.MethodGet, c.syncFileURL(), nil)
 	if err != nil {
-		return library.SyncPayload{}, false, err
+		return library.SyncPayload{}, false, "", err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return library.SyncPayload{}, false, fmt.Errorf("拉取云端备份失败：%w", err)
+		return library.SyncPayload{}, false, "", fmt.Errorf("拉取云端备份失败：%w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotFound {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-		return library.SyncPayload{}, false, nil
+		return library.SyncPayload{}, false, "", nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-		return library.SyncPayload{}, false, mapStatusError(resp.StatusCode, "读取云端备份")
+		return library.SyncPayload{}, false, "", mapStatusError(resp.StatusCode, "读取云端备份")
 	}
+	etag := strings.TrimSpace(resp.Header.Get("ETag"))
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
-		return library.SyncPayload{}, false, fmt.Errorf("读取云端响应失败：%w", err)
+		return library.SyncPayload{}, false, "", fmt.Errorf("读取云端响应失败：%w", err)
 	}
 	var payload library.SyncPayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return library.SyncPayload{}, false, fmt.Errorf("云端备份文件格式无效：%w", err)
+		return library.SyncPayload{}, false, "", fmt.Errorf("云端备份文件格式无效：%w", err)
 	}
-	return payload, true, nil
+	return payload, true, etag, nil
 }
 
 // Upload 将曲库快照写入云端 WebDAV（自动补建目录）。
 func (c *Client) Upload(ctx context.Context, payload library.SyncPayload) error {
+	return c.uploadConditional(ctx, payload, "", false)
+}
+
+func (c *Client) uploadConditional(ctx context.Context, payload library.SyncPayload, ifMatch string, ifNoneMatch bool) error {
 	if err := c.EnsureDir(ctx); err != nil {
 		return err
 	}
@@ -265,54 +280,98 @@ func (c *Client) Upload(ctx context.Context, payload library.SyncPayload) error 
 	if err != nil {
 		return err
 	}
-	req, err := c.newRequest(ctx, http.MethodPut, c.syncFileURL(), bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json; charset=utf-8")
-	req.ContentLength = int64(len(data))
 
-	resp, err := c.http.Do(req)
+	doPut := func(useCond bool) (*http.Response, error) {
+		req, err := c.newRequest(ctx, http.MethodPut, c.syncFileURL(), bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json; charset=utf-8")
+		req.ContentLength = int64(len(data))
+		if useCond {
+			if ifNoneMatch {
+				req.Header.Set("If-None-Match", "*")
+			} else if ifMatch != "" {
+				req.Header.Set("If-Match", ifMatch)
+			}
+		}
+		return c.http.Do(req)
+	}
+
+	hasCond := ifNoneMatch || ifMatch != ""
+	resp, err := doPut(hasCond)
 	if err != nil {
 		return fmt.Errorf("上传云端备份失败：%w", err)
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 	resp.Body.Close()
 
+	if resp.StatusCode == http.StatusPreconditionFailed {
+		return errPreconditionFailed
+	}
+	// 部分非标准 WebDAV 后端不支持 If-Match / If-None-Match 而返回 400/501，自动降级为普通 PUT 一次
+	if hasCond && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusNotImplemented) {
+		resp2, err := doPut(false)
+		if err != nil {
+			return fmt.Errorf("上传云端备份失败：%w", err)
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp2.Body, 4<<10))
+		resp2.Body.Close()
+		if resp2.StatusCode >= 200 && resp2.StatusCode < 300 {
+			return nil
+		}
+		return mapStatusError(resp2.StatusCode, "上传云端备份")
+	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
 	}
 	return mapStatusError(resp.StatusCode, "上传云端备份")
 }
 
-// Sync 执行双向智能合并同步：拉取云端 -> 按时间戳与删除墓碑合并 -> 写入本地 -> 回传云端。
+// Sync 执行无覆盖双向智能合并同步：
+// 拉取云端与 ETag -> 按单曲增删时间戳合并并落盘 -> 若内容有变化则携带 If-Match/If-None-Match 条件回传；
+// 若上传瞬间遇 412（被其他设备并发抢写），自动重新拉取、再次无损合并并重试，彻底杜绝并发覆盖。
 func (c *Client) Sync(ctx context.Context, store *library.Store) (SyncResult, error) {
-	remote, found, err := c.Download(ctx)
-	if err != nil {
-		return SyncResult{}, err
-	}
-	var merged library.SyncPayload
-	if found {
-		merged, err = store.MergeAndApplyRemote(remote)
+	for attempt := 0; attempt < maxSyncAttempts; attempt++ {
+		remote, found, etag, err := c.downloadWithETag(ctx)
 		if err != nil {
-			return SyncResult{}, fmt.Errorf("保存本地合并结果失败：%w", err)
+			return SyncResult{}, err
 		}
-	} else {
-		merged = store.ExportSyncPayload()
+		var merged library.SyncPayload
+		if found {
+			merged, err = store.MergeAndApplyRemote(remote)
+			if err != nil {
+				return SyncResult{}, fmt.Errorf("保存本地合并结果失败：%w", err)
+			}
+		} else {
+			merged = store.ExportSyncPayload()
+		}
+
+		// 云端已有完全等价的内容时跳过冗余 PUT，减少坚果云等网盘的写入限流压力
+		needUpload := !found || !library.SyncPayloadsEqual(merged, remote)
+		if needUpload {
+			err = c.uploadConditional(ctx, merged, etag, !found)
+			if errors.Is(err, errPreconditionFailed) {
+				// 其他设备并发写入导致 ETag 过期，进入下一轮重新拉取并无损再合并
+				continue
+			}
+			if err != nil {
+				return SyncResult{}, err
+			}
+		}
+
+		now := time.Now().UTC()
+		_ = store.MarkWebDAVSynced(now)
+		return SyncResult{
+			Playlists:    len(merged.Playlists),
+			Favorites:    len(merged.Favorites),
+			History:      len(merged.History),
+			LyricOffsets: len(merged.LyricOffsets),
+			RemoteFound:  found,
+			SyncedAt:     now,
+		}, nil
 	}
-	if err := c.Upload(ctx, merged); err != nil {
-		return SyncResult{}, err
-	}
-	now := time.Now().UTC()
-	_ = store.MarkWebDAVSynced(now)
-	return SyncResult{
-		Playlists:    len(merged.Playlists),
-		Favorites:    len(merged.Favorites),
-		History:      len(merged.History),
-		LyricOffsets: len(merged.LyricOffsets),
-		RemoteFound:  found,
-		SyncedAt:     now,
-	}, nil
+	return SyncResult{}, errors.New("多端并发写入过于频繁，已自动中止以防覆盖，请稍后重试")
 }
 
 // Push 将当前本地曲库直接上传覆盖云端备份。

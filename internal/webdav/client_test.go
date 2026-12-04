@@ -2,6 +2,7 @@ package webdav
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,11 +18,16 @@ import (
 )
 
 type fakeWebDAVServer struct {
-	mu    sync.Mutex
-	user  string
-	pass  string
-	dirs  map[string]bool
-	files map[string][]byte
+	mu           sync.Mutex
+	user         string
+	pass         string
+	dirs         map[string]bool
+	files        map[string][]byte
+	etags        map[string]string
+	seq          int
+	putCount     int
+	put412Count  int
+	onAfterGet   func(cleanPath string)
 }
 
 func newFakeWebDAVServer(user, pass string) (*fakeWebDAVServer, *httptest.Server) {
@@ -33,6 +39,7 @@ func newFakeWebDAVServer(user, pass string) (*fakeWebDAVServer, *httptest.Server
 			"/dav": true,
 		},
 		files: make(map[string][]byte),
+		etags: make(map[string]string),
 	}
 	srv := httptest.NewServer(http.HandlerFunc(fs.serveHTTP))
 	return fs, srv
@@ -47,55 +54,91 @@ func (f *fakeWebDAVServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	clean := path.Clean("/" + strings.TrimPrefix(r.URL.Path, "/"))
 
 	f.mu.Lock()
-	defer f.mu.Unlock()
 
 	switch r.Method {
 	case "PROPFIND":
 		if f.dirs[clean] {
+			f.mu.Unlock()
 			w.WriteHeader(http.StatusMultiStatus)
 			_, _ = w.Write([]byte(`<multistatus/>`))
 			return
 		}
 		if _, ok := f.files[clean]; ok {
+			f.mu.Unlock()
 			w.WriteHeader(http.StatusMultiStatus)
 			return
 		}
+		f.mu.Unlock()
 		w.WriteHeader(http.StatusNotFound)
 	case "MKCOL":
 		if f.dirs[clean] {
+			f.mu.Unlock()
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
 		parent := path.Dir(clean)
 		if !f.dirs[parent] {
+			f.mu.Unlock()
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
 		f.dirs[clean] = true
+		f.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
 	case http.MethodGet:
 		data, ok := f.files[clean]
+		etag := f.etags[clean]
+		hook := f.onAfterGet
+		f.mu.Unlock()
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		if etag != "" {
+			w.Header().Set("ETag", etag)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(data)
+		if hook != nil {
+			hook(clean)
+		}
 	case http.MethodPut:
 		parent := path.Dir(clean)
 		if !f.dirs[parent] {
+			f.mu.Unlock()
 			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		_, exists := f.files[clean]
+		curETag := f.etags[clean]
+		if r.Header.Get("If-None-Match") == "*" && exists {
+			f.put412Count++
+			f.mu.Unlock()
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
+		if want := strings.TrimSpace(r.Header.Get("If-Match")); want != "" && want != curETag {
+			f.put412Count++
+			f.mu.Unlock()
+			w.WriteHeader(http.StatusPreconditionFailed)
 			return
 		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
+			f.mu.Unlock()
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
+		f.seq++
+		f.putCount++
 		f.files[clean] = body
+		f.etags[clean] = fmt.Sprintf(`"v%d"`, f.seq)
+		w.Header().Set("ETag", f.etags[clean])
+		f.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
 	default:
+		f.mu.Unlock()
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
 }
@@ -219,5 +262,110 @@ func TestWebDAVTwoDeviceSyncAndAuth(t *testing.T) {
 	}
 	if len(storeAndroid.Playlists()) != 0 {
 		t.Fatalf("expected Android playlists empty after Pull, got %d", len(storeAndroid.Playlists()))
+	}
+}
+
+func TestWebDAVConcurrentETagConflictAutoRemergeNoOverwrite(t *testing.T) {
+	fake, srv := newFakeWebDAVServer("alice", "secret")
+	defer srv.Close()
+
+	cfg := library.WebDAVConfig{
+		Enabled:   true,
+		Endpoint:  srv.URL + "/dav/",
+		Username:  "alice",
+		Password:  "secret",
+		RemoteDir: "/MyBilibili",
+	}
+	client, err := NewClient(cfg)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	tmp := t.TempDir()
+	storeMac, err := library.Open(filepath.Join(tmp, "mac.json"))
+	if err != nil {
+		t.Fatalf("open mac: %v", err)
+	}
+	storeAndroid, err := library.Open(filepath.Join(tmp, "android.json"))
+	if err != nil {
+		t.Fatalf("open android: %v", err)
+	}
+
+	trackA := bilibili.Track{BVID: "BV1BASE", CID: 1, Title: "初始曲"}
+	trackB := bilibili.Track{BVID: "BV1MAC", CID: 2, Title: "Mac 新加"}
+	trackC := bilibili.Track{BVID: "BV1AND", CID: 3, Title: "Android 新加"}
+
+	// 1. 初始状态：Mac 建歌单含 A，双端先同步对齐
+	pl, err := storeMac.CreatePlaylist("共享歌单", []bilibili.Track{trackA})
+	if err != nil {
+		t.Fatalf("CreatePlaylist: %v", err)
+	}
+	if _, err := client.Sync(context.Background(), storeMac); err != nil {
+		t.Fatalf("mac initial sync: %v", err)
+	}
+	if _, err := client.Sync(context.Background(), storeAndroid); err != nil {
+		t.Fatalf("android initial sync: %v", err)
+	}
+
+	// 2. 离线并发修改同一歌单：Mac 加 B，Android 加 C
+	time.Sleep(5 * time.Millisecond)
+	if err := storeMac.AddTrackToPlaylist(pl.ID, trackB); err != nil {
+		t.Fatalf("mac add B: %v", err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if err := storeAndroid.AddTrackToPlaylist(pl.ID, trackC); err != nil {
+		t.Fatalf("android add C: %v", err)
+	}
+
+	// 3. 在 Android 执行 Sync 刚刚 GET 完旧 ETag 后，抢先让 Mac 完成 Sync 写入新 ETag，
+	// 验证 Android 的第一次 PUT 命中 412 后自动重新拉取、无损合并 [A, B, C] 并成功回传
+	injected := false
+	fake.mu.Lock()
+	fake.onAfterGet = func(cleanPath string) {
+		fake.mu.Lock()
+		if injected {
+			fake.mu.Unlock()
+			return
+		}
+		injected = true
+		fake.onAfterGet = nil
+		fake.mu.Unlock()
+		if _, err := client.Sync(context.Background(), storeMac); err != nil {
+			t.Errorf("concurrent mac sync failed: %v", err)
+		}
+	}
+	fake.mu.Unlock()
+
+	if _, err := client.Sync(context.Background(), storeAndroid); err != nil {
+		t.Fatalf("android sync with concurrent 412 failed: %v", err)
+	}
+
+	fake.mu.Lock()
+	got412 := fake.put412Count
+	putsBeforeNoop := fake.putCount
+	fake.mu.Unlock()
+	if got412 != 1 {
+		t.Fatalf("expected exactly 1 ETag 412 conflict retry, got %d", got412)
+	}
+
+	// Android 应同时拥有 A、B、C 三首歌
+	andPls := storeAndroid.Playlists()
+	if len(andPls) != 1 || len(andPls[0].Tracks) != 3 {
+		t.Fatalf("expected Android playlist to contain all 3 tracks [A, B, C], got %+v", andPls)
+	}
+
+	// Mac 再次同步：应拉回完整 [A, B, C]，且因为合并结果已与云端等价，不再发起冗余 PUT
+	if _, err := client.Sync(context.Background(), storeMac); err != nil {
+		t.Fatalf("mac catch-up sync: %v", err)
+	}
+	macPls := storeMac.Playlists()
+	if len(macPls) != 1 || len(macPls[0].Tracks) != 3 {
+		t.Fatalf("expected Mac playlist to contain all 3 tracks [A, B, C], got %+v", macPls)
+	}
+	fake.mu.Lock()
+	putsAfterNoop := fake.putCount
+	fake.mu.Unlock()
+	if putsAfterNoop != putsBeforeNoop {
+		t.Fatalf("expected Mac catch-up sync to skip redundant PUT, puts changed from %d to %d", putsBeforeNoop, putsAfterNoop)
 	}
 }
