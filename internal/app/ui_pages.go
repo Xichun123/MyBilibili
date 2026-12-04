@@ -206,14 +206,32 @@ func (a *App) renderSearchPage(c *ui.Context, pal Palette, snap player.Snapshot)
 		}
 	})
 
-	// 快捷热门音乐词标签
-	ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
-		for _, kw := range []string{"周杰伦 现场", "米津玄师 MV", "YOASOBI Live", "Vocaloid 殿堂曲", "华语经典 无损", "轻音乐 助眠"} {
-			if ui.Button(c.Key("hot-kw-"+kw), kw).Clicked() {
-				a.RunSearch(kw)
-			}
-		}
-	})
+	// 本地最近搜索历史
+	if searchHist := a.store.SearchHistory(); len(searchHist) > 0 {
+		ui.Column(c).FillWidth().Gap(8).Children(func() {
+			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "最近搜索").FontSize(12.5).FontWeight(600).TextColor(pal.TextMuted)
+				clr := ui.ButtonBase(c.Key("desk-shist-clear")).Height(24).Padding(0, 8).Radius(6).
+					AlignItems(ui.Center).Justify(ui.Center).FocusRing(false).Label("清空搜索历史").Cursor(ui.CursorPointer)
+				if clr.Hovered() {
+					clr.Background(pal.Hover)
+				}
+				clr.Children(func() {
+					ui.Text(c, "清空").FontSize(12).TextColor(pal.TextMuted).NoWrap()
+				})
+				if clr.Clicked() {
+					_ = a.store.ClearSearchHistory()
+				}
+			})
+			ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
+				for i, kw := range searchHist {
+					if ui.Button(c.Key(fmt.Sprintf("desk-shist-%d-%s", i, kw)), kw).Clicked() {
+						a.RunSearch(kw)
+					}
+				}
+			})
+		})
+	}
 
 	if loading {
 		ui.Text(c, "正在搜索 B 站曲库…").FontSize(14).TextColor(pal.TextMuted)
@@ -689,6 +707,52 @@ func (a *App) renderSettingsPage(c *ui.Context, pal Palette) {
 
 	ui.Text(c, "外观与设置").FontSize(26).FontWeight(800).LetterSpacing(-0.3).TextColor(pal.Text)
 
+	// B 站账号置顶卡片（含真实圆形头像）
+	ui.Column(c).FillWidth().Padding(18).Radius(12).Background(pal.Card).Border(1, pal.Border).Gap(12).Children(func() {
+		ui.Text(c, "B 站账号").FontSize(16).FontWeight(700).TextColor(pal.Text)
+		var avatarBmp *ui.Bitmap
+		if user != nil && user.Avatar != "" {
+			avatarBmp, _ = a.getCover(user.Avatar)
+		}
+		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(16).Children(func() {
+			ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(12).Children(func() {
+				ui.Box(c).Size(44, 44).Radius(22).Clip().Background(pal.Hover).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					if avatarBmp != nil {
+						ui.Image(c, avatarBmp).Fill().Fit(ui.Cover)
+					} else {
+						col := pal.TextSecondary
+						if user != nil {
+							col = pal.Accent
+						}
+						ui.Icon(c, iconUser).Size(20, 20).TextColor(col)
+					}
+				})
+				ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+					if user != nil {
+						ui.Text(c, user.Name).FontSize(15).Bold().TextColor(pal.Text).SingleLine()
+						sub := "已启用个人收藏夹同步与账号对应音质"
+						if user.VIPLabel != "" {
+							sub = user.VIPLabel + " · 已启用收藏夹同步与账号对应音质"
+						}
+						ui.Text(c, sub).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+					} else {
+						ui.Text(c, "游客模式").FontSize(15).Bold().TextColor(pal.Text)
+						ui.Text(c, "可直接搜索和试听；登录后可同步收藏夹并解锁高音质").FontSize(12.5).TextColor(pal.TextSecondary)
+					}
+				})
+			})
+			if user != nil {
+				if ui.Button(c.Key("settings-logout"), "退出登录").Clicked() {
+					a.Logout()
+				}
+			} else {
+				if ui.PrimaryButton(c.Key("settings-login"), "扫码登录").Clicked() {
+					a.OpenLoginModal()
+				}
+			}
+		})
+	})
+
 	// 外观主题设置卡片
 	ui.Column(c).FillWidth().Padding(18).Radius(12).Background(pal.Card).Border(1, pal.Border).Gap(12).Children(func() {
 		ui.Text(c, "界面主题").FontSize(16).FontWeight(700).TextColor(pal.Text)
@@ -768,58 +832,60 @@ func (a *App) renderSettingsPage(c *ui.Context, pal Palette) {
 		})
 	})
 
-	// 桌面悬浮歌词设置卡片
-	ui.Column(c).FillWidth().Padding(18).Radius(12).Background(pal.Card).Border(1, pal.Border).Gap(12).Children(func() {
-		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(16).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Text(c, "桌面悬浮歌词").FontSize(16).FontWeight(700).TextColor(pal.Text)
-				ui.Text(c, "置顶透明悬浮窗，悬停显示播控并支持拖拽，锁定后鼠标穿透不遮挡其他窗口").FontSize(12.5).TextColor(pal.TextMuted)
+	// 桌面悬浮歌词设置卡片（仅桌面端显示）
+	if deskSupported {
+		ui.Column(c).FillWidth().Padding(18).Radius(12).Background(pal.Card).Border(1, pal.Border).Gap(12).Children(func() {
+			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(16).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+					ui.Text(c, "桌面悬浮歌词").FontSize(16).FontWeight(700).TextColor(pal.Text)
+					ui.Text(c, "置顶透明悬浮窗，悬停显示播控并支持拖拽，锁定后鼠标穿透不遮挡其他窗口").FontSize(12.5).TextColor(pal.TextMuted)
+				})
+				if a.deskCfg.Enabled {
+					if ui.PrimaryButton(c.Key("set-desk-toggle"), "关闭桌面歌词").Clicked() {
+						a.SetDeskEnabled(false)
+					}
+				} else {
+					if ui.Button(c.Key("set-desk-toggle"), "开启桌面歌词").Clicked() {
+						a.SetDeskEnabled(true)
+					}
+				}
 			})
-			if a.deskCfg.Enabled {
-				if ui.PrimaryButton(c.Key("set-desk-toggle"), "关闭桌面歌词").Clicked() {
-					a.SetDeskEnabled(false)
+
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
+				lockLbl := "锁定鼠标穿透"
+				if a.deskCfg.Locked {
+					lockLbl = "已锁定穿透（点击解锁）"
+					if ui.PrimaryButton(c.Key("set-desk-lock"), lockLbl).Clicked() {
+						a.SetDeskLocked(false)
+					}
+				} else {
+					if ui.Button(c.Key("set-desk-lock"), lockLbl).Clicked() {
+						a.SetDeskLocked(true)
+					}
 				}
-			} else {
-				if ui.Button(c.Key("set-desk-toggle"), "开启桌面歌词").Clicked() {
-					a.SetDeskEnabled(true)
+
+				if ui.Button(c.Key("set-desk-font-m"), "字号 -").Clicked() {
+					a.SetDeskFontSize(a.deskCfg.FontSize - 2)
 				}
-			}
+				ui.Text(c, fmt.Sprintf("当前字号 %.0f", a.deskCfg.FontSize)).FontSize(12.5).FontFeatures("tnum").TextColor(pal.TextSecondary)
+				if ui.Button(c.Key("set-desk-font-p"), "字号 +").Clicked() {
+					a.SetDeskFontSize(a.deskCfg.FontSize + 2)
+				}
+
+				transLbl := "第二行：显示下一句"
+				if a.deskCfg.ShowTrans {
+					transLbl = "第二行：优先显示翻译"
+					if ui.PrimaryButton(c.Key("set-desk-trans"), transLbl).Clicked() {
+						a.SetDeskShowTrans(false)
+					}
+				} else {
+					if ui.Button(c.Key("set-desk-trans"), transLbl).Clicked() {
+						a.SetDeskShowTrans(true)
+					}
+				}
+			})
 		})
-
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
-			lockLbl := "锁定鼠标穿透"
-			if a.deskCfg.Locked {
-				lockLbl = "已锁定穿透（点击解锁）"
-				if ui.PrimaryButton(c.Key("set-desk-lock"), lockLbl).Clicked() {
-					a.SetDeskLocked(false)
-				}
-			} else {
-				if ui.Button(c.Key("set-desk-lock"), lockLbl).Clicked() {
-					a.SetDeskLocked(true)
-				}
-			}
-
-			if ui.Button(c.Key("set-desk-font-m"), "字号 -").Clicked() {
-				a.SetDeskFontSize(a.deskCfg.FontSize - 2)
-			}
-			ui.Text(c, fmt.Sprintf("当前字号 %.0f", a.deskCfg.FontSize)).FontSize(12.5).FontFeatures("tnum").TextColor(pal.TextSecondary)
-			if ui.Button(c.Key("set-desk-font-p"), "字号 +").Clicked() {
-				a.SetDeskFontSize(a.deskCfg.FontSize + 2)
-			}
-
-			transLbl := "第二行：显示下一句"
-			if a.deskCfg.ShowTrans {
-				transLbl = "第二行：优先显示翻译"
-				if ui.PrimaryButton(c.Key("set-desk-trans"), transLbl).Clicked() {
-					a.SetDeskShowTrans(false)
-				}
-			} else {
-				if ui.Button(c.Key("set-desk-trans"), transLbl).Clicked() {
-					a.SetDeskShowTrans(true)
-				}
-			}
-		})
-	})
+	}
 
 	// 离线缓存与下载设置卡片
 	ui.Column(c).FillWidth().Padding(18).Radius(12).Background(pal.Card).Border(1, pal.Border).Gap(12).Children(func() {
@@ -863,38 +929,17 @@ func (a *App) renderSettingsPage(c *ui.Context, pal Palette) {
 	// WebDAV 多端同步卡片
 	a.renderWebDAVSettingsCard(c, pal)
 
-	// B 站账号卡片
-	ui.Column(c).FillWidth().Padding(18).Radius(12).Background(pal.Card).Border(1, pal.Border).Gap(12).Children(func() {
-		ui.Text(c, "B 站账号").FontSize(16).FontWeight(700).TextColor(pal.Text)
-		if user != nil {
-			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(16).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-					ui.Text(c, fmt.Sprintf("当前登录：%s", user.Name)).FontSize(14).Bold().TextColor(pal.Text)
-					ui.Text(c, "已启用个人收藏夹同步与账号对应音质").FontSize(12).TextColor(pal.TextMuted)
-				})
-				if ui.Button(c.Key("settings-logout"), "退出登录").Clicked() {
-					a.Logout()
-				}
-			})
-		} else {
-			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(16).Children(func() {
-				ui.Text(c, "当前为游客模式：可直接搜索和试听；登录后可同步收藏夹并解锁高音质").FontSize(13).TextColor(pal.TextSecondary).Grow(1)
-				if ui.PrimaryButton(c.Key("settings-login"), "扫码登录").Clicked() {
-					a.OpenLoginModal()
-				}
-			})
-		}
-	})
-
-	// 快捷键提示卡片
-	ui.Column(c).FillWidth().Padding(18).Radius(12).Background(pal.Card).Border(1, pal.Border).Gap(8).Children(func() {
-		ui.Text(c, "常用快捷键").FontSize(16).FontWeight(700).TextColor(pal.Text)
-		ui.Text(c, "空格键：播放 / 暂停").FontSize(13).TextColor(pal.TextSecondary)
-		ui.Text(c, "M 键：一键切换 纯音频 / 原视频（MV）").FontSize(13).TextColor(pal.TextSecondary)
-		ui.Text(c, "L 键：原视频（MV）界面显示 / 隐藏叠加歌词").FontSize(13).TextColor(pal.TextSecondary)
-		ui.Text(c, "[ / ] 键：歌词时间轴提前 / 延后 0.5 秒（按单曲记住）").FontSize(13).TextColor(pal.TextSecondary)
-		ui.Text(c, "Esc 键：退出全屏或关闭弹窗").FontSize(13).TextColor(pal.TextSecondary)
-	})
+	// 快捷键提示卡片（仅桌面端显示）
+	if !a.isMobileLayout(c) {
+		ui.Column(c).FillWidth().Padding(18).Radius(12).Background(pal.Card).Border(1, pal.Border).Gap(8).Children(func() {
+			ui.Text(c, "常用快捷键").FontSize(16).FontWeight(700).TextColor(pal.Text)
+			ui.Text(c, "空格键：播放 / 暂停").FontSize(13).TextColor(pal.TextSecondary)
+			ui.Text(c, "M 键：一键切换 纯音频 / 原视频（MV）").FontSize(13).TextColor(pal.TextSecondary)
+			ui.Text(c, "L 键：原视频（MV）界面显示 / 隐藏叠加歌词").FontSize(13).TextColor(pal.TextSecondary)
+			ui.Text(c, "[ / ] 键：歌词时间轴提前 / 延后 0.5 秒（按单曲记住）").FontSize(13).TextColor(pal.TextSecondary)
+			ui.Text(c, "Esc 键：退出全屏或关闭弹窗").FontSize(13).TextColor(pal.TextSecondary)
+		})
+	}
 }
 
 func (a *App) renderWebDAVSettingsCard(c *ui.Context, pal Palette) {
@@ -929,12 +974,23 @@ func (a *App) renderWebDAVSettingsCard(c *ui.Context, pal Palette) {
 				ui.Text(c, "服务器地址").FontSize(12.5).TextColor(pal.TextSecondary).Width(78).NoWrap()
 				ui.TextInput(c.Key("wd-endpoint"), &a.webdavEndpoint).Placeholder("例如 https://dav.jianguoyun.com/dav/").Grow(1)
 			})
-			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "用户名").FontSize(12.5).TextColor(pal.TextSecondary).Width(78).NoWrap()
-				ui.TextInput(c.Key("wd-user"), &a.webdavUsername).Placeholder("账号或邮箱").Grow(1)
-				ui.Text(c, "密码").FontSize(12.5).TextColor(pal.TextSecondary).Width(42).NoWrap()
-				ui.TextInput(c.Key("wd-pass"), &a.webdavPassword).Password().Placeholder("应用专用密码").Grow(1)
-			})
+			if a.isMobileLayout(c) {
+				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "用户名").FontSize(12.5).TextColor(pal.TextSecondary).Width(78).NoWrap()
+					ui.TextInput(c.Key("wd-user"), &a.webdavUsername).Placeholder("账号或邮箱").Grow(1)
+				})
+				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "密码").FontSize(12.5).TextColor(pal.TextSecondary).Width(78).NoWrap()
+					ui.TextInput(c.Key("wd-pass"), &a.webdavPassword).Password().Placeholder("应用专用密码").Grow(1)
+				})
+			} else {
+				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "用户名").FontSize(12.5).TextColor(pal.TextSecondary).Width(78).NoWrap()
+					ui.TextInput(c.Key("wd-user"), &a.webdavUsername).Placeholder("账号或邮箱").Grow(1)
+					ui.Text(c, "密码").FontSize(12.5).TextColor(pal.TextSecondary).Width(42).NoWrap()
+					ui.TextInput(c.Key("wd-pass"), &a.webdavPassword).Password().Placeholder("应用专用密码").Grow(1)
+				})
+			}
 			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "远端目录").FontSize(12.5).TextColor(pal.TextSecondary).Width(78).NoWrap()
 				ui.TextInput(c.Key("wd-dir"), &a.webdavRemoteDir).Placeholder("/MyBilibili").Grow(1)

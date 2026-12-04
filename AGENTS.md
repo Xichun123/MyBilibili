@@ -23,8 +23,9 @@ MyBilibili 是一款基于 Go 与 MyGo (`github.com/egoist/mygo`) 打造的原�
 
 - `main.go`：应用入口、单实例/托盘/菜单/窗口初始化。
 - `internal/bilibili/`：登录认证（扫码登录、Cookie 持久化与续期）、WBI 签名、搜索/推荐/详情/收藏夹/合集/系列/稍后再看/历史、DASH 流解析、B站字幕。
-- `internal/dashhls/`：本地回环零重封装虚拟 HLS 代理（Keep-Alive 连接池 + Range 透传），为原生视频控件提供极速 DASH 播放能力。
-- `internal/player/`：播放器核心状态机、队列与音画切换协调器，以及可替换的平台抽象接口（`AudioBackend` / `VideoBackend` / `MediaControl`）。桌面端实现基于 `mygo/audio` 与 `mygo/ui/video`；未来扩展 Android 时可独立替换为 AndroidX Media3（ExoPlayer + MediaSessionService）。
+- `internal/dashhls/`：本地回环零重封装虚拟 HLS 代理与音频 HTTP Range 代理（Keep-Alive 连接池 + Range 透传），为桌面与 Android 原生播放器提供极速 DASH 播放与缓存复用能力。
+- `internal/androidmedia/`：MyGo Kotlin 原生模块，封装 AndroidX Media3（`MediaSessionService` + `ExoPlayer` + `TextureView` 原生视频视图）及 Android 后台媒体权限与本地回环安全配置。
+- `internal/player/`：播放器核心状态机、队列与音画切换协调器，以及跨平台抽象接口（`AudioBackend` / `VideoInstance` / `SystemMedia`）；桌面端（`!android`）基于 `mygo/audio` 与 `mygo/ui/video`，Android 端（`android`）基于 `internal/androidmedia`（AndroidX Media3）。
 - `internal/library/`：本地歌单、同步的收藏夹/合集、播放历史、单曲歌词偏移、多端曲库双向合并模型与持久化。
 - `internal/cache/`：流式音频分片磁盘缓存（LRU 淘汰与坏块自愈）与手动固定离线下载管理。
 - `internal/webdav/`：标准 WebDAV 多端同步客户端（连接测试、自动建目录、双向合并、上传覆盖与云端恢复）。
@@ -36,5 +37,7 @@ MyBilibili 是一款基于 Go 与 MyGo (`github.com/egoist/mygo`) 打造的原�
 - 单元测试：`go test ./...`
 - 真实接口与流媒体联调测试：`MYBILI_LIVE=1 go test -v ./internal/bilibili ./internal/dashhls ./internal/player ./internal/lyrics`
 - 开发运行：`go tool mygo dev`
-- 打包构建：`go tool mygo build`
+- 打包桌面端：`go tool mygo build`
+- 打包 Android（arm64）：`go tool mygo build -platform android/arm64`
+- 检查 Android 原生模块：`go tool mygo native check internal/androidmedia`
 - 每次完成阶段任务或方向变化后，及时同步更新根目录的 `STATUS.md`。

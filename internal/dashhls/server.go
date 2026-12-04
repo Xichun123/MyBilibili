@@ -52,7 +52,40 @@ type session struct {
 	cacheOrder  []string
 }
 
-// Server 在本机回环地址提供零重封装虚拟 HLS 服务，让系统原生视频控件（AVFoundation / Media Foundation / GStreamer）
+type audioStream struct {
+	mu          sync.Mutex
+	rs          io.ReadSeeker
+	size        int64
+	contentType string
+	modTime     time.Time
+	closed      bool
+}
+
+func (a *audioStream) ReadAt(p []byte, off int64) (int, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return 0, io.ErrClosedPipe
+	}
+	if _, err := a.rs.Seek(off, io.SeekStart); err != nil {
+		return 0, err
+	}
+	return io.ReadFull(a.rs, p)
+}
+
+func (a *audioStream) close() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return
+	}
+	a.closed = true
+	if c, ok := a.rs.(io.Closer); ok {
+		_ = c.Close()
+	}
+}
+
+// Server 在本机回环地址提供零重封装虚拟 HLS 服务与音频 Range 代理，让系统原生音视频控件
 // 直接硬解 B 站 DASH 分离音视频流。
 type Server struct {
 	httpClient *http.Client
@@ -60,9 +93,10 @@ type Server struct {
 	httpServer *http.Server
 	baseURL    string
 
-	mu       sync.RWMutex
-	sessions map[string]*session
-	seq      atomic.Uint64
+	mu           sync.RWMutex
+	sessions     map[string]*session
+	audioStreams map[string]*audioStream
+	seq          atomic.Uint64
 }
 
 // NewServer 启动本地 127.0.0.1 虚拟 HLS 代理服务器。
@@ -82,13 +116,15 @@ func NewServer(httpClient *http.Client) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		httpClient: httpClient,
-		listener:   ln,
-		baseURL:    "http://" + ln.Addr().String(),
-		sessions:   make(map[string]*session),
+		httpClient:   httpClient,
+		listener:     ln,
+		baseURL:      "http://" + ln.Addr().String(),
+		sessions:     make(map[string]*session),
+		audioStreams: make(map[string]*audioStream),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v/", s.handleRequest)
+	mux.HandleFunc("/a/", s.handleAudioRequest)
 	s.httpServer = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -104,9 +140,85 @@ func (s *Server) Close() error {
 	if s == nil || s.httpServer == nil {
 		return nil
 	}
+	s.mu.Lock()
+	streams := make([]*audioStream, 0, len(s.audioStreams))
+	for id, st := range s.audioStreams {
+		streams = append(streams, st)
+		delete(s.audioStreams, id)
+	}
+	s.mu.Unlock()
+	for _, st := range streams {
+		st.close()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	return s.httpServer.Shutdown(ctx)
+}
+
+// RegisterAudio 将任意可 Seek 的音频流（如分片缓存读取器）注册到本地回环 HTTP Range 端点，
+// 供 Android Media3 ExoPlayer 等原生解码器直接流式播放并支持任意拖拽定位。
+func (s *Server) RegisterAudio(rs io.ReadSeeker, contentType string) (string, string, error) {
+	if s == nil || rs == nil {
+		return "", "", errors.New("dashhls: missing audio stream")
+	}
+	size, err := rs.Seek(0, io.SeekEnd)
+	if err != nil {
+		return "", "", fmt.Errorf("dashhls: probe audio size: %w", err)
+	}
+	if _, err := rs.Seek(0, io.SeekStart); err != nil {
+		return "", "", fmt.Errorf("dashhls: rewind audio stream: %w", err)
+	}
+	if size <= 0 {
+		return "", "", errors.New("dashhls: empty audio stream")
+	}
+	if contentType == "" {
+		contentType = "audio/mp4"
+	}
+	id := fmt.Sprintf("a%d", s.seq.Add(1))
+	st := &audioStream{
+		rs:          rs,
+		size:        size,
+		contentType: contentType,
+		modTime:     time.Now(),
+	}
+	s.mu.Lock()
+	s.audioStreams[id] = st
+	s.mu.Unlock()
+	return id, fmt.Sprintf("%s/a/%s.m4a", s.baseURL, id), nil
+}
+
+// RemoveAudio 注销并关闭本地音频代理会话。
+func (s *Server) RemoveAudio(id string) {
+	if s == nil || id == "" {
+		return
+	}
+	s.mu.Lock()
+	st := s.audioStreams[id]
+	delete(s.audioStreams, id)
+	s.mu.Unlock()
+	if st != nil {
+		st.close()
+	}
+}
+
+func (s *Server) handleAudioRequest(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/a/")
+	id = strings.TrimSuffix(id, ".m4a")
+	if id == "" || strings.Contains(id, "/") {
+		http.NotFound(w, r)
+		return
+	}
+	s.mu.RLock()
+	st := s.audioStreams[id]
+	s.mu.RUnlock()
+	if st == nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", st.contentType)
+	w.Header().Set("Accept-Ranges", "bytes")
+	sr := io.NewSectionReader(st, 0, st.size)
+	http.ServeContent(w, r, id+".m4a", st.modTime, sr)
 }
 
 // Register 为指定 DASH 视频流构建纯视频虚拟 HLS 会话并返回 master.m3u8 地址。

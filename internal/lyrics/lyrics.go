@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mybilibili/internal/bilibili"
@@ -49,6 +50,7 @@ type Candidate struct {
 }
 
 var (
+	reLeadingNum  = regexp.MustCompile(`(?i)^\s*(?:p?\d{1,3}\s*[\.、\-\s_]+\s*|\(\d{1,3}\)\s*|（\d{1,3}）\s*)`)
 	reBracketed   = regexp.MustCompile(`[【\[][^】\]]*[】\]]`)
 	reBookTitle   = regexp.MustCompile(`《([^》]+)》`)
 	reParenNoise  = regexp.MustCompile(`(?i)[\(（]\s*(official\s*mv|mv|live|完整版|纯享版?|高音质|无损|hi-?res|4k|8k|60帧|修复版?|翻唱|cover|中字|中日双语|官方|动态歌词|歌词版|现场版?|伴奏)[^)）]*[\)）]`)
@@ -57,7 +59,7 @@ var (
 	reMultiSpaces = regexp.MustCompile(`\s+`)
 )
 
-// CleanTitle 从 B 站复杂视频标题中提取干净的歌名与歌手提示，避免噪声词导致搜词失败。
+// CleanTitle 从 B 站复杂视频标题中提取干净的歌名与歌手提示，避免序号与噪声词导致搜词失败。
 func CleanTitle(rawTitle, uploader string, extraNoise []string) (song string, artistHint string) {
 	s := strings.TrimSpace(rawTitle)
 	if s == "" {
@@ -71,6 +73,7 @@ func CleanTitle(rawTitle, uploader string, extraNoise []string) (song string, ar
 	}
 
 	s = reBracketed.ReplaceAllString(s, " ")
+	s = reLeadingNum.ReplaceAllString(s, "")
 	s = reParenNoise.ReplaceAllString(s, " ")
 	s = reTailNoise.ReplaceAllString(s, " ")
 	for _, w := range []string{"官方MV", "官方版", "完整版", "纯享版", "纯享", "修复版", "高清修复", "高音质", "无损音质", "动态歌词", "歌词版", "现场版", "中文字幕", "中日双语"} {
@@ -84,9 +87,10 @@ func CleanTitle(rawTitle, uploader string, extraNoise []string) (song string, ar
 	s = strings.ReplaceAll(s, "《", " ")
 	s = strings.ReplaceAll(s, "》", " ")
 	s = strings.TrimSpace(reMultiSpaces.ReplaceAllString(s, " "))
+	s = strings.TrimSpace(reLeadingNum.ReplaceAllString(s, ""))
 
-	// 尝试拆分 "歌手 - 歌名" 结构。
-	for _, sep := range []string{" - ", " — ", " – ", " / "} {
+	// 尝试拆分 "歌手 - 歌名" 或合集分 P 常见的 "歌名-歌手" 结构。
+	for _, sep := range []string{" - ", " — ", " – ", " / ", "-", "—", "–"} {
 		if parts := strings.SplitN(s, sep, 2); len(parts) == 2 {
 			left := strings.TrimSpace(parts[0])
 			right := strings.TrimSpace(parts[1])
@@ -105,6 +109,7 @@ func CleanTitle(rawTitle, uploader string, extraNoise []string) (song string, ar
 		// 书名号前的文字若简短，很可能是歌手名。
 		before := strings.TrimSpace(strings.SplitN(rawTitle, "《", 2)[0])
 		before = strings.TrimSpace(reBracketed.ReplaceAllString(before, " "))
+		before = strings.TrimSpace(reLeadingNum.ReplaceAllString(before, ""))
 		before = strings.Trim(before, "-—–·:： ")
 		if before != "" && len([]rune(before)) <= 12 {
 			return bookSong, before
@@ -242,10 +247,22 @@ func (f *Fetcher) FetchForTrack(ctx context.Context, track bilibili.Track, extra
 		}
 	}
 
-	// 2. LRCLIB（海外与日文/英文歌覆盖好）。
+	// 2. LRCLIB（海外、华语版权原唱与日文/英文歌覆盖好）。
 	if doc, err := f.fetchFromLRCLIB(ctx, query, track.Duration); err == nil && doc != nil && len(doc.Lines) > 0 {
 		doc.MatchedQ = query
 		return doc, nil
+	}
+	if song != "" && song != query {
+		if doc, err := f.fetchFromLRCLIB(ctx, song, track.Duration); err == nil && doc != nil && len(doc.Lines) > 0 {
+			doc.MatchedQ = song
+			return doc, nil
+		}
+	}
+	if artist != "" && artist != query && artist != strings.TrimSpace(track.Artist) {
+		if doc, err := f.fetchFromLRCLIB(ctx, artist, track.Duration); err == nil && doc != nil && len(doc.Lines) > 0 {
+			doc.MatchedQ = artist
+			return doc, nil
+		}
 	}
 
 	// 3. B 站自带 CC/AI 字幕兜底。
@@ -300,19 +317,53 @@ func (f *Fetcher) FetchBilibiliSubtitle(ctx context.Context, bvid string, cid in
 	}, nil
 }
 
-// SearchCandidates 供用户在歌词页手动搜索并切换候选歌词。
+// SearchCandidates 并发检索网易云音乐与 LRCLIB，供用户在歌词页手动搜索并切换候选歌词。
 func (f *Fetcher) SearchCandidates(ctx context.Context, keyword string) ([]Candidate, error) {
 	keyword = strings.TrimSpace(keyword)
 	if keyword == "" {
 		return nil, nil
 	}
-	var out []Candidate
-	if ne, err := f.searchNetEase(ctx, keyword, 8); err == nil {
-		out = append(out, ne...)
+	var (
+		wg  sync.WaitGroup
+		ne  []Candidate
+		lrc []Candidate
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		if res, err := f.searchNetEase(ctx, keyword, 8); err == nil {
+			ne = res
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if res, err := f.searchLRCLIB(ctx, keyword); err == nil {
+			lrc = res
+		}
+	}()
+	wg.Wait()
+
+	// 优先把带同步时间轴的 LRCLIB 原唱匹配与网易云候选交替呈现，避免纯翻唱霸屏
+	var syncedLRC, plainLRC []Candidate
+	for _, c := range lrc {
+		if strings.TrimSpace(c.Synced) != "" {
+			syncedLRC = append(syncedLRC, c)
+		} else if strings.TrimSpace(c.Plain) != "" {
+			plainLRC = append(plainLRC, c)
+		}
 	}
-	if lrc, err := f.searchLRCLIB(ctx, keyword); err == nil {
-		out = append(out, lrc...)
+
+	out := make([]Candidate, 0, len(ne)+len(syncedLRC)+len(plainLRC))
+	maxN := max(len(syncedLRC), len(ne))
+	for i := 0; i < maxN; i++ {
+		if i < len(syncedLRC) {
+			out = append(out, syncedLRC[i])
+		}
+		if i < len(ne) {
+			out = append(out, ne[i])
+		}
 	}
+	out = append(out, plainLRC...)
 	return out, nil
 }
 

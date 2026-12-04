@@ -4,10 +4,13 @@
   "type": "module",
   "scripts": {
     "doctor": "E2E_TELEMETRY_DISABLED=1 e2e doctor",
-    "test": "E2E_TELEMETRY_DISABLED=1 e2e run"
+    "test": "E2E_TELEMETRY_DISABLED=1 e2e run --target mac",
+    "test:mac": "E2E_TELEMETRY_DISABLED=1 e2e run --target mac",
+    "test:android": "E2E_TELEMETRY_DISABLED=1 e2e run --target android"
   },
   "devDependencies": {
     "@e2e-dev/desktop": "0.1.1",
+    "@e2e-dev/mobile": "^0.13.1",
     "e2e": "0.26.1"
   }
 }

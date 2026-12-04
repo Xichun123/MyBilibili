@@ -4,5 +4,17 @@
   "version": "0.1.0",
   "out": "build",
   "ios": { "minimumSystemVersion": "17.0" },
-  "android": { "minSdk": 26 }
+  "android": {
+    "minSdk": 26,
+    "splash": "#0E0F12",
+    "permissions": [
+      "FOREGROUND_SERVICE",
+      "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+      "WAKE_LOCK"
+    ],
+    "adaptiveIcon": {
+      "foreground": "resources/icon.png",
+      "background": "#0E0F12"
+    }
+  }
 }

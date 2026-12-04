@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"time"
 
@@ -19,7 +20,8 @@ func (a *App) View(c *ui.Context) {
 		a.darkMode = mygo.Theme.IsDark()
 	}
 	pal := paletteFor(a.darkMode)
-	c.SetTheme(buildUITheme(a.darkMode))
+	uiTheme := buildUITheme(a.darkMode)
+	mobile := a.isMobileLayout(c)
 
 	vp := a.player.SyncVideoOnMainThread()
 	snap := a.player.Snapshot()
@@ -27,6 +29,23 @@ func (a *App) View(c *ui.Context) {
 	if snap.VideoMode == player.VideoTheater || snap.VideoMode == player.VideoFullScreen {
 		a.nowPlayingOpen = true
 	}
+
+	if mobile {
+		a.syncMobileSystemBars()
+		if a.hasMobileSheetOpen() {
+			// Vaul 抽屉展开时底页微缩显露深黑景深底色，状态栏与底层同步切为纯黑以彻底消除浅色顶栏割裂
+			uiTheme.Background = ui.Hex("#050508")
+		} else if a.nowPlayingOpen {
+			if snap.VideoMode == player.VideoFullScreen {
+				uiTheme.Background = ui.Hex("#050608")
+			} else {
+				uiTheme.Background = a.mobileNowPlayingTopBg(snap)
+			}
+		} else {
+			uiTheme.Background = mobilePaletteFor(a.darkMode).Canvas
+		}
+	}
+	c.SetTheme(uiTheme)
 
 	if snap.Playing || snap.Loading || snap.Buffering {
 		interval := 250 * time.Millisecond
@@ -41,8 +60,19 @@ func (a *App) View(c *ui.Context) {
 
 	a.handleShortcuts(c, snap)
 
-	ui.Box(c).Fill().Background(pal.Canvas).Children(func() {
-		if !a.nowPlayingOpen {
+	rootBg := pal.Canvas
+	if mobile {
+		rootBg = uiTheme.Background
+	}
+
+	ui.Box(c).Fill().Background(rootBg).Children(func() {
+		if mobile {
+			if !a.nowPlayingOpen {
+				a.renderMobileShell(c, pal, snap)
+			} else {
+				a.renderMobileNowPlaying(c, pal, snap, vp)
+			}
+		} else if !a.nowPlayingOpen {
 			ui.Column(c).Fill().Children(func() {
 				ui.Row(c).Grow(1).Basis(0).MinHeight(0).FillWidth().Clip().Children(func() {
 					a.renderSidebar(c, pal)
@@ -60,13 +90,28 @@ func (a *App) View(c *ui.Context) {
 		}
 
 		if a.loginModalOpen {
-			a.renderLoginModal(c, pal)
+			if mobile {
+				a.renderMobileLoginSheet(c)
+			} else {
+				a.renderLoginModal(c, pal)
+			}
 		}
 		if a.lyricModalOpen {
-			a.renderLyricSearchModal(c, pal)
+			if mobile {
+				a.renderMobileLyricSearchSheet(c)
+			} else {
+				a.renderLyricSearchModal(c, pal)
+			}
 		}
 		if a.addToPlModalOpen && a.addToPlTrack != nil {
-			a.renderAddToPlaylistModal(c, pal, *a.addToPlTrack)
+			if mobile {
+				a.renderMobileAddToPlaylistSheet(c, *a.addToPlTrack)
+			} else {
+				a.renderAddToPlaylistModal(c, pal, *a.addToPlTrack)
+			}
+		}
+		if mobile && a.mobileNewPlSheetOpen {
+			a.renderMobileNewPlaylistSheet(c)
 		}
 		if a.toastMsg != "" {
 			a.renderToast(c, pal, a.toastMsg)
@@ -99,9 +144,13 @@ func (a *App) handleShortcuts(c *ui.Context, snap player.Snapshot) {
 			a.showToast("已隐藏 MV 叠加歌词")
 		}
 	}
-	if c.Shortcut(0, ui.KeyEscape) {
+	if c.Shortcut(0, ui.KeyEscape) || c.Shortcut(0, ui.KeyBack) {
 		if a.loginModalOpen {
 			a.CloseLoginModal()
+			return
+		}
+		if a.mobileNewPlSheetOpen {
+			a.mobileNewPlSheetOpen = false
 			return
 		}
 		if a.lyricModalOpen {
@@ -112,8 +161,21 @@ func (a *App) handleShortcuts(c *ui.Context, snap player.Snapshot) {
 			a.addToPlModalOpen = false
 			return
 		}
+		if a.audioQualityOpen || a.npQualityOpen {
+			a.audioQualityOpen = false
+			a.npQualityOpen = false
+			return
+		}
+		if a.queueDrawerOpen {
+			a.queueDrawerOpen = false
+			return
+		}
 		if snap.VideoMode == player.VideoFullScreen {
-			a.setVideoModeWithWindow(player.VideoTheater)
+			if a.isMobileLayout(c) {
+				a.setVideoModeWithWindow(player.VideoCover)
+			} else {
+				a.setVideoModeWithWindow(player.VideoTheater)
+			}
 			return
 		}
 		if snap.VideoMode == player.VideoTheater {
@@ -123,8 +185,30 @@ func (a *App) handleShortcuts(c *ui.Context, snap player.Snapshot) {
 		if a.nowPlayingOpen {
 			if snap.VideoMode != player.VideoOff {
 				a.setVideoModeWithWindow(player.VideoOff)
+				return
+			}
+			if a.isMobileLayout(c) && a.mobileNPLyrics {
+				a.mobileNPLyrics = false
+				return
 			}
 			a.nowPlayingOpen = false
+			return
+		}
+		if a.page == PageVideoDetail {
+			if a.prevPage != "" && a.prevPage != PageVideoDetail {
+				a.page = a.prevPage
+			} else {
+				a.page = PageDiscover
+			}
+			return
+		}
+		if a.isMobileLayout(c) && a.page == PageSettings && a.mobileSettingsSub != "" {
+			a.mobileSettingsSub = ""
+			return
+		}
+		if a.isMobileLayout(c) && a.page != PageDiscover {
+			a.page = PageDiscover
+			return
 		}
 	}
 }
@@ -144,7 +228,15 @@ func (a *App) setVideoModeWithWindow(mode player.VideoMode) {
 	a.winMu.RLock()
 	w := a.win
 	a.winMu.RUnlock()
-	if w != nil {
+	if runtime.GOOS == "android" || runtime.GOOS == "ios" {
+		if mode == player.VideoFullScreen {
+			mygo.SystemBars.SetHidden(true)
+			mygo.SetOrientations(mygo.OrientationLandscape)
+		} else {
+			mygo.SystemBars.SetHidden(false)
+			mygo.SetOrientations(mygo.OrientationAny)
+		}
+	} else if w != nil {
 		if mode == player.VideoFullScreen {
 			w.SetFullScreen(true)
 		} else if w.IsFullScreen() {
@@ -804,35 +896,94 @@ func (a *App) renderQueueDrawer(c *ui.Context, pal Palette, snap player.Snapshot
 func (a *App) renderLoginModal(c *ui.Context, pal Palette) {
 	a.dataMu.RLock()
 	qr := a.loginQRBmp
+	qrURL := a.loginQRURL
 	status := a.loginStatus
+	cookieStatus := a.cookieStatus
+	cookieBusy := a.cookieBusy
 	a.dataMu.RUnlock()
+
+	winW, _ := c.Size()
+	modalW := float32(380)
+	if winW > 0 && winW-28 < modalW {
+		modalW = max(float32(280), winW-28)
+	}
 
 	ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(pal.Overlay).Children(func() {
 		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			ui.Column(c).Width(360).Padding(24).Radius(16).Background(pal.Card).Border(1, pal.Border).AlignItems(ui.Center).Gap(14).Children(func() {
-				ui.Text(c, "扫码登录 B 站").FontSize(18).FontWeight(700).TextColor(pal.Text)
-				ui.Text(c, "登录后同步个人收藏夹、订阅合集、稍后再看与大会员高音质").FontSize(12).TextColor(pal.TextMuted).TextAlign(ui.Center)
+			ui.Column(c).Width(modalW).Padding(20).Radius(16).Background(pal.Card).Border(1, pal.Border).AlignItems(ui.Center).Gap(12).Children(func() {
+				ui.Text(c, "登录 B 站账号").FontSize(18).FontWeight(700).TextColor(pal.Text)
+				ui.Text(c, "登录后同步个人收藏夹、订阅合集、稍后再看与高音质").FontSize(12).TextColor(pal.TextMuted).TextAlign(ui.Center)
 
-				ui.Box(c).Size(220, 220).Radius(12).Background(colorWhite).Padding(10).Children(func() {
-					if qr != nil {
-						ui.Image(c, qr).Fill().Fit(ui.Contain)
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					if a.loginTab == 0 {
+						if ui.PrimaryButton(c.Key("login-tab-qr"), "扫码登录").Clicked() {
+						}
 					} else {
-						ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-							ui.Text(c, "正在加载二维码…").FontSize(13).TextColor(ui.Hex("#333333"))
-						})
+						if ui.Button(c.Key("login-tab-qr"), "扫码登录").Clicked() {
+							a.loginTab = 0
+						}
+					}
+					if a.loginTab == 1 {
+						if ui.PrimaryButton(c.Key("login-tab-cookie"), "粘贴 Cookie").Clicked() {
+						}
+					} else {
+						if ui.Button(c.Key("login-tab-cookie"), "粘贴 Cookie").Clicked() {
+							a.loginTab = 1
+						}
 					}
 				})
 
-				ui.Text(c, status).FontSize(13).TextColor(pal.Accent).TextAlign(ui.Center)
+				if a.loginTab == 0 {
+					ui.Box(c).Size(200, 200).Radius(12).Background(colorWhite).Padding(10).Children(func() {
+						if qr != nil {
+							ui.Image(c, qr).Fill().Fit(ui.Contain)
+						} else {
+							ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+								ui.Text(c, "正在加载二维码…").FontSize(13).TextColor(ui.Hex("#333333"))
+							})
+						}
+					})
 
-				ui.Row(c).Gap(10).Children(func() {
-					if ui.Button(c.Key("qr-refresh"), "刷新二维码").Clicked() {
-						a.OpenLoginModal()
+					ui.Text(c, status).FontSize(12.5).TextColor(pal.Accent).TextAlign(ui.Center)
+
+					ui.Row(c).Gap(8).Wrap().Justify(ui.Center).Children(func() {
+						if qrURL != "" && !a.isHeadless {
+							if ui.Button(c.Key("qr-copy"), "复制扫码链接").Clicked() {
+								mygo.Clipboard.WriteText(qrURL)
+								a.showToast("已复制登录链接，可发给另一台设备打开")
+							}
+						}
+						if ui.Button(c.Key("qr-refresh"), "刷新二维码").Clicked() {
+							a.OpenLoginModal()
+						}
+						if ui.PrimaryButton(c.Key("qr-close"), "关闭").Clicked() {
+							a.CloseLoginModal()
+						}
+					})
+				} else {
+					ui.Text(c, "在手机浏览器登录 bilibili.com 后复制 Cookie 或 SESSDATA 粘贴到下方：").
+						FontSize(12).TextColor(pal.TextSecondary).TextAlign(ui.Center)
+					inp := ui.TextInput(c.Key("cookie-input"), &a.cookieInput).
+						Placeholder("SESSDATA=...; bili_jct=...; DedeUserID=...").FillWidth()
+					if inp.Submitted() && !cookieBusy {
+						a.LoginWithCookie(a.cookieInput)
 					}
-					if ui.PrimaryButton(c.Key("qr-close"), "关闭").Clicked() {
-						a.CloseLoginModal()
+					if cookieStatus != "" {
+						ui.Text(c, cookieStatus).FontSize(12.5).TextColor(pal.Accent).TextAlign(ui.Center)
 					}
-				})
+					ui.Row(c).Gap(8).Children(func() {
+						lbl := "验证并登录"
+						if cookieBusy {
+							lbl = "校验中…"
+						}
+						if ui.PrimaryButton(c.Key("cookie-submit"), lbl).Disabled(cookieBusy).Clicked() {
+							a.LoginWithCookie(a.cookieInput)
+						}
+						if ui.Button(c.Key("cookie-close"), "关闭").Clicked() {
+							a.CloseLoginModal()
+						}
+					})
+				}
 			})
 		})
 	})
@@ -851,10 +1002,20 @@ func (a *App) renderLyricSearchModal(c *ui.Context, pal Palette) {
 		modalTheme = buildUITheme(true)
 	}
 
+	winW, winH := c.Size()
+	modalW := float32(520)
+	if winW > 0 && winW-28 < modalW {
+		modalW = max(float32(280), winW-28)
+	}
+	modalMaxH := float32(520)
+	if winH > 0 && winH-80 < modalMaxH {
+		modalMaxH = max(float32(300), winH-80)
+	}
+
 	ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(modalPal.Overlay).Children(func() {
 		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 			ui.Themed(c, modalTheme).Radius(14).Clip().Background(ui.Color{}).Children(func() {
-				ui.Column(c).Width(520).MaxHeight(520).Padding(20).Radius(14).Background(modalPal.Card).Border(1, modalPal.Border).Gap(12).Children(func() {
+				ui.Column(c).Width(modalW).MaxHeight(modalMaxH).Padding(20).Radius(14).Background(modalPal.Card).Border(1, modalPal.Border).Gap(12).Children(func() {
 					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, "手动搜索并更换歌词").FontSize(16).FontWeight(700).TextColor(modalPal.Text)
 						closeBtn := iconButton(c.Key("lrc-modal-close"), iconClose, 15, modalPal.TextSecondary, "关闭").MarginRight(-6)
@@ -874,9 +1035,11 @@ func (a *App) renderLyricSearchModal(c *ui.Context, pal Palette) {
 					if searching {
 						ui.Text(c, "正在检索网易云音乐与 LRCLIB…").FontSize(13).TextColor(modalPal.TextMuted)
 					} else if len(cands) == 0 {
-						ui.Text(c, "输入更准确的歌名搜索候选歌词，点击即可立即替换").FontSize(13).TextColor(modalPal.TextMuted)
+						ui.Text(c, "未找到匹配歌词，试试换个更简短的歌名或歌手名").FontSize(13).TextColor(modalPal.TextMuted)
 					} else {
-						ui.Scroll(c).Grow(1).Basis(0).MinHeight(0).FillWidth().MaxHeight(340).Children(func() {
+						// 使用显式高度，避免在自适应 MaxHeight 弹窗内 Grow(1).Basis(0) 塌缩为 0px
+						listH := min(float32(340), max(float32(180), modalMaxH-150))
+						ui.Scroll(c.Key("desk-lrc-cand-scroll")).Height(listH).FillWidth().Children(func() {
 							ui.Column(c).FillWidth().Gap(6).Children(func() {
 								for i, cand := range cands {
 									row := ui.Row(c.Key(fmt.Sprintf("lrc-cand-%d", i))).FillWidth().Padding(10, 12).Radius(8).Background(modalPal.Canvas).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Cursor(ui.CursorPointer)
@@ -905,9 +1068,14 @@ func (a *App) renderLyricSearchModal(c *ui.Context, pal Palette) {
 
 func (a *App) renderAddToPlaylistModal(c *ui.Context, pal Palette, track bilibili.Track) {
 	pls := a.store.Playlists()
+	winW, _ := c.Size()
+	modalW := float32(380)
+	if winW > 0 && winW-28 < modalW {
+		modalW = max(float32(280), winW-28)
+	}
 	ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(pal.Overlay).Children(func() {
 		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			ui.Column(c).Width(380).Padding(20).Radius(14).Background(pal.Card).Border(1, pal.Border).Gap(12).Children(func() {
+			ui.Column(c).Width(modalW).Padding(20).Radius(14).Background(pal.Card).Border(1, pal.Border).Gap(12).Children(func() {
 				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, "添加到歌单").FontSize(16).FontWeight(700).TextColor(pal.Text)
 					if iconButton(c.Key("addpl-close"), iconClose, 15, pal.TextSecondary, "关闭").Clicked() {
@@ -944,9 +1112,43 @@ func (a *App) renderAddToPlaylistModal(c *ui.Context, pal Palette, track bilibil
 }
 
 func (a *App) renderToast(c *ui.Context, pal Palette, msg string) {
-	ui.Row(c).Absolute().Top(18).Left(0).Right(0).Justify(ui.Center).PassThrough().Children(func() {
-		ui.Box(c).Padding(8, 16).Radius(20).Background(pal.Accent).Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.28)).Children(func() {
-			ui.Text(c, msg).FontSize(12.5).FontWeight(600).TextColor(colorWhite)
+	safeTop, _, _, _ := c.SafeArea()
+	topPos := max(float32(18), safeTop+10)
+
+	darkStyle := pal.Dark || a.nowPlayingOpen
+	bg := ui.Hex("#FFFFFF")
+	fg := ui.Hex("#141418")
+	borderCol := ui.RGBA(15, 23, 42, 0.08)
+	shadowCol := ui.RGBA(15, 23, 42, 0.14)
+	badgeBg := pal.Accent.Alpha(0.14)
+	if darkStyle {
+		bg = ui.Hex("#20202A")
+		fg = ui.Hex("#F5F5F8")
+		borderCol = ui.RGBA(255, 255, 255, 0.12)
+		shadowCol = ui.RGBA(0, 0, 0, 0.42)
+		badgeBg = pal.Accent.Alpha(0.22)
+	}
+
+	ui.Overlay(c, func() {
+		ui.Row(c).Absolute().Top(topPos).Left(16).Right(16).Justify(ui.Center).PassThrough().Children(func() {
+			pill := ui.Row(c.Key("app-toast-"+msg)).Padding(8, 14, 8, 10).Radius(999).
+				Background(bg).Border(0.5, borderCol).Shadow(0, 8, 24, 0, shadowCol).
+				AlignItems(ui.Center).Gap(8)
+			if !a.isHeadless {
+				entered := ui.Local(pill, "toast-entered", func() bool { return false })
+				pose := ui.Pose{}
+				if !*entered {
+					pose, *entered = ui.Pose{Y: -10, Scale: 0.94, Fade: 1}, true
+					c.Invalidate()
+				}
+				pill.AnimatePose(pose, ui.Snappy)
+			}
+			pill.Children(func() {
+				ui.Box(c).Size(18, 18).Radius(9).Background(badgeBg).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					ui.Icon(c, iconCheck).Size(11, 11).TextColor(pal.Accent)
+				})
+				ui.Text(c, msg).FontSize(12.5).FontWeight(600).TextColor(fg).MaxLines(2)
+			})
 		})
 	})
 }

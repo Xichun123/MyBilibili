@@ -19,6 +19,12 @@ func TestCleanTitle(t *testing.T) {
 	if song2 != "Lemon" || artist2 != "米津玄师" {
 		t.Fatalf("expected Lemon / 米津玄师, got %q / %q", song2, artist2)
 	}
+
+	// 合集分 P 常见命名：前导序号 + 无空格连字符
+	song3, artist3 := CleanTitle("001. 夜曲-周杰伦", "无损音乐合集", nil)
+	if (song3 != "周杰伦" || artist3 != "夜曲") && (song3 != "夜曲" || artist3 != "周杰伦") {
+		t.Fatalf("expected 夜曲 & 周杰伦 without 001. prefix, got %q / %q", song3, artist3)
+	}
 }
 
 func TestParseLRCAndActiveIndex(t *testing.T) {

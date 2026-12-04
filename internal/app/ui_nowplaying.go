@@ -10,7 +10,7 @@ import (
 	"mybilibili/internal/player"
 )
 
-func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot, vp *ui.VideoPlayer) {
+func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot, vp player.VideoInstance) {
 	if snap.VideoMode == player.VideoTheater || snap.VideoMode == player.VideoFullScreen {
 		a.renderVideoStage(c, pal, snap, vp)
 		return
@@ -18,18 +18,15 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 
 	var (
 		coverBmp    *ui.Bitmap
+		blurBmp     *ui.Bitmap
 		coverAccent = ui.Hex("#282136")
 	)
 	if snap.Track != nil {
-		coverBmp, coverAccent = a.getCover(snap.Track.CoverURL)
-	}
-	baseBg := ui.Hex("#0D0E12")
-	if !pal.Dark {
-		baseBg = ui.Hex("#1A1C24")
+		coverBmp, blurBmp, coverAccent = a.getCoverFull(snap.Track.CoverURL)
 	}
 	// 正在播放页恒为深色沉浸画布，统一使用深色高对比度强调色，避免浅色主题下高亮偏暗
 	npPal := paletteFor(true)
-	topBg := coverAccent.Mix(baseBg, 0.62)
+	topBg, baseBg := backdropGradientColors(coverAccent)
 	textMain := colorWhite
 	textSub := ui.RGBA(235, 238, 245, 0.78)
 	textMuted := ui.RGBA(220, 226, 238, 0.52)
@@ -39,13 +36,24 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 	topLeft := max(float32(28), tb.Left+12)
 	topRight := max(float32(28), tb.Right+12)
 
-	ui.Box(c).Fill().LinearGradient(ui.LinearGradient{
+	ui.Box(c).Fill().Clip().LinearGradient(ui.LinearGradient{
 		From:  topBg,
 		To:    baseBg,
 		Angle: 180,
 		Oklab: true,
 	}).Children(func() {
-		ui.Column(c).Fill().Children(func() {
+		// 背景柔焦光晕与暗角统一放在独立的底层 Absolute 容器中，确保绝不遮挡前景控件
+		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Children(func() {
+			if blurBmp != nil {
+				ui.Image(c, blurBmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Opacity(0.22).PassThrough()
+			}
+			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().LinearGradient(ui.LinearGradient{
+				From:  baseBg.Alpha(0.08),
+				To:    baseBg.Alpha(0.74),
+				Angle: 180,
+			})
+		})
+		ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Children(func() {
 			// 顶栏（兼做窗口拖拽区，自动避让 macOS 红黄绿交通灯与 Windows/Linux 窗口按钮）
 			ui.Row(c).FillWidth().Height(topBarH).Padding(0, topRight, 0, topLeft).Justify(ui.SpaceBetween).AlignItems(ui.Center).DragWindow().Children(func() {
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
@@ -116,7 +124,7 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 						Shadow(0, 16, 40, 0, ui.RGBA(0, 0, 0, 0.48))
 					coverBox.Children(func() {
 						if snap.VideoMode == player.VideoCover && vp != nil {
-							ui.Video(c, vp).Fill().Fit(ui.Contain)
+							vp.Render(c.Key("cover-video"))
 							if !snap.VideoReady {
 								// 首帧尚未对齐当前音频进度前，保持专辑封面覆盖，避免闪现第 0 秒第一帧。
 								if coverBmp != nil {
@@ -257,10 +265,10 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 									a.SwitchToBilibiliSubtitle()
 								}
 								if pillBadge(c.Key("lrc-manual"), "手搜歌词", "手动搜索并更换歌词", false, textSub, colorInk) {
-									song, _ := lyrics.CleanTitle(snap.Track.DisplayTitle(), snap.Track.Artist, nil)
-									a.lyricSearchInput = song
+									q := cleanLyricQuery(*snap.Track)
+									a.lyricSearchInput = q
 									a.lyricModalOpen = true
-									a.SearchLyricCandidates(song)
+									a.SearchLyricCandidates(q)
 								}
 							})
 						}
@@ -413,7 +421,7 @@ func (a *App) renderNowPlayingQueue(c *ui.Context, pal Palette, snap player.Snap
 
 // renderVideoStage 复刻 MySpotify 的沉浸视频剧场 / 全屏模式：
 // 原生 GPU 硬解铺底 + 鼠标静置 3 秒自动淡出上下播控栏并隐藏指针 + 底部居中同步歌词。
-func (a *App) renderVideoStage(c *ui.Context, pal Palette, snap player.Snapshot, vp *ui.VideoPlayer) {
+func (a *App) renderVideoStage(c *ui.Context, pal Palette, snap player.Snapshot, vp player.VideoInstance) {
 	textMain := colorWhite
 	textSub := ui.RGBA(235, 238, 245, 0.78)
 
@@ -454,7 +462,7 @@ func (a *App) renderVideoStage(c *ui.Context, pal Palette, snap player.Snapshot,
 	stage.Children(func() {
 		// 底层：原生 GPU 硬件解码视频
 		if vp != nil {
-			vid := ui.Video(c.Key("stage-video"), vp).Fill().Fit(ui.Contain)
+			vid := vp.Render(c.Key("stage-video"))
 			if vid.DoubleClicked() {
 				if snap.VideoMode == player.VideoFullScreen {
 					a.setVideoModeWithWindow(player.VideoTheater)

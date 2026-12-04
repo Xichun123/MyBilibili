@@ -19,7 +19,6 @@ import (
 	_ "github.com/egoist/mygo/audio/aac"
 	_ "github.com/egoist/mygo/audio/flac"
 	_ "github.com/egoist/mygo/audio/mp4"
-	"github.com/egoist/mygo/ui"
 
 	"mybilibili/internal/bilibili"
 	"mybilibili/internal/cache"
@@ -189,7 +188,7 @@ func (b *fakeAudioBackend) OpenFile(f *os.File) (AudioInstance, error) {
 
 type noopVideoOpener struct{}
 
-func (noopVideoOpener) OpenURL(url string) (*ui.VideoPlayer, error) {
+func (noopVideoOpener) OpenURL(url string) (VideoInstance, error) {
 	return nil, fmt.Errorf("noop video opener in headless test")
 }
 

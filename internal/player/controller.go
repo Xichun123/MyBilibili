@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 
 	"mybilibili/internal/bilibili"
 	"mybilibili/internal/cache"
@@ -125,16 +124,16 @@ type Controller struct {
 	lastError        string
 	artworkBytes     []byte
 
-	// 以下字段由主线程 SyncVideoOnMainThread 独占操作 ui.VideoPlayer，满足 MyGo 线程约束。
+	// 以下字段由主线程 SyncVideoOnMainThread 独占操作 VideoInstance，满足 UI 线程约束。
 	// 视频层全程静音，仅作为画面层跟随音频主时钟实时对齐。
-	videoPlayer         *ui.VideoPlayer
+	videoPlayer         VideoInstance
 	videoActiveGen      uint64
 	pendingVideoURL     string
 	pendingVideoGen     uint64
 	videoSeekApplied    bool
 	videoSeekStartedAt  time.Time
 	wantCloseVideo      bool
-	pendingVideoActions []func(*ui.VideoPlayer)
+	pendingVideoActions []func(VideoInstance)
 	videoLastSeekAt     time.Time
 	videoLastRateAt     time.Time
 	videoAppliedRate    float64
@@ -142,14 +141,17 @@ type Controller struct {
 
 // NewController 创建播放器控制器。
 func NewController(client *bilibili.Client, hls *dashhls.Server, audioEng AudioBackend, videoOp VideoOpener, sysMedia SystemMedia) *Controller {
-	if audioEng == nil {
-		audioEng = NewDesktopAudioBackend()
-	}
-	if videoOp == nil {
-		videoOp = DesktopVideoOpener{}
-	}
-	if sysMedia == nil {
-		sysMedia = NewDesktopSystemMedia(false)
+	if audioEng == nil || videoOp == nil || sysMedia == nil {
+		defAudio, defVideo, defMedia := NewPlatformBackends(hls, false)
+		if audioEng == nil {
+			audioEng = defAudio
+		}
+		if videoOp == nil {
+			videoOp = defVideo
+		}
+		if sysMedia == nil {
+			sysMedia = defMedia
+		}
 	}
 	c := &Controller{
 		client:      client,
@@ -1082,8 +1084,8 @@ func computeVideoSync(
 	return act
 }
 
-// SyncVideoOnMainThread 必须在主线程（如 UI view 内）调用，安全驱动静音 ui.VideoPlayer 的打开、对齐与关闭。
-func (c *Controller) SyncVideoOnMainThread() *ui.VideoPlayer {
+// SyncVideoOnMainThread 必须在主线程（如 UI view 内）调用，安全驱动静音 VideoInstance 的打开、对齐与关闭。
+func (c *Controller) SyncVideoOnMainThread() VideoInstance {
 	c.mu.Lock()
 	wantClose := c.wantCloseVideo
 	c.wantCloseVideo = false
@@ -1297,7 +1299,7 @@ func (c *Controller) Play() {
 		c.syncSystemMediaLocked()
 	}
 	if c.videoMode != VideoOff {
-		c.pendingVideoActions = append(c.pendingVideoActions, func(vp *ui.VideoPlayer) { vp.Play() })
+		c.pendingVideoActions = append(c.pendingVideoActions, func(vp VideoInstance) { vp.Play() })
 	}
 	c.mu.Unlock()
 	c.notify()
@@ -1312,7 +1314,7 @@ func (c *Controller) Pause() {
 		c.syncSystemMediaLocked()
 	}
 	if c.videoMode != VideoOff {
-		c.pendingVideoActions = append(c.pendingVideoActions, func(vp *ui.VideoPlayer) { vp.Pause() })
+		c.pendingVideoActions = append(c.pendingVideoActions, func(vp VideoInstance) { vp.Pause() })
 	}
 	c.mu.Unlock()
 	c.notify()
@@ -1347,7 +1349,7 @@ func (c *Controller) Seek(d time.Duration) {
 	}
 	if c.videoMode != VideoOff {
 		target := d
-		c.pendingVideoActions = append(c.pendingVideoActions, func(vp *ui.VideoPlayer) {
+		c.pendingVideoActions = append(c.pendingVideoActions, func(vp VideoInstance) {
 			vp.Seek(target)
 			c.videoLastSeekAt = time.Now()
 		})
@@ -1404,7 +1406,7 @@ func (c *Controller) SetSpeed(s float64) {
 	}
 	if c.videoMode != VideoOff {
 		sp := s
-		c.pendingVideoActions = append(c.pendingVideoActions, func(vp *ui.VideoPlayer) {
+		c.pendingVideoActions = append(c.pendingVideoActions, func(vp VideoInstance) {
 			vp.SetRate(sp)
 			c.videoAppliedRate = sp
 			c.videoLastRateAt = time.Now()

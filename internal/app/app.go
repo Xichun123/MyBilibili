@@ -43,9 +43,10 @@ const (
 )
 
 type cachedCover struct {
-	bmp    *ui.Bitmap
-	accent ui.Color
-	raw    []byte
+	bmp      *ui.Bitmap
+	backdrop *ui.Bitmap
+	accent   ui.Color
+	raw      []byte
 }
 
 // App 持有 MyBilibili 桌面端全部运行时状态与 UI 视图构建入口。
@@ -68,6 +69,15 @@ type App struct {
 	selectedPlaylist string
 	nowPlayingOpen   bool
 	nowPlayingTab    int // 0 歌词, 1 待播队列
+	mobileLibTab         int    // 0 喜欢, 1 B站收藏, 2 歌单, 3 离线, 4 历史
+	mobileSettingsSub    string // "" 概览 | "appearance" | "playback" | "cache" | "webdav"
+	mobileNPLyrics       bool
+	mobileNewPlSheetOpen bool
+	lastBarStyle         mygo.BarStyle
+	discoverRefresh      ui.RefreshState
+	// Vaul 风格跟手拖拽抽屉与全屏播放页下拉手势状态
+	mobSheetDrag vaulDragState
+	mobNPDrag    vaulDragState
 	queueDrawerOpen  bool
 	volumeOpen       bool
 	audioQualityOpen bool
@@ -84,6 +94,7 @@ type App struct {
 	deskCfg          library.DeskSettings
 	toastMsg         string
 	toastUntil       time.Time
+	bgVideoMode      player.VideoMode
 
 	// WebDAV 多端同步表单与运行状态
 	webdavEndpoint  string
@@ -130,11 +141,16 @@ type App struct {
 	toViewTracks     []bilibili.Track
 	downloading      map[string]int // trackKey -> 进度 0..100
 
-	// 扫码登录弹窗状态
+	// 登录弹窗状态（支持扫码登录与移动端粘贴 Cookie 快捷登录）
 	loginModalOpen bool
+	loginTab       int // 0 扫码, 1 粘贴 Cookie
 	loginQRBmp     *ui.Bitmap
+	loginQRURL     string
 	loginStatus    string
+	cookieStatus   string
 	loginCancel    context.CancelFunc
+	cookieInput    string
+	cookieBusy     bool
 
 	// 歌词与手动搜词弹窗状态
 	lyricTrackKey    string
@@ -184,8 +200,8 @@ func New(opts Options) (*App, error) {
 		}
 	}
 
-	sysMedia := player.NewDesktopSystemMedia(!opts.Headless)
-	ctrl := player.NewController(bili, hlsSrv, player.NewDesktopAudioBackend(), player.DesktopVideoOpener{}, sysMedia)
+	audioEng, videoOp, sysMedia := player.NewPlatformBackends(hlsSrv, !opts.Headless)
+	ctrl := player.NewController(bili, hlsSrv, audioEng, videoOp, sysMedia)
 	ctrl.SetCacheManager(cacheMgr)
 	ctrl.SetVolume(store.Volume())
 	ctrl.SetPreferredAudioQuality(store.AudioQualityPref())
@@ -237,6 +253,33 @@ func (a *App) AttachWindow(w *mygo.Window) {
 		a.player.BindSystemMedia()
 		a.desk = newDeskLyrics(a)
 	}
+}
+
+// HandleSuspend 在移动端切入后台或锁屏时暂停静音原视频画轨解码，
+// 同时保持 MediaSessionService 纯音频后台继续播放，降低电量消耗。
+func (a *App) HandleSuspend() {
+	if a.player == nil {
+		return
+	}
+	snap := a.player.Snapshot()
+	if snap.VideoMode != player.VideoOff {
+		a.bgVideoMode = snap.VideoMode
+		a.player.SetVideoMode(player.VideoOff)
+	}
+}
+
+// HandleResume 在移动端回到前台时按需恢复此前打开的原视频画轨。
+func (a *App) HandleResume() {
+	if a.player == nil || a.bgVideoMode == player.VideoOff {
+		return
+	}
+	mode := a.bgVideoMode
+	a.bgVideoMode = player.VideoOff
+	if mode == player.VideoFullScreen {
+		mode = player.VideoTheater
+	}
+	a.player.SetVideoMode(mode)
+	a.invalidate()
 }
 
 // Close 释放播放器、桌面悬浮歌词、自动同步定时器和本地代理资源。
@@ -687,6 +730,8 @@ func (a *App) RunSearch(keyword string) {
 		return
 	}
 
+	_ = a.store.RecordSearchHistory(keyword)
+
 	a.searchInput = keyword
 	a.page = PageSearch
 	a.dataMu.Lock()
@@ -919,7 +964,9 @@ func (a *App) OpenLoginModal() {
 	a.loginModalOpen = true
 	a.dataMu.Lock()
 	a.loginQRBmp = nil
+	a.loginQRURL = ""
 	a.loginStatus = "正在生成登录二维码…"
+	a.cookieStatus = ""
 	a.dataMu.Unlock()
 	a.invalidate()
 
@@ -948,6 +995,7 @@ func (a *App) OpenLoginModal() {
 		bmp := ui.NewBitmap(img)
 		a.dataMu.Lock()
 		a.loginQRBmp = bmp
+		a.loginQRURL = qrSess.URL
 		a.loginStatus = "请打开手机 B 站客户端扫描二维码"
 		a.dataMu.Unlock()
 		a.invalidate()
@@ -987,6 +1035,70 @@ func (a *App) OpenLoginModal() {
 				}
 			}
 		}
+	}()
+}
+
+// LoginWithCookie 使用粘贴的 B 站 Cookie 或 SESSDATA 完成登录校验并保存会话。
+func (a *App) LoginWithCookie(raw string) {
+	parsed := bilibili.ParseCookieSession(raw)
+	if parsed.SESSDATA == "" {
+		a.dataMu.Lock()
+		a.cookieStatus = "未识别到有效的 SESSDATA，请粘贴完整 Cookie 或 SESSDATA 值"
+		a.dataMu.Unlock()
+		a.invalidate()
+		return
+	}
+	a.dataMu.Lock()
+	if a.cookieBusy {
+		a.dataMu.Unlock()
+		return
+	}
+	a.cookieBusy = true
+	a.cookieStatus = "正在校验 B 站账号凭据…"
+	a.dataMu.Unlock()
+	a.invalidate()
+
+	go func() {
+		prev := a.bili.Session()
+		merged := prev
+		merged.SESSDATA = parsed.SESSDATA
+		if parsed.BiliJCT != "" {
+			merged.BiliJCT = parsed.BiliJCT
+		}
+		if parsed.DedeUserID != "" {
+			merged.DedeUserID = parsed.DedeUserID
+		}
+		if parsed.DedeUserIDCkMd5 != "" {
+			merged.DedeUserIDCkMd5 = parsed.DedeUserIDCkMd5
+		}
+		a.bili.SetSession(merged)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		info, err := a.bili.FetchUserInfo(ctx)
+		if err != nil {
+			a.bili.SetSession(prev)
+			a.dataMu.Lock()
+			a.cookieBusy = false
+			a.cookieStatus = fmt.Sprintf("Cookie 校验失败：%v", err)
+			a.dataMu.Unlock()
+			a.invalidate()
+			return
+		}
+
+		_ = a.store.SaveSession(a.bili.Session())
+		a.dataMu.Lock()
+		a.cookieBusy = false
+		a.cookieInput = ""
+		a.cookieStatus = "登录成功：" + info.Name
+		a.loginModalOpen = false
+		a.dataMu.Unlock()
+		if a.loginCancel != nil {
+			a.loginCancel()
+			a.loginCancel = nil
+		}
+		a.showToast("已登录 B 站账号：" + info.Name)
+		go a.RefreshAccount()
 	}()
 }
 
@@ -1119,6 +1231,19 @@ func (a *App) SearchLyricCandidates(keyword string) {
 	}()
 }
 
+// cleanLyricQuery 生成适合填入「手搜歌词」输入框的干净默认搜索词（自动剔除序号、噪声词与泛搬运 UP 名）。
+func cleanLyricQuery(tr bilibili.Track) string {
+	song, artist := lyrics.CleanTitle(tr.DisplayTitle(), tr.Artist, nil)
+	q := strings.TrimSpace(song)
+	if artist != "" && artist != strings.TrimSpace(tr.Artist) && !strings.Contains(strings.ToLower(q), strings.ToLower(artist)) {
+		q = strings.TrimSpace(q + " " + artist)
+	}
+	if q == "" {
+		return strings.TrimSpace(tr.DisplayTitle())
+	}
+	return q
+}
+
 // ApplyLyricCandidate 应用用户手动选择的歌词候选。
 func (a *App) ApplyLyricCandidate(cand lyrics.Candidate) {
 	a.lyricModalOpen = false
@@ -1137,6 +1262,13 @@ func (a *App) ApplyLyricCandidate(cand lyrics.Candidate) {
 			a.lyricLoading = false
 			if err == nil && doc != nil {
 				a.lyricDoc = doc
+				if len(doc.Lines) > 0 {
+					a.toastMsg = "已切换歌词：" + cand.Title
+					a.toastUntil = time.Now().Add(2200 * time.Millisecond)
+				} else {
+					a.toastMsg = "该版本暂无滚动歌词，可换选其他候选"
+					a.toastUntil = time.Now().Add(2600 * time.Millisecond)
+				}
 			}
 		}
 		a.dataMu.Unlock()
@@ -1145,13 +1277,18 @@ func (a *App) ApplyLyricCandidate(cand lyrics.Candidate) {
 }
 
 func (a *App) getCover(rawURL string) (*ui.Bitmap, ui.Color) {
+	bmp, _, accent := a.getCoverFull(rawURL)
+	return bmp, accent
+}
+
+func (a *App) getCoverFull(rawURL string) (*ui.Bitmap, *ui.Bitmap, ui.Color) {
 	if rawURL == "" {
-		return nil, ui.Hex("#2a2a30")
+		return nil, nil, ui.Hex("#2a2a30")
 	}
 	a.coverMu.RLock()
 	if item, ok := a.covers[rawURL]; ok {
 		a.coverMu.RUnlock()
-		return item.bmp, item.accent
+		return item.bmp, item.backdrop, item.accent
 	}
 	loading := a.coverLoading[rawURL]
 	a.coverMu.RUnlock()
@@ -1159,7 +1296,7 @@ func (a *App) getCover(rawURL string) (*ui.Bitmap, ui.Color) {
 	if !loading && !a.isHeadless {
 		a.ensureCover(rawURL, "")
 	}
-	return nil, ui.Hex("#2a2a30")
+	return nil, nil, ui.Hex("#2a2a30")
 }
 
 func (a *App) ensureCover(rawURL string, artworkTrackKey string) {
@@ -1190,8 +1327,15 @@ func (a *App) ensureCover(rawURL string, artworkTrackKey string) {
 		}()
 
 		fetchURL := rawURL
+		if strings.HasPrefix(fetchURL, "http://") {
+			fetchURL = "https://" + strings.TrimPrefix(fetchURL, "http://")
+		}
 		if strings.Contains(fetchURL, "hdslb.com") && !strings.Contains(fetchURL, "@") {
-			fetchURL += "@400w_250h_1c.jpg"
+			if strings.Contains(fetchURL, "/bfs/face/") {
+				fetchURL += "@160w_160h_1c.jpg"
+			} else {
+				fetchURL += "@400w_250h_1c.jpg"
+			}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
@@ -1214,8 +1358,9 @@ func (a *App) ensureCover(rawURL string, artworkTrackKey string) {
 		if err != nil {
 			return
 		}
-		accent := extractAccentColor(img)
+		accent := extractDominantAccent(img)
 		bmp := ui.NewBitmap(img)
+		backdrop := blurCoverBackdrop(img)
 
 		a.coverMu.Lock()
 		if len(a.coverOrder) >= 120 {
@@ -1223,7 +1368,7 @@ func (a *App) ensureCover(rawURL string, artworkTrackKey string) {
 			a.coverOrder = a.coverOrder[1:]
 			delete(a.covers, evict)
 		}
-		a.covers[rawURL] = &cachedCover{bmp: bmp, accent: accent, raw: data}
+		a.covers[rawURL] = &cachedCover{bmp: bmp, backdrop: backdrop, accent: accent, raw: data}
 		a.coverOrder = append(a.coverOrder, rawURL)
 		a.coverMu.Unlock()
 
@@ -1232,28 +1377,4 @@ func (a *App) ensureCover(rawURL string, artworkTrackKey string) {
 		}
 		a.invalidate()
 	}()
-}
-
-func extractAccentColor(img image.Image) ui.Color {
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 {
-		return ui.Hex("#36253a")
-	}
-	var rSum, gSum, bSum, count uint64
-	stepX := max(1, w/16)
-	stepY := max(1, h/16)
-	for y := b.Min.Y; y < b.Max.Y; y += stepY {
-		for x := b.Min.X; x < b.Max.X; x += stepX {
-			r, g, bl, _ := img.At(x, y).RGBA()
-			rSum += uint64(r >> 8)
-			gSum += uint64(g >> 8)
-			bSum += uint64(bl >> 8)
-			count++
-		}
-	}
-	if count == 0 {
-		return ui.Hex("#36253a")
-	}
-	return ui.RGB(uint8(rSum/count), uint8(gSum/count), uint8(bSum/count))
 }

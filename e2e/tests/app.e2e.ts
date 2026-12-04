@@ -1,6 +1,7 @@
 import { test } from '@e2e-dev/desktop';
 import { expect } from 'e2e';
 
+test.describe('macOS Desktop', { platforms: ['macos'] }, () => {
 test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downloads, and settings', async ({ app, screen, desktop }) => {
   await app.open();
 
@@ -13,10 +14,12 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
   await expect(screen.getByRole('button', '离线下载').first()).toBeVisible();
   await expect(screen.getByRole('button', '外观与设置')).toBeVisible();
 
-  // 2. 进入搜索页并执行真实 B 站热门词搜索
+  // 2. 进入搜索页并输入真实关键词执行 B 站搜索
   await screen.getByRole('button', '搜索').tap();
-  await expect(screen.getByRole('button', '周杰伦 现场')).toBeVisible({ timeout: 5_000 });
-  await screen.getByRole('button', '周杰伦 现场').tap();
+  const searchBox = screen.getByRole('textbox').first();
+  await expect(searchBox).toBeVisible({ timeout: 5_000 });
+  await searchBox.fill('周杰伦 现场');
+  await screen.getByRole('button', '搜索').last().tap();
 
   // 等待搜索结果渲染（至少出现一行“下一首播放”与“离线下载”操作按钮）
   const enqueueFirst = screen.getByRole('button', '下一首播放').first();
@@ -30,7 +33,8 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
   await screen.getByRole('button', '关闭队列').tap();
 
   // 3.5 搜索长视频合集关键词，验证搜索结果自动补齐并展示“展开视频分 P”按钮，点击可展开分 P 详情并返回
-  await screen.getByRole('button', '华语经典 无损').tap();
+  await searchBox.fill('华语经典 无损');
+  await screen.getByRole('button', '搜索').last().tap();
   const expandBtn = screen.getByRole('button', '展开视频分 P').first();
   await expect(expandBtn).toBeVisible({ timeout: 15_000 });
   await expandBtn.tap();
@@ -201,4 +205,5 @@ test('plays a real Bilibili track, opens now-playing lyrics, switches to MV thea
 
   await screen.getByRole('button', '收起播放页').tap();
   await expect(screen.getByRole('button', '发现音乐')).toBeVisible({ timeout: 5_000 });
+});
 });

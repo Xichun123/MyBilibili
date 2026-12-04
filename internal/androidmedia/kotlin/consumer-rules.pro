@@ -1,0 +1,2 @@
+-keep class mybilibili.internal.androidmedia.PlaybackService { *; }
+-keep class mybilibili.internal.androidmedia.MygoModule { *; }

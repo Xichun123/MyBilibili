@@ -2,7 +2,7 @@
 
 ## 当前阶段
 
-桌面端第二阶段视觉与核心体验升级已完成并通过全链路验证：界面与交互全面对齐 MySpotify，新增桌面悬浮歌词窗、流式分片离线缓存与手动固定离线下载、WebDAV 多端双向同步，并接入 `e2e`（`@e2e-dev/desktop`）跑通 macOS 原生真窗口自动化回归。
+桌面端与 Android 端核心功能均已完成并通过真机实测：桌面端通过 22 组真窗口视觉巡检与自动化回归，Android 端已在 Android 16 真机（`PKJ110`）实测通过安装启动、在线音频与 HE-AAC 兜底播放、全屏播放页、原视频 `TextureView` 零中断切画、退后台 `MediaSessionService` 前台保活与系统媒体按键（暂停 / 恢复 / 切歌）联动。
 
 ## 里程碑清单
 
@@ -21,7 +21,18 @@
   - 原视频（MV）剧场与全屏模式默认隐藏叠加歌词（避免与自带内嵌歌词的 MV 重叠），需要时可点击右上角「歌词」胶囊或按 `L` 键随时开启，并联动显示歌词时间微调按钮
   - 搜索页自动识别长视频与合集视频并并发补齐精确分 P 数，直接在时长列左侧显示与收藏夹一致的 `100P` / `200P` 展开按钮，一键展开全部分 P 曲目并支持返回原搜索列表
   - macOS 菜单栏无文字单色模板图标与 1024×1024 彩色超椭圆 Dock 图标（头戴耳机 + 小电视双眼统一设计），以及右侧全宽标题拖拽条与队列抽屉顶栏拖拽
-- [x] `e2e/`：接入 `@e2e-dev/desktop`，完成全页面与弹窗（22 组浅色/深色画面）E2E 视觉巡检与系统性排版修复，并将单行长时长与切页回顶断言固化进常驻回归测试
+- [x] `e2e/`：接入 `@e2e-dev/desktop` 与 `@e2e-dev/mobile`（直连物理 USB Android 真机，不依赖 Mac 模拟器），按 `macos` / `android` 平台隔离套件（`npm run test:mac` / `npm run test:android`）；完成桌面端 22 组画面与 Android 真机 17 组画面（深浅双主题全覆盖）四轮像素级视觉巡检与验收
+- [x] Android 端扩展（`internal/androidmedia` + `internal/player/backend_android.go` + `internal/app/ui_mobile.go` + `internal/app/ui_motion.go`）：
+  - 基于 MyGo Kotlin 原生模块接入 AndroidX Media3（`MediaSessionService` + `ExoPlayer` + `ForwardingPlayer`），补齐前台媒体服务、锁屏/通知栏与蓝牙耳机播控、音频焦点避让、拔耳机自动暂停、`WAKE_MODE_NETWORK` 保活以及本地回环 `127.0.0.1` 明文通信白名单
+  - 本地代理服务新增 `/a/<id>` HTTP Range 音频端点，让 Android 端 ExoPlayer 直接复用 128KB 磁盘分片缓存、LRU 淘汰与 403 自动续签；离线固定曲目直读本地文件
+  - 新增基于 `TextureView` 的静音硬件解码原视频画轨视图（`ui.NativeView`），延续「纯音频常驻主时钟 + 静音视频画轨自动对齐」架构实现零中断纯音频 ↔ 原视频切换，退后台自动暂停画轨、全屏自动切横屏并隐藏系统栏
+  - 移动端视觉与原生动效深度精修（借鉴 `egoist/mygo-music`、`OuterTune`、`awesome-design-md` 与 Vaul / Motion Primitives / Sonner 设计思路）：
+    - 去边框化分层表面色板（深色 `#0E0E12/#18181F/#22222C`、浅色 `#F3F4F8` 画布配纯白阴影浮卡）与自动状态栏深浅图标同步；发现页 16:10 通栏封面卡片（含按压缩放反馈与 280ms 封面柔和淡入）与一体化胶囊直达栏；搜索页仅保留持久化本地「最近搜索」记录（移除写死热词）、出结果自动收起并将多 P 角标移入缩略图；曲库单行横向滚动胶囊标签与真实用户头像；移动端专属两级原生分组设置页（一级置顶真实圆形头像账号卡 + 两组内缩发丝线菜单，二级含三列迷你手机主题预览卡、勾选音质列表、可视化存储空间条、行内分组 WebDAV 表单）
+    - **Vaul 风格原生跟手拖拽抽屉**：全部底部抽屉（待播队列 / 登录 / 手搜歌词 / 加歌单 / 新建歌单）支持弹簧滑升、1:1 跟手向下拖拽、向上越界橡皮筋阻尼、按甩动速度松手关闭，以及底层页面同步微缩圆角景深（浅色下自动切换纯黑状态栏与景深无缝一体）
+    - **弹簧滑动指示器**：底部导航栏激活胶囊跨 Tab 弹簧横移、三段/两段式分段控件单胶囊滑块（含非选中项之间自动淡隐发丝线与浅色双层阴影）、播放页顶栏 `歌曲 | MV` 弹簧毛玻璃切换器
+    - **全屏播放页与全局质感**：桌面端与移动端统一采用 18 桶饱和度加权 HSV 主色提取 + 48×48 柔焦彩色玻璃封面氛围层 + 通顶到底无断层渐变；移动端支持轻扫迷你播放条向上展开、按住播放页顶栏或封面跟手下拉收起，以及 Sonner 风格轻盈浮层提示胶囊
+  - 桌面端解码器拆入 `!android` 构建标签，Android 包体不再链接 `tphakala/go-aac`
+  - 成功编译输出 `build/android/mybilibili-0.1.0.apk` 与 `build/android/mybilibili-0.1.0.aab`，经 `aapt2` 实测确认最终 APK 已正确合并 `PlaybackService`、后台媒体权限与 `network_security_config`
 
 ## 决策日志与实测记录
 
@@ -40,7 +51,8 @@
   - B 站真实接口与流媒体联调：`MYBILI_LIVE=1 go test -v -count=1 ./internal/bilibili ./internal/dashhls ./internal/player ./internal/lyrics` 全部通过（实时搜索 23 条、真实 192K DASH `.m4s` 20 秒连续解码与 30 秒跳转、99 行虚拟 HLS 清单、66 行网易云同步歌词）。
   - macOS 原生构建与冒烟：`go tool mygo build` 生成 `MyBilibili.app` 与 DMG，`MYBILI_SMOKE_EXIT=1` 实机启动并干净退出通过。
   - macOS 真窗口 E2E 回归：`e2e doctor` 全绿，`CI=1 E2E_TELEMETRY_DISABLED=1 npx e2e run` 全部真窗口用例通过（覆盖单行多小时时长高度断言、切页自动回顶、底部栏与正在播放页音质切换弹窗、以及 MV 剧场叠加歌词默认关闭与开关切换）。
+  - Android 编译、产物与真机实测：`go tool mygo native check internal/androidmedia`、`go tool mygo vet .`、`go test -race -count=1 ./...` 全部通过；`go tool mygo build -platform android/arm64` 成功产出 APK/AAB 并经 `aapt2` 核验 Manifest 与 `127.0.0.1` 明文安全策略；在 Android 16 物理真机（`PKJ110`，`1440×3168`）安装实测发现并修复仅提供 HE-AAC（`mp4a.40.5`）视频的 Android 硬解兜底、发现页直达输入框窄屏占位提示及亮色视频下控制按钮底色，随后沿同路径复测确认真实起播、原视频零中断同步（`42.3s -> 48.3s`）、退后台 `PlaybackService` 前台保活（`isForeground=true`）以及 `MEDIA_PAUSE` / `MEDIA_PLAY` / `MEDIA_NEXT` 后台切歌全部通过。
 
 ## 下一步候选
 
-- 扩展 Android 端（适配手机触屏布局 + AndroidX Media3 后台播控与视频插件，直接复用 WebDAV 多端同步）
+- 按实际日常听歌反馈持续打磨 Android 端细节（如横屏全屏手势快进、WebDAV 与桌面端跨端双向同步实测），按需扩展 iOS 端

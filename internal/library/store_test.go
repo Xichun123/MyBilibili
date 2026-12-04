@@ -33,6 +33,15 @@ func TestStorePersistenceRoundTrip(t *testing.T) {
 	if err := store.RecordHistory(track); err != nil {
 		t.Fatalf("RecordHistory: %v", err)
 	}
+	if err := store.RecordSearchHistory("夜曲"); err != nil {
+		t.Fatalf("RecordSearchHistory 1: %v", err)
+	}
+	if err := store.RecordSearchHistory("米津玄师"); err != nil {
+		t.Fatalf("RecordSearchHistory 2: %v", err)
+	}
+	if err := store.RecordSearchHistory("夜曲"); err != nil {
+		t.Fatalf("RecordSearchHistory dedup: %v", err)
+	}
 	if err := store.SetLyricOffset(track.Key(), -1.5); err != nil {
 		t.Fatalf("SetLyricOffset: %v", err)
 	}
@@ -50,6 +59,16 @@ func TestStorePersistenceRoundTrip(t *testing.T) {
 	}
 	if len(reloaded.History()) != 1 || reloaded.History()[0].BVID != track.BVID {
 		t.Fatalf("unexpected history after reload: %+v", reloaded.History())
+	}
+	sh := reloaded.SearchHistory()
+	if len(sh) != 2 || sh[0] != "夜曲" || sh[1] != "米津玄师" {
+		t.Fatalf("unexpected search history after reload: %+v", sh)
+	}
+	if err := reloaded.ClearSearchHistory(); err != nil {
+		t.Fatalf("ClearSearchHistory: %v", err)
+	}
+	if len(reloaded.SearchHistory()) != 0 {
+		t.Fatalf("expected empty search history after clear")
 	}
 	if off := reloaded.LyricOffset(track.Key()); off != -1.5 {
 		t.Fatalf("expected offset -1.5, got %v", off)

@@ -33,6 +33,22 @@ func main() {
 	})
 
 	mygo.App.WhenReady(func() {
+		isMobile := runtime.GOOS == "android" || runtime.GOOS == "ios"
+		if isMobile {
+			mainWin = mygo.NewWindow(mygo.WindowOptions{
+				Title:   "MyBilibili",
+				Content: ui.View(application.View),
+			})
+			application.AttachWindow(mainWin)
+			mygo.Power.OnSuspend(func() {
+				application.HandleSuspend()
+			})
+			mygo.Power.OnResume(func() {
+				application.HandleResume()
+			})
+			return
+		}
+
 		titleBar := mygo.TitleBarDefault
 		if runtime.GOOS == "darwin" {
 			titleBar = mygo.TitleBarHiddenInset

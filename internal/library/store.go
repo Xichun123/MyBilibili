@@ -66,6 +66,7 @@ type State struct {
 	Playlists          []Playlist           `json:"playlists"`
 	DeletedPlaylists   map[string]time.Time `json:"deleted_playlists,omitempty"`
 	History            []bilibili.Track     `json:"history"`
+	SearchHistory      []string             `json:"search_history,omitempty"`
 	LyricOffsets       map[string]float64   `json:"lyric_offsets"`
 	LyricOffsetUpdated map[string]time.Time `json:"lyric_offset_updated,omitempty"`
 	CustomNoiseWords   []string             `json:"custom_noise_words,omitempty"`
@@ -318,6 +319,45 @@ func (s *Store) RecordHistory(track bilibili.Track) error {
 	}
 	s.state.History = filtered
 	s.state.LibraryUpdatedAt = time.Now().UTC()
+	err := s.saveLocked()
+	s.mu.Unlock()
+	return err
+}
+
+func (s *Store) SearchHistory() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]string(nil), s.state.SearchHistory...)
+}
+
+// RecordSearchHistory 将搜索关键词记入本地最近搜索头部并去重，最多保留 20 条。
+func (s *Store) RecordSearchHistory(keyword string) error {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return nil
+	}
+	s.mu.Lock()
+	filtered := make([]string, 0, len(s.state.SearchHistory)+1)
+	filtered = append(filtered, keyword)
+	for _, item := range s.state.SearchHistory {
+		if item == keyword {
+			continue
+		}
+		filtered = append(filtered, item)
+		if len(filtered) >= 20 {
+			break
+		}
+	}
+	s.state.SearchHistory = filtered
+	err := s.saveLocked()
+	s.mu.Unlock()
+	return err
+}
+
+// ClearSearchHistory 清空本地搜索历史记录。
+func (s *Store) ClearSearchHistory() error {
+	s.mu.Lock()
+	s.state.SearchHistory = nil
 	err := s.saveLocked()
 	s.mu.Unlock()
 	return err

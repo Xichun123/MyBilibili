@@ -47,6 +47,47 @@ func TestCleanSearchTitleAndExtractBVID(t *testing.T) {
 	}
 }
 
+func TestParseCookieSession(t *testing.T) {
+	full := ParseCookieSession("Cookie: buvid3=ABC; SESSDATA=tok%2C123; bili_jct=csrf99; DedeUserID=42; DedeUserID__ckMd5=md5val")
+	if full.SESSDATA != "tok%2C123" || full.BiliJCT != "csrf99" || full.DedeUserID != "42" || full.DedeUserIDCkMd5 != "md5val" || full.Buvid3 != "ABC" {
+		t.Fatalf("unexpected parsed cookie session: %+v", full)
+	}
+	raw := ParseCookieSession("  raw_sessdata_token  ")
+	if raw.SESSDATA != "raw_sessdata_token" {
+		t.Fatalf("expected raw SESSDATA fallback, got %+v", raw)
+	}
+	if empty := ParseCookieSession("   "); empty.SESSDATA != "" {
+		t.Fatalf("expected empty session for blank input, got %+v", empty)
+	}
+}
+
+func TestParsePlayURLHEAACFallback(t *testing.T) {
+	raw := []byte(`{
+		"code": 0,
+		"data": {
+			"dash": {
+				"duration": 180,
+				"audio": [
+					{"id": 30280, "codecs": "mp4a.40.5", "bandwidth": 192000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/heaac.m4s"}
+				]
+			}
+		}
+	}`)
+	prev := allowHEAACFallback
+	defer func() { allowHEAACFallback = prev }()
+
+	allowHEAACFallback = false
+	if _, err := parsePlayURLPayload("BV1TEST", 1, raw); err != ErrNoAudio {
+		t.Fatalf("expected ErrNoAudio when HE-AAC fallback disabled, got %v", err)
+	}
+
+	allowHEAACFallback = true
+	st, err := parsePlayURLPayload("BV1TEST", 1, raw)
+	if err != nil || st.BestAudio == nil || st.BestAudio.Codec != "mp4a.40.5" {
+		t.Fatalf("expected HE-AAC fallback stream when enabled, got st=%+v err=%v", st, err)
+	}
+}
+
 func TestParsePlayURLPayload(t *testing.T) {
 	raw := []byte(`{
 		"code": 0,

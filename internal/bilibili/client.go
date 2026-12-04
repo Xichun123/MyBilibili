@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,6 +76,52 @@ func (c *Client) SetSession(s Session) {
 		c.guestReady = true
 	}
 	c.mu.Unlock()
+}
+
+// ParseCookieSession 从完整 Cookie 字符串或纯 SESSDATA 值中提取 B 站登录凭据，
+// 方便手机端用户无法用本机扫本机二维码时直接粘贴 Cookie 登录。
+func ParseCookieSession(raw string) Session {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return Session{}
+	}
+	if len(trimmed) > 7 && strings.EqualFold(trimmed[:7], "cookie:") {
+		trimmed = strings.TrimSpace(trimmed[7:])
+	}
+	var sess Session
+	if !strings.Contains(trimmed, "=") {
+		sess.SESSDATA = strings.Trim(trimmed, "\"' ")
+		return sess
+	}
+	for _, part := range strings.Split(trimmed, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.Trim(strings.TrimSpace(v), "\"'")
+		switch k {
+		case "SESSDATA":
+			sess.SESSDATA = v
+		case "bili_jct":
+			sess.BiliJCT = v
+		case "DedeUserID":
+			sess.DedeUserID = v
+		case "DedeUserID__ckMd5":
+			sess.DedeUserIDCkMd5 = v
+		case "buvid3":
+			sess.Buvid3 = v
+		case "buvid4":
+			sess.Buvid4 = v
+		case "b_nut":
+			sess.BNut = v
+		}
+	}
+	return sess
 }
 
 // Session 返回当前会话的拷贝。
@@ -944,6 +991,15 @@ func videoQualityLabel(qn int) string {
 	}
 }
 
+// allowHEAACFallback 控制在硬件解码支持 HE-AAC 的平台（Android Media3 ExoPlayer）下，
+// 当某条视频全部音轨均为 HE-AAC（mp4a.40.5/40.29）时允许兜底播放。
+var allowHEAACFallback = runtime.GOOS == "android"
+
+func isHEAACCodec(codec string) bool {
+	lower := strings.ToLower(strings.TrimSpace(codec))
+	return strings.HasPrefix(lower, "mp4a.40.5") || strings.HasPrefix(lower, "mp4a.40.29")
+}
+
 // isSupportedAudioCodec 过滤掉纯 Go 解码器不支持的 HE-AAC (SBR/PS) 与杜比 E-AC-3。
 func isSupportedAudioCodec(codec string, isFLAC bool) bool {
 	if isFLAC {
@@ -953,7 +1009,7 @@ func isSupportedAudioCodec(codec string, isFLAC bool) bool {
 	if lower == "" {
 		return true
 	}
-	if strings.HasPrefix(lower, "mp4a.40.5") || strings.HasPrefix(lower, "mp4a.40.29") {
+	if isHEAACCodec(lower) {
 		return false
 	}
 	if strings.Contains(lower, "ec-3") || strings.Contains(lower, "ac-3") || strings.Contains(lower, "ac-4") {
@@ -1047,6 +1103,29 @@ func parsePlayURLPayload(bvid string, cid int64, raw []byte) (*StreamSet, error)
 			QualityLabel: audioQualityLabel(m.ID, false),
 			IsFLAC:       false,
 		})
+	}
+	// 2b. 若该视频全部音轨均为 HE-AAC 且当前平台支持硬解（如 Android Media3），兜底收录 HE-AAC 音轨。
+	if len(out.Audio) == 0 && allowHEAACFallback {
+		for _, m := range resp.Data.Dash.Audio {
+			if !isHEAACCodec(m.Codecs) {
+				continue
+			}
+			urls := m.rankedURLs()
+			if len(urls) == 0 {
+				continue
+			}
+			out.Audio = append(out.Audio, AudioStream{
+				ID:           m.ID,
+				Codec:        m.Codecs,
+				MimeType:     m.mime(),
+				Bandwidth:    m.Bandwidth,
+				URLs:         urls,
+				InitRange:    m.initRange(),
+				IndexRange:   m.indexRange(),
+				QualityLabel: audioQualityLabel(m.ID, false),
+				IsFLAC:       false,
+			})
+		}
 	}
 	if len(out.Audio) == 0 {
 		return nil, ErrNoAudio

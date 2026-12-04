@@ -1,12 +1,15 @@
 package dashhls
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -69,6 +72,74 @@ func TestDecodeSIDXAndRenderPlaylists(t *testing.T) {
 	}
 	if got := segmentIndexForTime(segs, 99*time.Second); got != 1 {
 		t.Fatalf("expected last index 1 past end, got %d", got)
+	}
+}
+
+func TestAudioRangeEndpoint(t *testing.T) {
+	srv, err := NewServer(nil)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	payload := make([]byte, 4096)
+	for i := range payload {
+		payload[i] = byte((i * 31) % 251)
+	}
+	id, audioURL, err := srv.RegisterAudio(bytes.NewReader(payload), "audio/mp4")
+	if err != nil {
+		t.Fatalf("RegisterAudio: %v", err)
+	}
+
+	// 1. 全量 GET 应返回 200 且字节一致。
+	resp, err := http.Get(audioURL)
+	if err != nil {
+		t.Fatalf("GET audio: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, payload) {
+		t.Fatalf("unexpected full response: status=%d len=%d", resp.StatusCode, len(body))
+	}
+
+	// 2. 并发 Range 请求应返回 206 且内容精确无竞态。
+	var wg sync.WaitGroup
+	errCh := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		start := i * 256
+		end := start + 199
+		go func(s, e int) {
+			defer wg.Done()
+			req, _ := http.NewRequest(http.MethodGet, audioURL, nil)
+			req.Header.Set("Range", "bytes="+strings.Join([]string{strconv.Itoa(s), strconv.Itoa(e)}, "-"))
+			r, err := http.DefaultClient.Do(req)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			got, _ := io.ReadAll(r.Body)
+			r.Body.Close()
+			if r.StatusCode != http.StatusPartialContent || !bytes.Equal(got, payload[s:e+1]) {
+				errCh <- io.ErrUnexpectedEOF
+			}
+		}(start, end)
+	}
+	wg.Wait()
+	close(errCh)
+	for e := range errCh {
+		t.Fatalf("concurrent range failed: %v", e)
+	}
+
+	// 3. 注销后应返回 404。
+	srv.RemoveAudio(id)
+	resp2, err := http.Get(audioURL)
+	if err != nil {
+		t.Fatalf("GET after remove: %v", err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 after RemoveAudio, got %d", resp2.StatusCode)
 	}
 }
 

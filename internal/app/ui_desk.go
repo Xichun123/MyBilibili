@@ -18,7 +18,7 @@ const (
 	deskBarH   = 32
 )
 
-var deskSupported = runtime.GOOS != "linux"
+var deskSupported = runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 
 // deskLyrics 复刻 MySpotify 的桌面悬浮歌词独立窗口：
 // 置顶透明无边框 Panel 窗，不抢焦点；悬停显示播控与拖动栏；锁定后鼠标穿透，仅顶部中央解锁按钮响应点击。
