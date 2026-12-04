@@ -45,26 +45,39 @@ const (
 	VideoFullScreen
 )
 
+// AudioQualityOption 描述当前曲目可供切换的一档在线音质。
+type AudioQualityOption struct {
+	ID        int
+	Label     string
+	Bandwidth int
+	IsFLAC    bool
+}
+
 // Snapshot 是供 UI 安全读取的播放器只读快照。
 type Snapshot struct {
-	Track        *bilibili.Track
-	Queue        []bilibili.Track
-	QueueIndex   int
-	Playing      bool
-	Loading      bool
-	Buffering    bool
-	Position     time.Duration
-	Duration     time.Duration
-	Volume       float64
-	Muted        bool
-	Speed        float64
-	LoopMode     LoopMode
-	VideoMode    VideoMode
-	HasVideo     bool
-	AudioQuality string
-	VideoQuality string
-	StatusText   string
-	LastError    string
+	Track              *bilibili.Track
+	Queue              []bilibili.Track
+	QueueIndex         int
+	Playing            bool
+	Loading            bool
+	Buffering          bool
+	Position           time.Duration
+	Duration           time.Duration
+	Volume             float64
+	Muted              bool
+	Speed              float64
+	LoopMode           LoopMode
+	VideoMode          VideoMode
+	VideoReady         bool
+	HasVideo           bool
+	AudioQuality       string
+	AudioQualityID     int
+	PreferredAudioID   int
+	OfflinePlaying     bool
+	AvailableQualities []AudioQualityOption
+	VideoQuality       string
+	StatusText         string
+	LastError          string
 }
 
 // Controller 统筹曲目加载、队列切换、纯音频播放、原视频无缝接力与系统媒体键。
@@ -78,39 +91,53 @@ type Controller struct {
 	onChange    func()
 	onTrackLoad func(track bilibili.Track)
 
-	mu              sync.Mutex
-	gen             uint64
-	loadCancel      context.CancelFunc
-	queue           []bilibili.Track
-	index           int
-	current         *bilibili.Track
-	streams         *bilibili.StreamSet
-	offlineQuality  string
-	audioInst     AudioInstance
-	audioOffEnd   func()
-	hlsSessionID  string
-	volume        float64
-	muted         bool
-	speed         float64
-	loopMode      LoopMode
-	videoMode     VideoMode
-	loading       bool
-	desiredPlay   bool
-	lastPos       time.Duration
-	statusText    string
-	lastError     string
-	artworkBytes  []byte
+	mu               sync.Mutex
+	gen              uint64
+	loadCancel       context.CancelFunc
+	videoGen         uint64
+	videoCancel      context.CancelFunc
+	queue            []bilibili.Track
+	index            int
+	current          *bilibili.Track
+	streams          *bilibili.StreamSet
+	preferredAudioID int
+	overrideAudioID  int
+	activeAudioID    int
+	activeAudioLabel string
+	offlineQuality   string
+	audioInst        AudioInstance
+	audioOffEnd      func()
+	hlsSessionID     string
+	volume           float64
+	muted            bool
+	speed            float64
+	loopMode         LoopMode
+	videoMode        VideoMode
+	loading          bool
+	videoLoading     bool
+	videoReady       bool
+	videoSynced      bool
+	videoBuffering   bool
+	videoDuration    time.Duration
+	desiredPlay      bool
+	lastPos          time.Duration
+	statusText       string
+	lastError        string
+	artworkBytes     []byte
 
 	// 以下字段由主线程 SyncVideoOnMainThread 独占操作 ui.VideoPlayer，满足 MyGo 线程约束。
-	videoPlayer      *ui.VideoPlayer
-	videoActiveGen   uint64
-	pendingVideoURL  string
-	pendingVideoGen  uint64
-	pendingVideoSeek time.Duration
-	pendingVideoPlay bool
-	videoSeekApplied bool
-	wantCloseVideo   bool
-	pendingAction    func(*ui.VideoPlayer)
+	// 视频层全程静音，仅作为画面层跟随音频主时钟实时对齐。
+	videoPlayer         *ui.VideoPlayer
+	videoActiveGen      uint64
+	pendingVideoURL     string
+	pendingVideoGen     uint64
+	videoSeekApplied    bool
+	videoSeekStartedAt  time.Time
+	wantCloseVideo      bool
+	pendingVideoActions []func(*ui.VideoPlayer)
+	videoLastSeekAt     time.Time
+	videoLastRateAt     time.Time
+	videoAppliedRate    float64
 }
 
 // NewController 创建播放器控制器。
@@ -144,6 +171,140 @@ func (c *Controller) SetCacheManager(m *cache.Manager) {
 	c.mu.Lock()
 	c.cacheMgr = m
 	c.mu.Unlock()
+}
+
+// SetPreferredAudioQuality 设置默认偏好音质；若当前正播在线曲目且档位发生变化则无缝切流。
+func (c *Controller) SetPreferredAudioQuality(id int) {
+	c.mu.Lock()
+	c.preferredAudioID = id
+	c.overrideAudioID = 0
+	cur := c.current
+	streams := c.streams
+	activeID := c.activeAudioID
+	offline := c.offlineQuality != ""
+	c.mu.Unlock()
+
+	if cur != nil && !offline && streams != nil {
+		if sel := streams.SelectAudio(id); sel != nil && sel.ID != activeID {
+			c.switchCurrentAudioQuality(sel.ID)
+			return
+		}
+	}
+	c.notify()
+}
+
+// SelectAudioQuality 为当前曲目实时切换指定音质档位，保留当前进度与播放态。
+func (c *Controller) SelectAudioQuality(id int) {
+	c.mu.Lock()
+	cur := c.current
+	if cur == nil {
+		c.mu.Unlock()
+		return
+	}
+	if c.offlineQuality == "" && c.activeAudioID == id && !c.loading {
+		c.mu.Unlock()
+		return
+	}
+	c.overrideAudioID = id
+	c.mu.Unlock()
+
+	c.switchCurrentAudioQuality(id)
+}
+
+// EnsureStreamOptions 在当前播放本地离线文件且尚未拉取在线音轨列表时，静默获取可选在线音质列表。
+func (c *Controller) EnsureStreamOptions() {
+	c.mu.Lock()
+	if c.current == nil || c.streams != nil {
+		c.mu.Unlock()
+		return
+	}
+	track := *c.current
+	gen := c.gen
+	c.mu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		if track.CID <= 0 {
+			detail, err := c.client.VideoDetail(ctx, track.BVID)
+			if err != nil {
+				return
+			}
+			track.CID = detail.CID
+		}
+		streams, err := c.client.PlayURL(ctx, track.BVID, track.CID)
+		if err != nil {
+			return
+		}
+		c.mu.Lock()
+		if c.gen == gen && c.streams == nil {
+			c.streams = streams
+		}
+		c.mu.Unlock()
+		c.notify()
+	}()
+}
+
+func (c *Controller) targetAudioIDLocked() int {
+	if c.overrideAudioID > 0 {
+		return c.overrideAudioID
+	}
+	return c.preferredAudioID
+}
+
+func (c *Controller) switchCurrentAudioQuality(targetID int) {
+	c.mu.Lock()
+	if c.current == nil {
+		c.mu.Unlock()
+		return
+	}
+	track := *c.current
+	streams := c.streams
+	pos := c.currentPositionLocked()
+	playing := c.isPlayingLocked()
+	c.gen++
+	gen := c.gen
+	if c.loadCancel != nil {
+		c.loadCancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c.loadCancel = cancel
+	c.loading = true
+	c.desiredPlay = playing
+	c.lastPos = pos
+	c.offlineQuality = ""
+	c.statusText = "正在切换音质…"
+	c.lastError = ""
+	c.mu.Unlock()
+	c.notify()
+
+	go func() {
+		defer cancel()
+		if track.CID <= 0 {
+			detail, err := c.client.VideoDetail(ctx, track.BVID)
+			if err != nil {
+				c.failLoad(gen, fmt.Sprintf("获取视频信息失败：%v", err))
+				return
+			}
+			track.CID = detail.CID
+		}
+		activeStreams := streams
+		if activeStreams == nil || activeStreams.IsExpiringSoon(5*time.Minute) {
+			fresh, err := c.client.PlayURL(ctx, track.BVID, track.CID)
+			if err != nil {
+				c.failLoad(gen, fmt.Sprintf("获取音频流失败：%v", err))
+				return
+			}
+			activeStreams = fresh
+			c.mu.Lock()
+			if c.gen == gen {
+				c.streams = fresh
+			}
+			c.mu.Unlock()
+		}
+		// 音画分离架构下，切音质只替换音频主实例（切流瞬间读取实时进度），视频画面层无需重启。
+		c.openAudioStream(ctx, gen, track, activeStreams, targetID, pos, playing, true)
+	}()
 }
 
 // SetCallbacks 注册 UI 刷新通知与切歌通知（例如触发歌词加载与封面下载）。
@@ -203,15 +364,30 @@ func (c *Controller) Close() {
 		c.loadCancel()
 		c.loadCancel = nil
 	}
+	c.stopVideoOverlayLocked()
 	c.stopAudioLocked()
+	c.mu.Unlock()
+	c.sysMedia.Clear()
+}
+
+func (c *Controller) stopVideoOverlayLocked() {
+	c.videoGen++
+	if c.videoCancel != nil {
+		c.videoCancel()
+		c.videoCancel = nil
+	}
 	c.wantCloseVideo = true
 	c.pendingVideoURL = ""
+	c.pendingVideoActions = nil
+	c.videoLoading = false
+	c.videoReady = false
+	c.videoSynced = false
+	c.videoBuffering = false
+	c.videoDuration = 0
 	if c.hlsSessionID != "" && c.hlsServer != nil {
 		c.hlsServer.Remove(c.hlsSessionID)
 		c.hlsSessionID = ""
 	}
-	c.mu.Unlock()
-	c.sysMedia.Clear()
 }
 
 func (c *Controller) stopAudioLocked() {
@@ -325,7 +501,7 @@ func (c *Controller) RemoveFromQueue(index int) {
 			c.index = -1
 			c.current = nil
 			c.stopAudioLocked()
-			c.wantCloseVideo = true
+			c.stopVideoOverlayLocked()
 			c.mu.Unlock()
 			c.notify()
 			return
@@ -353,16 +529,14 @@ func (c *Controller) startTrack(track bilibili.Track, startAt time.Duration, aut
 	c.loadCancel = cancel
 
 	c.stopAudioLocked()
-	c.wantCloseVideo = true
-	c.pendingVideoURL = ""
-	if c.hlsSessionID != "" && c.hlsServer != nil {
-		c.hlsServer.Remove(c.hlsSessionID)
-		c.hlsSessionID = ""
-	}
+	c.stopVideoOverlayLocked()
 
 	tCopy := track
 	c.current = &tCopy
 	c.streams = nil
+	c.overrideAudioID = 0
+	c.activeAudioID = 0
+	c.activeAudioLabel = ""
 	c.offlineQuality = ""
 	c.artworkBytes = nil
 	c.loading = true
@@ -370,7 +544,6 @@ func (c *Controller) startTrack(track bilibili.Track, startAt time.Duration, aut
 	c.lastPos = startAt
 	c.lastError = ""
 	c.statusText = "正在解析音视频流…"
-	wantVideo := c.videoMode != VideoOff
 	onTrackLoad := c.onTrackLoad
 	cacheMgr := c.cacheMgr
 	c.mu.Unlock()
@@ -383,8 +556,8 @@ func (c *Controller) startTrack(track bilibili.Track, startAt time.Duration, aut
 	go func() {
 		defer cancel()
 
-		// 纯音频模式下，若该曲目已手动离线固定下载，完全无需联网即可秒开本地播放。
-		if !wantVideo && cacheMgr != nil {
+		// 若该曲目已手动离线固定下载，优先秒开本地音频；若当前处于 MV 模式则后台叠加静音视频画面。
+		if cacheMgr != nil {
 			if f, meta, ok := cacheMgr.OpenPinned(track.Key()); ok {
 				inst, err := c.audioEngine.OpenFile(f)
 				if err == nil {
@@ -395,7 +568,6 @@ func (c *Controller) startTrack(track bilibili.Track, startAt time.Duration, aut
 						return
 					}
 					c.stopAudioLocked()
-					c.wantCloseVideo = true
 					c.audioInst = inst
 					label := "离线"
 					if meta != nil && meta.QualityLabel != "" {
@@ -418,6 +590,9 @@ func (c *Controller) startTrack(track bilibili.Track, startAt time.Duration, aut
 					c.statusText = ""
 					c.lastError = ""
 					c.syncSystemMediaLocked()
+					if c.videoMode != VideoOff && c.hlsServer != nil {
+						c.launchVideoOverlayLocked()
+					}
 					c.mu.Unlock()
 					c.notify()
 					return
@@ -477,49 +652,52 @@ func (c *Controller) startTrack(track bilibili.Track, startAt time.Duration, aut
 		if c.current != nil && c.current.Duration <= 0 && streams.Duration > 0 {
 			c.current.Duration = streams.Duration
 		}
-		wantVideoNow := c.videoMode != VideoOff && streams.BestVideo != nil && c.hlsServer != nil
+		targetAudioID := c.targetAudioIDLocked()
+		// 若已处于 MV 模式，与纯音频并行启动静音原视频画轨，首帧更快且声音不中断。
+		if c.videoMode != VideoOff && c.hlsServer != nil {
+			if streams.BestVideo != nil {
+				c.launchVideoOverlayLocked()
+			} else {
+				c.videoMode = VideoOff
+			}
+		}
 		c.mu.Unlock()
 
-		if wantVideoNow || (wantVideo && streams.BestVideo != nil && c.hlsServer != nil) {
-			if err := c.openVideoStream(ctx, gen, track, streams, startAt, autoPlay); err == nil {
-				return
-			}
-			// 视频通道异常时自动回退到纯音频播放，避免中断听歌。
-			c.mu.Lock()
-			if c.gen == gen {
-				c.videoMode = VideoOff
-				c.statusText = "原视频暂不可用，已切回纯音频播放"
-			}
-			c.mu.Unlock()
-		}
-
-		c.openAudioStream(ctx, gen, track, streams, startAt, autoPlay)
+		c.openAudioStream(ctx, gen, track, streams, targetAudioID, startAt, autoPlay, false)
 	}()
 }
 
-func (c *Controller) openAudioStream(ctx context.Context, gen uint64, track bilibili.Track, streams *bilibili.StreamSet, startAt time.Duration, autoPlay bool) {
-	if streams == nil || streams.BestAudio == nil {
+func (c *Controller) openAudioStream(ctx context.Context, gen uint64, track bilibili.Track, streams *bilibili.StreamSet, targetAudioID int, startAt time.Duration, autoPlay bool, resumeLive bool) {
+	selected := streams.SelectAudio(targetAudioID)
+	if selected == nil {
 		c.failLoad(gen, "未找到可用音轨")
 		return
 	}
+	selectedID := selected.ID
+	selectedLabel := selected.QualityLabel
 
 	refresher := func(rctx context.Context) ([]string, error) {
 		fresh, err := c.client.PlayURL(rctx, track.BVID, track.CID)
-		if err != nil || fresh.BestAudio == nil {
+		if err != nil {
 			return nil, err
+		}
+		refSel := fresh.SelectAudio(selectedID)
+		if refSel == nil {
+			return nil, fmt.Errorf("audio stream unavailable after refresh")
 		}
 		c.mu.Lock()
 		if c.gen == gen {
 			c.streams = fresh
 		}
 		c.mu.Unlock()
-		return fresh.BestAudio.URLs, nil
+		return refSel.URLs, nil
 	}
 
 	c.mu.Lock()
 	cacheMgr := c.cacheMgr
 	c.mu.Unlock()
-	inst, err := c.audioEngine.OpenURL(ctx, c.client.HTTPClient(), streams.BestAudio.URLs, refresher, cacheMgr, track.Key())
+	cacheKey := fmt.Sprintf("%s:q%d", track.Key(), selectedID)
+	inst, err := c.audioEngine.OpenURL(ctx, c.client.HTTPClient(), selected.URLs, refresher, cacheMgr, cacheKey)
 	if err != nil {
 		if ctx.Err() != nil {
 			return
@@ -534,22 +712,32 @@ func (c *Controller) openAudioStream(ctx context.Context, gen uint64, track bili
 		inst.Close()
 		return
 	}
+	// 同曲目切音质时在交棒前一刻读取实时播放进度与状态，避免音频倒退。
+	effectivePos := startAt
+	effectivePlay := autoPlay
+	if resumeLive && c.audioInst != nil {
+		effectivePos = c.audioInst.Position()
+		effectivePlay = c.audioInst.Playing()
+	}
 	c.stopAudioLocked()
-	c.wantCloseVideo = true
 	c.audioInst = inst
+	c.offlineQuality = ""
+	c.activeAudioID = selectedID
+	c.activeAudioLabel = selectedLabel
 	inst.SetVolume(c.effectiveVolumeLocked())
 	inst.SetSpeed(c.speed)
-	if startAt > 0 {
-		inst.Seek(startAt)
+	if effectivePos > 0 {
+		inst.Seek(effectivePos)
 	}
 	c.audioOffEnd = inst.OnEnd(func() {
 		c.handleTrackEnded(gen)
 	})
-	if autoPlay {
+	if effectivePlay {
 		inst.Play()
 	}
 	c.loading = false
-	c.desiredPlay = autoPlay
+	c.desiredPlay = effectivePlay
+	c.lastPos = effectivePos
 	c.statusText = ""
 	c.lastError = ""
 	c.syncSystemMediaLocked()
@@ -557,9 +745,68 @@ func (c *Controller) openAudioStream(ctx context.Context, gen uint64, track bili
 	c.notify()
 }
 
-func (c *Controller) openVideoStream(ctx context.Context, gen uint64, track bilibili.Track, streams *bilibili.StreamSet, startAt time.Duration, autoPlay bool) error {
-	if c.hlsServer == nil || streams == nil || streams.BestVideo == nil || streams.BestAudio == nil {
-		return fmt.Errorf("video stream unavailable")
+// launchVideoOverlayLocked 在保持纯音频完全不中断的前提下，异步拉起静音视频画轨并同步到音频时钟。
+// 调用方必须持有 c.mu。
+func (c *Controller) launchVideoOverlayLocked() {
+	if c.current == nil || c.hlsServer == nil {
+		return
+	}
+	c.videoGen++
+	videoGen := c.videoGen
+	trackGen := c.gen
+	if c.videoCancel != nil {
+		c.videoCancel()
+	}
+	vctx, vcancel := context.WithCancel(context.Background())
+	c.videoCancel = vcancel
+	c.videoLoading = true
+	c.videoReady = false
+	c.videoSynced = false
+	c.wantCloseVideo = false
+	track := *c.current
+	streams := c.streams
+
+	go c.openVideoOverlay(vctx, trackGen, videoGen, track, streams)
+}
+
+func (c *Controller) openVideoOverlay(ctx context.Context, trackGen, videoGen uint64, track bilibili.Track, streams *bilibili.StreamSet) {
+	defer func() {
+		c.mu.Lock()
+		if c.videoGen == videoGen && c.videoCancel != nil {
+			c.videoCancel = nil
+		}
+		c.mu.Unlock()
+	}()
+
+	if track.CID <= 0 {
+		detail, err := c.client.VideoDetail(ctx, track.BVID)
+		if err != nil {
+			c.failVideoOverlay(trackGen, videoGen, "原视频信息获取失败，保持纯音频播放")
+			return
+		}
+		track.CID = detail.CID
+	}
+
+	activeStreams := streams
+	if activeStreams == nil || activeStreams.IsExpiringSoon(5*time.Minute) {
+		fresh, err := c.client.PlayURL(ctx, track.BVID, track.CID)
+		if err != nil {
+			c.failVideoOverlay(trackGen, videoGen, "原视频暂不可用，保持纯音频播放")
+			return
+		}
+		activeStreams = fresh
+		c.mu.Lock()
+		if c.gen == trackGen {
+			c.streams = fresh
+		}
+		c.mu.Unlock()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if activeStreams == nil || activeStreams.BestVideo == nil {
+		c.failVideoOverlay(trackGen, videoGen, "当前曲目没有可用的视频画面")
+		return
 	}
 
 	refresh := func(rctx context.Context) (*bilibili.StreamSet, error) {
@@ -568,42 +815,57 @@ func (c *Controller) openVideoStream(ctx context.Context, gen uint64, track bili
 			return nil, err
 		}
 		c.mu.Lock()
-		if c.gen == gen {
+		if c.gen == trackGen {
 			c.streams = fresh
 		}
 		c.mu.Unlock()
 		return fresh, nil
 	}
 
-	sessID, masterURL, err := c.hlsServer.Register(ctx, streams, refresh)
+	c.mu.Lock()
+	hintPos := c.currentPositionLocked()
+	c.mu.Unlock()
+
+	sessID, masterURL, err := c.hlsServer.Register(ctx, activeStreams, hintPos, refresh)
 	if err != nil {
-		return err
+		if ctx.Err() != nil {
+			return
+		}
+		c.failVideoOverlay(trackGen, videoGen, "原视频加载失败，保持纯音频播放")
+		return
 	}
 
 	c.mu.Lock()
-	if c.gen != gen {
+	if c.gen != trackGen || c.videoGen != videoGen || c.videoMode == VideoOff {
 		c.mu.Unlock()
 		c.hlsServer.Remove(sessID)
-		return context.Canceled
+		return
 	}
-	c.stopAudioLocked()
 	if c.hlsSessionID != "" {
 		c.hlsServer.Remove(c.hlsSessionID)
 	}
 	c.hlsSessionID = sessID
 	c.pendingVideoURL = masterURL
-	c.pendingVideoGen = gen
-	c.pendingVideoSeek = startAt
-	c.pendingVideoPlay = autoPlay
+	c.pendingVideoGen = videoGen
 	c.videoSeekApplied = false
 	c.wantCloseVideo = false
-	c.loading = true
-	c.desiredPlay = autoPlay
-	c.statusText = "正在加载原视频…"
-	c.lastError = ""
 	c.mu.Unlock()
 	c.notify()
-	return nil
+}
+
+func (c *Controller) failVideoOverlay(trackGen, videoGen uint64, msg string) {
+	c.mu.Lock()
+	if c.gen != trackGen || c.videoGen != videoGen {
+		c.mu.Unlock()
+		return
+	}
+	c.videoMode = VideoOff
+	c.videoLoading = false
+	c.wantCloseVideo = true
+	c.pendingVideoURL = ""
+	c.statusText = msg
+	c.mu.Unlock()
+	c.notify()
 }
 
 func (c *Controller) failLoad(gen uint64, msg string) {
@@ -637,7 +899,8 @@ func (c *Controller) handleTrackEnded(gen uint64) {
 	c.Next()
 }
 
-// SetVideoMode 在纯音频与原视频三种形态间无缝切换，自动保留当前进度与播放状态。
+// SetVideoMode 在纯音频与原视频三种形态间零中断切换：
+// 纯音频实例始终作为主时钟持续发声，原视频仅作为静音画面层按需叠加上来并自动对齐音频进度。
 func (c *Controller) SetVideoMode(mode VideoMode) {
 	c.mu.Lock()
 	prev := c.videoMode
@@ -658,68 +921,31 @@ func (c *Controller) SetVideoMode(mode VideoMode) {
 
 	c.videoMode = mode
 	if track == nil || wasVideo == wantVideo {
-		// 仅在视频内部形态切换（封面小窗 <-> 剧场 <-> 全屏），无需重开流。
+		// 仅在视频内部形态切换（封面小窗 <-> 剧场 <-> 全屏），音频和视频均无需重启。
 		c.mu.Unlock()
 		c.notify()
 		return
 	}
 
-	// 读取当前精确进度与播放态用于音画无缝接力。
-	pos := c.currentPositionLocked()
-	playing := c.isPlayingLocked()
-	c.gen++
-	gen := c.gen
-	if c.loadCancel != nil {
-		c.loadCancel()
+	if !wantVideo {
+		// MV -> 纯音频：直接卸载静音视频层，音频实例纹丝不动，零中断。
+		c.stopVideoOverlayLocked()
+		c.mu.Unlock()
+		c.notify()
+		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	c.loadCancel = cancel
-	c.loading = true
-	c.desiredPlay = playing
-	c.lastPos = pos
-	if wantVideo {
-		c.statusText = "正在切换到原视频…"
-	} else {
-		c.statusText = "正在切回纯音频…"
-		c.wantCloseVideo = true
-		c.pendingVideoURL = ""
+
+	// 纯音频 -> MV：音频实例继续播放，后台仅拉起静音视频画轨并对齐到实时音频进度。
+	if c.hlsServer == nil {
+		c.videoMode = VideoOff
+		c.statusText = "当前环境不支持原视频播放"
+		c.mu.Unlock()
+		c.notify()
+		return
 	}
-	tCopy := *track
+	c.launchVideoOverlayLocked()
 	c.mu.Unlock()
 	c.notify()
-
-	go func() {
-		defer cancel()
-		// 切流前先检查直链是否距离过期不足 5 分钟，过期则先静默刷新避免 403。
-		activeStreams := streams
-		if activeStreams == nil || activeStreams.IsExpiringSoon(5*time.Minute) {
-			fresh, err := c.client.PlayURL(ctx, tCopy.BVID, tCopy.CID)
-			if err != nil {
-				c.failLoad(gen, fmt.Sprintf("刷新音视频流失败：%v", err))
-				return
-			}
-			activeStreams = fresh
-			c.mu.Lock()
-			if c.gen == gen {
-				c.streams = fresh
-			}
-			c.mu.Unlock()
-		}
-
-		if wantVideo {
-			if err := c.openVideoStream(ctx, gen, tCopy, activeStreams, pos, playing); err != nil {
-				c.mu.Lock()
-				if c.gen == gen {
-					c.videoMode = VideoOff
-					c.statusText = "原视频切换失败，保持纯音频播放"
-				}
-				c.mu.Unlock()
-				c.openAudioStream(ctx, gen, tCopy, activeStreams, pos, playing)
-			}
-			return
-		}
-		c.openAudioStream(ctx, gen, tCopy, activeStreams, pos, playing)
-	}()
 }
 
 // ToggleVideo 一键在纯音频和剧场模式原视频间切换。
@@ -734,27 +960,159 @@ func (c *Controller) ToggleVideo() {
 	}
 }
 
-// SyncVideoOnMainThread 必须在主线程（如 UI view 内）调用，安全驱动 ui.VideoPlayer 的打开、seek、播控与关闭。
+type videoSyncAction struct {
+	wantPlay   bool
+	wantPause  bool
+	shouldSeek bool
+	seekTarget time.Duration
+	shouldRate bool
+	targetRate float64
+}
+
+const (
+	videoSyncDeadband     = 45 * time.Millisecond
+	videoSyncHardDrift    = 450 * time.Millisecond
+	videoSyncSeekCooldown = 800 * time.Millisecond
+	videoSyncRateCooldown = 200 * time.Millisecond
+	videoSyncSeekLead     = 50 * time.Millisecond
+	videoSyncPauseDrift   = 200 * time.Millisecond
+	videoSyncPauseSeekGap = 250 * time.Millisecond
+)
+
+func absFloat(v float64) float64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// computeVideoSync 根据音频主时钟与静音视频画轨的实时偏差，输出平滑追赶速率或硬对齐动作。
+func computeVideoSync(
+	audioPos, videoPos time.Duration,
+	audioPlaying, videoPlaying, videoBuffering, videoEnded bool,
+	baseSpeed, appliedRate float64,
+	sinceLastSeek, sinceLastRate time.Duration,
+) videoSyncAction {
+	var act videoSyncAction
+	if baseSpeed <= 0 {
+		baseSpeed = 1.0
+	}
+	if appliedRate <= 0 {
+		appliedRate = baseSpeed
+	}
+
+	if !audioPlaying {
+		if videoPlaying {
+			act.wantPause = true
+		}
+		drift := audioPos - videoPos
+		if drift < 0 {
+			drift = -drift
+		}
+		if drift > videoSyncPauseDrift && sinceLastSeek >= videoSyncPauseSeekGap {
+			act.shouldSeek = true
+			act.seekTarget = audioPos
+		}
+		return act
+	}
+
+	if videoEnded {
+		// 视频轨可能略短于音轨，默认停留在尾帧等待音频自然结束；若用户回拖进度条则重新对齐并续播。
+		if videoPos-audioPos > videoSyncHardDrift && sinceLastSeek >= videoSyncSeekCooldown {
+			act.shouldSeek = true
+			act.seekTarget = audioPos + videoSyncSeekLead
+			act.wantPlay = true
+			act.shouldRate = true
+			act.targetRate = baseSpeed
+		}
+		return act
+	}
+
+	if !videoPlaying {
+		act.wantPlay = true
+	}
+	if videoBuffering {
+		return act
+	}
+
+	drift := audioPos - videoPos
+	absDrift := drift
+	if absDrift < 0 {
+		absDrift = -absDrift
+	}
+
+	if absDrift > videoSyncHardDrift && sinceLastSeek >= videoSyncSeekCooldown {
+		act.shouldSeek = true
+		target := audioPos + videoSyncSeekLead
+		if target < 0 {
+			target = 0
+		}
+		act.seekTarget = target
+		if absFloat(appliedRate-baseSpeed) >= 0.005 {
+			act.shouldRate = true
+			act.targetRate = baseSpeed
+		}
+		return act
+	}
+
+	if absDrift <= videoSyncDeadband {
+		if absFloat(appliedRate-baseSpeed) >= 0.005 && sinceLastRate >= videoSyncRateCooldown {
+			act.shouldRate = true
+			act.targetRate = baseSpeed
+		}
+		return act
+	}
+
+	adj := drift.Seconds() * 0.25
+	if adj > 0.08 {
+		adj = 0.08
+	} else if adj < -0.08 {
+		adj = -0.08
+	}
+	targetRate := baseSpeed * (1.0 + adj)
+	if targetRate < 0.5 {
+		targetRate = 0.5
+	} else if targetRate > 2.5 {
+		targetRate = 2.5
+	}
+	if absFloat(targetRate-appliedRate) >= 0.01 && sinceLastRate >= videoSyncRateCooldown {
+		act.shouldRate = true
+		act.targetRate = targetRate
+	}
+	return act
+}
+
+// SyncVideoOnMainThread 必须在主线程（如 UI view 内）调用，安全驱动静音 ui.VideoPlayer 的打开、对齐与关闭。
 func (c *Controller) SyncVideoOnMainThread() *ui.VideoPlayer {
 	c.mu.Lock()
 	wantClose := c.wantCloseVideo
 	c.wantCloseVideo = false
 	pendingURL := c.pendingVideoURL
 	pendingGen := c.pendingVideoGen
-	pendingPlay := c.pendingVideoPlay
 	if pendingURL != "" {
 		c.pendingVideoURL = ""
 	}
-	action := c.pendingAction
-	c.pendingAction = nil
-	vol := c.effectiveVolumeLocked()
+	actions := c.pendingVideoActions
+	c.pendingVideoActions = nil
 	rate := c.speed
+	audioPos := c.currentPositionLocked()
+	audioPlaying := c.isPlayingLocked()
+	hasAudio := c.audioInst != nil
 	c.mu.Unlock()
 
 	if wantClose && c.videoPlayer != nil {
 		c.videoPlayer.Close()
 		c.videoPlayer = nil
 		c.videoActiveGen = 0
+		c.videoSeekApplied = false
+		c.videoSeekStartedAt = time.Time{}
+		c.videoAppliedRate = 0
+		c.mu.Lock()
+		c.videoReady = false
+		c.videoSynced = false
+		c.videoBuffering = false
+		c.videoDuration = 0
+		c.mu.Unlock()
 	}
 
 	if pendingURL != "" {
@@ -765,68 +1123,151 @@ func (c *Controller) SyncVideoOnMainThread() *ui.VideoPlayer {
 		vp, err := c.videoOpener.OpenURL(pendingURL)
 		if err != nil {
 			c.mu.Lock()
-			if c.gen == pendingGen {
+			if c.videoGen == pendingGen {
 				c.videoMode = VideoOff
-				c.loading = false
+				c.videoLoading = false
 				c.lastError = fmt.Sprintf("原视频打开失败：%v", err)
-				c.statusText = c.lastError
+				c.statusText = "原视频打开失败，保持纯音频播放"
 			}
 			c.mu.Unlock()
 			return nil
 		}
-		vp.SetVolume(vol)
+		// 视频画轨全程静音，音频始终由纯音频主实例输出。
+		vp.SetMuted(true)
+		vp.SetVolume(0)
 		vp.SetRate(rate)
-		if !pendingPlay {
+		if !audioPlaying {
 			vp.Pause()
 		}
 		c.videoPlayer = vp
 		c.videoActiveGen = pendingGen
+		c.videoSeekApplied = false
+		c.videoSeekStartedAt = time.Time{}
+		c.videoAppliedRate = rate
+		c.videoLastSeekAt = time.Time{}
+		c.videoLastRateAt = time.Time{}
 	}
 
 	if c.videoPlayer != nil {
-		if action != nil {
-			action(c.videoPlayer)
+		now := time.Now()
+		for _, action := range actions {
+			if action != nil {
+				action(c.videoPlayer)
+			}
 		}
 		if err := c.videoPlayer.Err(); err != nil {
 			c.mu.Lock()
-			if c.gen == c.videoActiveGen {
+			if c.videoGen == c.videoActiveGen {
+				c.videoLoading = false
 				c.lastError = fmt.Sprintf("视频播放异常：%v", err)
-				c.statusText = c.lastError
+				c.statusText = "原视频播放异常，保持纯音频播放"
 			}
 			c.mu.Unlock()
 		}
 		if c.videoPlayer.Ready() {
+			vPos := c.videoPlayer.Position()
+			vBuf := c.videoPlayer.Buffering()
+			vDur := c.videoPlayer.Duration()
+			// 在执行首次对齐或持续追赶前，重新采样最新音频主时钟。
 			c.mu.Lock()
-			if c.gen == c.videoActiveGen {
+			c.videoReady = true
+			c.videoBuffering = vBuf
+			if vDur > 0 {
+				c.videoDuration = vDur
+			}
+			activeMatch := c.videoGen == c.videoActiveGen && c.videoMode != VideoOff
+			if activeMatch {
+				audioPos = c.currentPositionLocked()
+				audioPlaying = c.isPlayingLocked()
+				rate = c.speed
+				hasAudio = c.audioInst != nil
 				if !c.videoSeekApplied {
 					c.videoSeekApplied = true
-					c.loading = false
-					c.statusText = ""
-					seekTarget := c.pendingVideoSeek
-					wantPlay := c.pendingVideoPlay
-					c.mu.Unlock()
-					if seekTarget > 500*time.Millisecond {
-						c.videoPlayer.Seek(seekTarget)
+					c.videoLoading = false
+					initDrift := audioPos - vPos
+					if initDrift < 0 {
+						initDrift = -initDrift
 					}
-					if wantPlay {
+					// 若靠 HLS EXT-X-START 已直接落在当前音频附近，立即可展示画面；否则先后台精准定位完毕再揭幕，避免闪现第 0 秒第一帧。
+					needSeek := audioPos > 200*time.Millisecond && initDrift > videoSyncHardDrift
+					if !needSeek {
+						c.videoSynced = true
+					}
+					c.mu.Unlock()
+
+					c.videoPlayer.SetMuted(true)
+					c.videoPlayer.SetVolume(0)
+					c.videoPlayer.SetRate(rate)
+					if needSeek {
+						target := audioPos
+						if audioPlaying {
+							target += videoSyncSeekLead
+						}
+						c.videoPlayer.Seek(target)
+						c.videoSeekStartedAt = now
+						c.videoLastSeekAt = now
+					}
+					if audioPlaying {
 						c.videoPlayer.Play()
 					} else {
 						c.videoPlayer.Pause()
 					}
+					c.videoLastRateAt = now
+					c.videoAppliedRate = rate
 				} else {
-					c.lastPos = c.videoPlayer.Position()
+					syncedNow := c.videoSynced
+					if !syncedNow {
+						curDrift := audioPos - vPos
+						if curDrift < 0 {
+							curDrift = -curDrift
+						}
+						// 等画面真正到达音频进度附近（或超过 1.5s 兜底上限）后再揭幕显示视频。
+						if (curDrift <= 550*time.Millisecond && !vBuf) || (!c.videoSeekStartedAt.IsZero() && now.Sub(c.videoSeekStartedAt) >= 1500*time.Millisecond) {
+							c.videoSynced = true
+							syncedNow = true
+						}
+					}
 					c.mu.Unlock()
+					if hasAudio && syncedNow {
+						sinceSeek := time.Hour
+						if !c.videoLastSeekAt.IsZero() {
+							sinceSeek = now.Sub(c.videoLastSeekAt)
+						}
+						sinceRate := time.Hour
+						if !c.videoLastRateAt.IsZero() {
+							sinceRate = now.Sub(c.videoLastRateAt)
+						}
+						act := computeVideoSync(
+							audioPos,
+							vPos,
+							audioPlaying,
+							c.videoPlayer.Playing(),
+							vBuf,
+							c.videoPlayer.Ended(),
+							rate,
+							c.videoAppliedRate,
+							sinceSeek,
+							sinceRate,
+						)
+						if act.shouldSeek {
+							c.videoPlayer.Seek(act.seekTarget)
+							c.videoLastSeekAt = now
+						}
+						if act.shouldRate {
+							c.videoPlayer.SetRate(act.targetRate)
+							c.videoAppliedRate = act.targetRate
+							c.videoLastRateAt = now
+						}
+						if act.wantPlay {
+							c.videoPlayer.Play()
+						} else if act.wantPause {
+							c.videoPlayer.Pause()
+						}
+					}
 				}
 			} else {
 				c.mu.Unlock()
 			}
-		}
-		if c.videoPlayer.Ended() {
-			gen := c.videoActiveGen
-			c.videoPlayer.Close()
-			c.videoPlayer = nil
-			c.videoActiveGen = 0
-			go c.handleTrackEnded(gen)
 		}
 	}
 
@@ -834,12 +1275,6 @@ func (c *Controller) SyncVideoOnMainThread() *ui.VideoPlayer {
 }
 
 func (c *Controller) currentPositionLocked() time.Duration {
-	if c.videoMode != VideoOff {
-		if c.videoPlayer != nil && c.videoPlayer.Ready() {
-			return c.videoPlayer.Position()
-		}
-		return c.lastPos
-	}
 	if c.audioInst != nil {
 		return c.audioInst.Position()
 	}
@@ -847,12 +1282,6 @@ func (c *Controller) currentPositionLocked() time.Duration {
 }
 
 func (c *Controller) isPlayingLocked() bool {
-	if c.videoMode != VideoOff {
-		if c.videoPlayer != nil {
-			return c.videoPlayer.Playing()
-		}
-		return c.desiredPlay
-	}
 	if c.audioInst != nil {
 		return c.audioInst.Playing()
 	}
@@ -863,17 +1292,12 @@ func (c *Controller) isPlayingLocked() bool {
 func (c *Controller) Play() {
 	c.mu.Lock()
 	c.desiredPlay = true
-	if c.videoMode != VideoOff {
-		c.pendingVideoPlay = true
-		c.pendingAction = func(vp *ui.VideoPlayer) { vp.Play() }
-		c.syncSystemMediaLocked()
-		c.mu.Unlock()
-		c.notify()
-		return
-	}
 	if c.audioInst != nil {
 		c.audioInst.Play()
 		c.syncSystemMediaLocked()
+	}
+	if c.videoMode != VideoOff {
+		c.pendingVideoActions = append(c.pendingVideoActions, func(vp *ui.VideoPlayer) { vp.Play() })
 	}
 	c.mu.Unlock()
 	c.notify()
@@ -883,17 +1307,12 @@ func (c *Controller) Play() {
 func (c *Controller) Pause() {
 	c.mu.Lock()
 	c.desiredPlay = false
-	if c.videoMode != VideoOff {
-		c.pendingVideoPlay = false
-		c.pendingAction = func(vp *ui.VideoPlayer) { vp.Pause() }
-		c.syncSystemMediaLocked()
-		c.mu.Unlock()
-		c.notify()
-		return
-	}
 	if c.audioInst != nil {
 		c.audioInst.Pause()
 		c.syncSystemMediaLocked()
+	}
+	if c.videoMode != VideoOff {
+		c.pendingVideoActions = append(c.pendingVideoActions, func(vp *ui.VideoPlayer) { vp.Pause() })
 	}
 	c.mu.Unlock()
 	c.notify()
@@ -922,17 +1341,16 @@ func (c *Controller) Seek(d time.Duration) {
 	}
 	c.mu.Lock()
 	c.lastPos = d
-	if c.videoMode != VideoOff {
-		c.pendingVideoSeek = d
-		c.pendingAction = func(vp *ui.VideoPlayer) { vp.Seek(d) }
-		c.syncSystemMediaLocked()
-		c.mu.Unlock()
-		c.notify()
-		return
-	}
 	if c.audioInst != nil {
 		c.audioInst.Seek(d)
 		c.syncSystemMediaLocked()
+	}
+	if c.videoMode != VideoOff {
+		target := d
+		c.pendingVideoActions = append(c.pendingVideoActions, func(vp *ui.VideoPlayer) {
+			vp.Seek(target)
+			c.videoLastSeekAt = time.Now()
+		})
 	}
 	c.mu.Unlock()
 	c.notify()
@@ -955,9 +1373,6 @@ func (c *Controller) SetVolume(v float64) {
 	if c.audioInst != nil {
 		c.audioInst.SetVolume(eff)
 	}
-	if c.videoMode != VideoOff {
-		c.pendingAction = func(vp *ui.VideoPlayer) { vp.SetVolume(eff) }
-	}
 	c.mu.Unlock()
 	c.notify()
 }
@@ -969,9 +1384,6 @@ func (c *Controller) ToggleMute() {
 	eff := c.effectiveVolumeLocked()
 	if c.audioInst != nil {
 		c.audioInst.SetVolume(eff)
-	}
-	if c.videoMode != VideoOff {
-		c.pendingAction = func(vp *ui.VideoPlayer) { vp.SetVolume(eff) }
 	}
 	c.mu.Unlock()
 	c.notify()
@@ -991,7 +1403,12 @@ func (c *Controller) SetSpeed(s float64) {
 		c.audioInst.SetSpeed(s)
 	}
 	if c.videoMode != VideoOff {
-		c.pendingAction = func(vp *ui.VideoPlayer) { vp.SetRate(s) }
+		sp := s
+		c.pendingVideoActions = append(c.pendingVideoActions, func(vp *ui.VideoPlayer) {
+			vp.SetRate(sp)
+			c.videoAppliedRate = sp
+			c.videoLastRateAt = time.Now()
+		})
 	}
 	c.mu.Unlock()
 	c.notify()
@@ -1075,18 +1492,19 @@ func (c *Controller) Snapshot() Snapshot {
 	defer c.mu.Unlock()
 
 	snap := Snapshot{
-		Queue:      append([]bilibili.Track(nil), c.queue...),
-		QueueIndex: c.index,
-		Playing:    c.isPlayingLocked(),
-		Loading:    c.loading,
-		Volume:     c.volume,
-		Muted:      c.muted,
-		Speed:      c.speed,
-		LoopMode:   c.loopMode,
-		VideoMode:  c.videoMode,
-		StatusText: c.statusText,
-		LastError:  c.lastError,
-		Position:   c.currentPositionLocked(),
+		Queue:            append([]bilibili.Track(nil), c.queue...),
+		QueueIndex:       c.index,
+		Playing:          c.isPlayingLocked(),
+		Loading:          c.loading,
+		Volume:           c.volume,
+		Muted:            c.muted,
+		Speed:            c.speed,
+		LoopMode:         c.loopMode,
+		VideoMode:        c.videoMode,
+		PreferredAudioID: c.preferredAudioID,
+		StatusText:       c.statusText,
+		LastError:        c.lastError,
+		Position:         c.currentPositionLocked(),
 	}
 	if c.current != nil {
 		tCopy := *c.current
@@ -1098,18 +1516,40 @@ func (c *Controller) Snapshot() Snapshot {
 	if c.audioInst != nil && c.audioInst.Duration() > 0 {
 		snap.Duration = c.audioInst.Duration()
 	}
-	if c.videoMode != VideoOff && c.videoPlayer != nil {
-		snap.Buffering = c.videoPlayer.Buffering()
-		if d := c.videoPlayer.Duration(); d > 0 {
-			snap.Duration = d
+	if c.videoMode != VideoOff {
+		snap.VideoReady = c.videoReady && c.videoSynced
+		if c.videoLoading || !c.videoReady || !c.videoSynced || c.videoBuffering {
+			snap.Buffering = true
+		}
+		if snap.Duration <= 0 && c.videoDuration > 0 {
+			snap.Duration = c.videoDuration
 		}
 	}
 	if c.offlineQuality != "" {
 		snap.AudioQuality = c.offlineQuality
+		snap.OfflinePlaying = true
+	} else if c.activeAudioLabel != "" {
+		snap.AudioQuality = c.activeAudioLabel
+		snap.AudioQualityID = c.activeAudioID
 	}
 	if c.streams != nil {
-		if c.streams.BestAudio != nil && snap.AudioQuality == "" {
-			snap.AudioQuality = c.streams.BestAudio.QualityLabel
+		if snap.AudioQuality == "" {
+			if sel := c.streams.SelectAudio(c.targetAudioIDLocked()); sel != nil {
+				snap.AudioQuality = sel.QualityLabel
+				snap.AudioQualityID = sel.ID
+			}
+		}
+		opts := c.streams.AudioOptions()
+		if len(opts) > 0 {
+			snap.AvailableQualities = make([]AudioQualityOption, 0, len(opts))
+			for _, a := range opts {
+				snap.AvailableQualities = append(snap.AvailableQualities, AudioQualityOption{
+					ID:        a.ID,
+					Label:     a.QualityLabel,
+					Bandwidth: a.Bandwidth,
+					IsFLAC:    a.IsFLAC,
+				})
+			}
 		}
 		if c.streams.BestVideo != nil {
 			snap.HasVideo = true

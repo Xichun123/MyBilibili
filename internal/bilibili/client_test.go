@@ -193,3 +193,44 @@ func TestLiveBilibiliEndpoints(t *testing.T) {
 	}
 	t.Logf("Real audio m4s Range GET succeeded: HTTP %d, Content-Range=%s", resp.StatusCode, resp.Header.Get("Content-Range"))
 }
+
+func TestStreamSetSelectAudioAndOptions(t *testing.T) {
+	ss := &StreamSet{
+		Audio: []AudioStream{
+			{ID: AudioQualityHiRes, QualityLabel: "Hi-Res 无损", Bandwidth: 960000, IsFLAC: true},
+			{ID: AudioQuality192K, QualityLabel: "192K 高品质", Bandwidth: 192000},
+			{ID: AudioQuality192K, QualityLabel: "192K 高品质", Bandwidth: 180000}, // 重复档位应去重
+			{ID: AudioQuality132K, QualityLabel: "132K 标准", Bandwidth: 132000},
+			{ID: AudioQuality64K, QualityLabel: "64K 流畅", Bandwidth: 64000},
+		},
+	}
+
+	opts := ss.AudioOptions()
+	if len(opts) != 4 {
+		t.Fatalf("expected 4 deduplicated options, got %d", len(opts))
+	}
+	if sel := ss.SelectAudio(AudioQualityAuto); sel == nil || sel.ID != AudioQualityHiRes {
+		t.Fatalf("auto should select Hi-Res, got %+v", sel)
+	}
+	if sel := ss.SelectAudio(AudioQuality132K); sel == nil || sel.ID != AudioQuality132K {
+		t.Fatalf("132K pref should select 132K, got %+v", sel)
+	}
+	if sel := ss.SelectAudio(AudioQuality64K); sel == nil || sel.ID != AudioQuality64K {
+		t.Fatalf("64K pref should select 64K, got %+v", sel)
+	}
+
+	// 无 Hi-Res 音轨时，偏好 Hi-Res 应自动回退到 192K。
+	noHiRes := &StreamSet{
+		Audio: []AudioStream{
+			{ID: AudioQuality192K, QualityLabel: "192K 高品质", Bandwidth: 192000},
+			{ID: AudioQuality64K, QualityLabel: "64K 流畅", Bandwidth: 64000},
+		},
+	}
+	if sel := noHiRes.SelectAudio(AudioQualityHiRes); sel == nil || sel.ID != AudioQuality192K {
+		t.Fatalf("Hi-Res fallback should select 192K, got %+v", sel)
+	}
+	// 无 132K 音轨时，偏好 132K 应回退到不高于 132K 的 64K。
+	if sel := noHiRes.SelectAudio(AudioQuality132K); sel == nil || sel.ID != AudioQuality64K {
+		t.Fatalf("132K fallback should select 64K, got %+v", sel)
+	}
+}

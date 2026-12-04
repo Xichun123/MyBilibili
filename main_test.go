@@ -43,24 +43,35 @@ func TestAppViewNavigationAndPlaylistFlow(t *testing.T) {
 		t.Fatalf("expected empty downloads page, got texts: %q", tt.Texts())
 	}
 
-	// 3. 切换到设置页：验证主题切换、桌面歌词开关与缓存上限设置
+	// 3. 切换到设置页：验证主题、偏好音质、MV 歌词开关、桌面歌词开关、缓存上限与 WebDAV 自动同步
 	if err := tt.Click("外观与设置"); err != nil {
 		t.Fatalf("click 外观与设置: %v", err)
 	}
-	if !tt.HasText("桌面悬浮歌词") || !tt.HasText("离线缓存与下载") || !tt.HasText("WebDAV 多端同步") || !tt.HasText("常用快捷键") {
+	if !tt.HasText("播放与音质") || !tt.HasText("桌面悬浮歌词") || !tt.HasText("离线缓存与下载") || !tt.HasText("WebDAV 多端同步") || !tt.HasText("常用快捷键") {
 		t.Fatalf("expected full settings page sections, got texts: %q", tt.Texts())
 	}
 	if err := tt.Click("浅色主题"); err != nil {
 		t.Fatalf("click 浅色主题: %v", err)
 	}
-	if err := tt.Click("2 GB"); err != nil {
-		t.Fatalf("click 2 GB cache cap: %v", err)
+	if err := tt.Click("132K 标准"); err != nil {
+		t.Fatalf("click 132K 标准: %v", err)
+	}
+	if err := tt.Click("已隐藏（点击开启）"); err != nil {
+		t.Fatalf("click MV lyrics toggle: %v", err)
+	}
+	if !tt.HasText("已开启（点击隐藏）") {
+		t.Fatalf("expected MV lyrics toggle to update to 已开启（点击隐藏）")
 	}
 	if err := tt.Click("开启桌面歌词"); err != nil {
 		t.Fatalf("click 开启桌面歌词: %v", err)
 	}
 	if !tt.HasText("关闭桌面歌词") {
 		t.Fatalf("expected desk lyrics toggle to update to 关闭桌面歌词")
+	}
+	tt.Scroll(600, 400, 0, 480)
+	tt.Frame()
+	if err := tt.Click("2 GB"); err != nil {
+		t.Fatalf("click 2 GB cache cap: %v", err)
 	}
 	if err := tt.Click("开启自动同步"); err != nil {
 		t.Fatalf("click 开启自动同步: %v", err)

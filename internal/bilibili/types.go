@@ -182,6 +182,83 @@ type StreamSet struct {
 	Deadline  time.Time     `json:"deadline"`
 }
 
+// 常用 B 站音频品质档位 ID。
+const (
+	AudioQualityAuto  = 0     // 自动最高（优先无损 FLAC）
+	AudioQualityHiRes = 30251 // Hi-Res 无损 FLAC
+	AudioQuality192K  = 30280 // 192K 高品质
+	AudioQuality132K  = 30232 // 132K 标准
+	AudioQuality64K   = 30216 // 64K 流畅
+)
+
+// audioQualityRank 返回音质排序权重（越大越高）。
+func audioQualityRank(id int, isFLAC bool) int {
+	if isFLAC || id == AudioQualityHiRes {
+		return 400
+	}
+	switch id {
+	case AudioQuality192K:
+		return 300
+	case AudioQuality132K:
+		return 200
+	case AudioQuality64K:
+		return 100
+	default:
+		return id
+	}
+}
+
+// AudioOptions 返回按音质从高到低去重后的可选音轨列表。
+func (s *StreamSet) AudioOptions() []AudioStream {
+	if s == nil || len(s.Audio) == 0 {
+		return nil
+	}
+	seen := make(map[int]bool, len(s.Audio))
+	out := make([]AudioStream, 0, len(s.Audio))
+	for _, a := range s.Audio {
+		if seen[a.ID] {
+			continue
+		}
+		seen[a.ID] = true
+		out = append(out, a)
+	}
+	return out
+}
+
+// SelectAudio 按偏好档位从音轨集合中挑选最匹配的一条音轨。
+// preferredID 为 0（自动最高）时返回最高可用音质；指定档位不存在时优先回退到不高于该档位的最高音轨。
+func (s *StreamSet) SelectAudio(preferredID int) *AudioStream {
+	if s == nil {
+		return nil
+	}
+	if len(s.Audio) == 0 {
+		if s.BestAudio != nil {
+			cp := *s.BestAudio
+			return &cp
+		}
+		return nil
+	}
+	if preferredID <= 0 {
+		cp := s.Audio[0]
+		return &cp
+	}
+	for _, a := range s.Audio {
+		if a.ID == preferredID || (preferredID == AudioQualityHiRes && a.IsFLAC) {
+			cp := a
+			return &cp
+		}
+	}
+	wantRank := audioQualityRank(preferredID, preferredID == AudioQualityHiRes)
+	for _, a := range s.Audio {
+		if audioQualityRank(a.ID, a.IsFLAC) <= wantRank {
+			cp := a
+			return &cp
+		}
+	}
+	cp := s.Audio[len(s.Audio)-1]
+	return &cp
+}
+
 // IsExpiringSoon 判断直链是否已过期或即将在提前窗口内过期。
 func (s *StreamSet) IsExpiringSoon(lead time.Duration) bool {
 	if s == nil {

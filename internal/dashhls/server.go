@@ -42,15 +42,14 @@ type session struct {
 	cid     int64
 	refresh RefreshFunc
 
-	mu         sync.RWMutex
-	videoURLs  []string
-	audioURLs  []string
-	videoPlan  trackPlan
-	audioPlan  trackPlan
-	totalDur   float64
-	createdAt  time.Time
-	cache      map[string][]byte
-	cacheOrder []string
+	mu          sync.RWMutex
+	videoURLs   []string
+	videoPlan   trackPlan
+	startOffset float64
+	totalDur    float64
+	createdAt   time.Time
+	cache       map[string][]byte
+	cacheOrder  []string
 }
 
 // Server 在本机回环地址提供零重封装虚拟 HLS 服务，让系统原生视频控件（AVFoundation / Media Foundation / GStreamer）
@@ -110,53 +109,45 @@ func (s *Server) Close() error {
 	return s.httpServer.Shutdown(ctx)
 }
 
-// Register 为指定 DASH 流构建虚拟 HLS 会话并返回 master.m3u8 地址。
-func (s *Server) Register(ctx context.Context, streams *bilibili.StreamSet, refresh RefreshFunc) (string, string, error) {
-	if streams == nil || streams.BestVideo == nil || streams.BestAudio == nil {
-		return "", "", errors.New("dashhls: missing video or audio stream")
+// Register 为指定 DASH 视频流构建纯视频虚拟 HLS 会话并返回 master.m3u8 地址。
+// hintPos 表示当前音频进度，用于优先预热该时间点附近的视频分片，加快切进 MV 的首帧出画速度。
+func (s *Server) Register(ctx context.Context, streams *bilibili.StreamSet, hintPos time.Duration, refresh RefreshFunc) (string, string, error) {
+	if streams == nil || streams.BestVideo == nil {
+		return "", "", errors.New("dashhls: missing video stream")
 	}
 
-	var (
-		vPlan, aPlan trackPlan
-		vErr, aErr   error
-		wg           sync.WaitGroup
-	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		vPlan, vErr = s.buildTrackPlan(ctx, streams.BestVideo.URLs, streams.BestVideo.InitRange, streams.BestVideo.IndexRange, streams.Duration)
-		vPlan.codec = streams.BestVideo.Codec
-		vPlan.width = streams.BestVideo.Width
-		vPlan.height = streams.BestVideo.Height
-		vPlan.bandwidth = streams.BestVideo.Bandwidth
-	}()
-	go func() {
-		defer wg.Done()
-		aPlan, aErr = s.buildTrackPlan(ctx, streams.BestAudio.URLs, streams.BestAudio.InitRange, streams.BestAudio.IndexRange, streams.Duration)
-		aPlan.codec = streams.BestAudio.Codec
-		aPlan.bandwidth = streams.BestAudio.Bandwidth
-	}()
-	wg.Wait()
+	vPlan, vErr := s.buildTrackPlan(ctx, streams.BestVideo.URLs, streams.BestVideo.InitRange, streams.BestVideo.IndexRange, streams.Duration)
 	if vErr != nil {
 		return "", "", fmt.Errorf("dashhls: build video plan: %w", vErr)
 	}
-	if aErr != nil {
-		return "", "", fmt.Errorf("dashhls: build audio plan: %w", aErr)
+	vPlan.codec = streams.BestVideo.Codec
+	vPlan.width = streams.BestVideo.Width
+	vPlan.height = streams.BestVideo.Height
+	vPlan.bandwidth = streams.BestVideo.Bandwidth
+
+	planDur := 0.0
+	for _, seg := range vPlan.segments {
+		if seg.Duration > 0 {
+			planDur += seg.Duration
+		}
 	}
+	if planDur <= 0 {
+		planDur = float64(streams.Duration)
+	}
+	startOffset := clampStartOffset(hintPos, planDur)
 
 	id := fmt.Sprintf("s%d", s.seq.Add(1))
 	sess := &session{
-		id:        id,
-		bvid:      streams.BVID,
-		cid:       streams.CID,
-		refresh:   refresh,
-		videoURLs: append([]string(nil), streams.BestVideo.URLs...),
-		audioURLs: append([]string(nil), streams.BestAudio.URLs...),
-		videoPlan: vPlan,
-		audioPlan: aPlan,
-		totalDur:  float64(streams.Duration),
-		createdAt: time.Now(),
-		cache:     make(map[string][]byte),
+		id:          id,
+		bvid:        streams.BVID,
+		cid:         streams.CID,
+		refresh:     refresh,
+		videoURLs:   append([]string(nil), streams.BestVideo.URLs...),
+		videoPlan:   vPlan,
+		startOffset: startOffset,
+		totalDur:    planDur,
+		createdAt:   time.Now(),
+		cache:       make(map[string][]byte),
 	}
 
 	s.mu.Lock()
@@ -175,8 +166,8 @@ func (s *Server) Register(ctx context.Context, streams *bilibili.StreamSet, refr
 	s.sessions[id] = sess
 	s.mu.Unlock()
 
-	// 异步预热 init 段和首个媒体分片，缩短首帧时间。
-	go s.prefetchFirst(sess)
+	// 异步预热 init 段和当前进度附近分片，缩短切入 MV 的首帧与定位时间。
+	go s.prefetchAround(sess, hintPos)
 
 	masterURL := fmt.Sprintf("%s/v/%s/master.m3u8", s.baseURL, id)
 	return id, masterURL, nil
@@ -192,23 +183,55 @@ func (s *Server) Remove(id string) {
 	s.mu.Unlock()
 }
 
-func (s *Server) prefetchFirst(sess *session) {
+func (s *Server) prefetchAround(sess *session, hintPos time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	if sess.videoPlan.initEnd >= sess.videoPlan.initStart {
-		_, _ = s.fetchRange(ctx, sess, "v", sess.videoPlan.initStart, sess.videoPlan.initEnd)
+		_, _ = s.fetchRange(ctx, sess, sess.videoPlan.initStart, sess.videoPlan.initEnd)
 	}
-	if sess.audioPlan.initEnd >= sess.audioPlan.initStart {
-		_, _ = s.fetchRange(ctx, sess, "a", sess.audioPlan.initStart, sess.audioPlan.initEnd)
+	if len(sess.videoPlan.segments) == 0 {
+		return
 	}
-	if len(sess.videoPlan.segments) > 0 {
-		seg := sess.videoPlan.segments[0]
-		_, _ = s.fetchRange(ctx, sess, "v", seg.Start, seg.End)
+	idx := segmentIndexForTime(sess.videoPlan.segments, hintPos)
+	seg := sess.videoPlan.segments[idx]
+	_, _ = s.fetchRange(ctx, sess, seg.Start, seg.End)
+	if idx+1 < len(sess.videoPlan.segments) {
+		next := sess.videoPlan.segments[idx+1]
+		_, _ = s.fetchRange(ctx, sess, next.Start, next.End)
 	}
-	if len(sess.audioPlan.segments) > 0 {
-		seg := sess.audioPlan.segments[0]
-		_, _ = s.fetchRange(ctx, sess, "a", seg.Start, seg.End)
+}
+
+func clampStartOffset(hintPos time.Duration, totalDur float64) float64 {
+	sec := hintPos.Seconds()
+	if sec <= 0.2 {
+		return 0
 	}
+	if totalDur > 1.5 && sec > totalDur-0.8 {
+		sec = totalDur - 0.8
+	}
+	if sec <= 0.2 {
+		return 0
+	}
+	return sec
+}
+
+func segmentIndexForTime(segs []segment, pos time.Duration) int {
+	if len(segs) == 0 || pos <= 0 {
+		return 0
+	}
+	target := pos.Seconds()
+	acc := 0.0
+	for i, seg := range segs {
+		dur := seg.Duration
+		if dur <= 0 {
+			dur = 1.0
+		}
+		acc += dur
+		if target < acc {
+			return i
+		}
+	}
+	return len(segs) - 1
 }
 
 func parseByteRange(spec string) (int64, int64, bool) {
@@ -418,19 +441,14 @@ func (s *Server) downloadRangeFromURLs(ctx context.Context, urls []string, start
 	return nil, lastErr
 }
 
-func (s *Server) fetchRange(ctx context.Context, sess *session, track string, start, end int64) ([]byte, error) {
-	key := fmt.Sprintf("%s:%d-%d", track, start, end)
+func (s *Server) fetchRange(ctx context.Context, sess *session, start, end int64) ([]byte, error) {
+	key := fmt.Sprintf("v:%d-%d", start, end)
 	sess.mu.RLock()
 	if cached, ok := sess.cache[key]; ok {
 		sess.mu.RUnlock()
 		return cached, nil
 	}
-	var urls []string
-	if track == "v" {
-		urls = append([]string(nil), sess.videoURLs...)
-	} else {
-		urls = append([]string(nil), sess.audioURLs...)
-	}
+	urls := append([]string(nil), sess.videoURLs...)
 	sess.mu.RUnlock()
 
 	data, err := s.downloadRangeFromURLs(ctx, urls, start, end)
@@ -441,14 +459,7 @@ func (s *Server) fetchRange(ctx context.Context, sess *session, track string, st
 			if refreshed.BestVideo != nil && len(refreshed.BestVideo.URLs) > 0 {
 				sess.videoURLs = append([]string(nil), refreshed.BestVideo.URLs...)
 			}
-			if refreshed.BestAudio != nil && len(refreshed.BestAudio.URLs) > 0 {
-				sess.audioURLs = append([]string(nil), refreshed.BestAudio.URLs...)
-			}
-			if track == "v" {
-				urls = append([]string(nil), sess.videoURLs...)
-			} else {
-				urls = append([]string(nil), sess.audioURLs...)
-			}
+			urls = append([]string(nil), sess.videoURLs...)
 			sess.mu.Unlock()
 			data, err = s.downloadRangeFromURLs(ctx, urls, start, end)
 		}
@@ -495,33 +506,25 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	case "master.m3u8":
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = io.WriteString(w, renderMasterPlaylist(sess.videoPlan, sess.audioPlan))
+		_, _ = io.WriteString(w, renderMasterPlaylist(sess.videoPlan, sess.startOffset))
 	case "video.m3u8":
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = io.WriteString(w, renderMediaPlaylist("v", sess.videoPlan))
-	case "audio.m3u8":
-		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-		w.Header().Set("Cache-Control", "no-store")
-		_, _ = io.WriteString(w, renderMediaPlaylist("a", sess.audioPlan))
+		_, _ = io.WriteString(w, renderMediaPlaylist("v", sess.videoPlan, sess.startOffset))
 	case "seg":
 		track := r.URL.Query().Get("t")
 		start, err1 := strconv.ParseInt(r.URL.Query().Get("s"), 10, 64)
 		end, err2 := strconv.ParseInt(r.URL.Query().Get("e"), 10, 64)
-		if (track != "v" && track != "a") || err1 != nil || err2 != nil || start < 0 || end < start {
+		if track != "v" || err1 != nil || err2 != nil || start < 0 || end < start {
 			http.Error(w, "invalid segment range", http.StatusBadRequest)
 			return
 		}
-		data, err := s.fetchRange(r.Context(), sess, track, start, end)
+		data, err := s.fetchRange(r.Context(), sess, start, end)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
-		if track == "v" {
-			w.Header().Set("Content-Type", "video/mp4")
-		} else {
-			w.Header().Set("Content-Type", "audio/mp4")
-		}
+		w.Header().Set("Content-Type", "video/mp4")
 		w.Header().Set("Accept-Ranges", "bytes")
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 		w.WriteHeader(http.StatusOK)
@@ -531,35 +534,30 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func renderMasterPlaylist(v, a trackPlan) string {
-	bw := v.bandwidth + a.bandwidth
+func renderMasterPlaylist(v trackPlan, startOffset float64) string {
+	bw := v.bandwidth
 	if bw <= 0 {
 		bw = 2000000
-	}
-	var codecs []string
-	if v.codec != "" {
-		codecs = append(codecs, v.codec)
-	}
-	if a.codec != "" {
-		codecs = append(codecs, a.codec)
 	}
 	var b strings.Builder
 	b.WriteString("#EXTM3U\n")
 	b.WriteString("#EXT-X-VERSION:7\n")
 	b.WriteString("#EXT-X-INDEPENDENT-SEGMENTS\n")
-	b.WriteString("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Default\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio.m3u8\"\n")
-	fmt.Fprintf(&b, "#EXT-X-STREAM-INF:BANDWIDTH=%d,AUDIO=\"audio\"", bw)
+	if startOffset > 0.2 {
+		fmt.Fprintf(&b, "#EXT-X-START:TIME-OFFSET=%.3f,PRECISE=YES\n", startOffset)
+	}
+	fmt.Fprintf(&b, "#EXT-X-STREAM-INF:BANDWIDTH=%d", bw)
 	if v.width > 0 && v.height > 0 {
 		fmt.Fprintf(&b, ",RESOLUTION=%dx%d", v.width, v.height)
 	}
-	if len(codecs) > 0 {
-		fmt.Fprintf(&b, ",CODECS=\"%s\"", strings.Join(codecs, ","))
+	if v.codec != "" {
+		fmt.Fprintf(&b, ",CODECS=\"%s\"", v.codec)
 	}
 	b.WriteString("\nvideo.m3u8\n")
 	return b.String()
 }
 
-func renderMediaPlaylist(track string, plan trackPlan) string {
+func renderMediaPlaylist(track string, plan trackPlan, startOffset float64) string {
 	maxDur := 1.0
 	for _, seg := range plan.segments {
 		if seg.Duration > maxDur {
@@ -574,6 +572,9 @@ func renderMediaPlaylist(track string, plan trackPlan) string {
 	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", target)
 	b.WriteString("#EXT-X-MEDIA-SEQUENCE:0\n")
 	b.WriteString("#EXT-X-PLAYLIST-TYPE:VOD\n")
+	if startOffset > 0.2 {
+		fmt.Fprintf(&b, "#EXT-X-START:TIME-OFFSET=%.3f,PRECISE=YES\n", startOffset)
+	}
 	fmt.Fprintf(&b, "#EXT-X-MAP:URI=\"seg?t=%s&s=%d&e=%d\"\n", track, plan.initStart, plan.initEnd)
 	for _, seg := range plan.segments {
 		dur := seg.Duration

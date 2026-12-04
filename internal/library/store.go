@@ -77,6 +77,8 @@ type State struct {
 	DeskFontSize       float32              `json:"desk_font_size"`
 	DeskShowTrans      bool                 `json:"desk_show_trans"`
 	CacheMaxMB         int64                `json:"cache_max_mb"`
+	AudioQualityPref   int                  `json:"audio_quality_pref"` // 0 自动最高, 30280 192K, 30232 132K, 30216 64K
+	MVLyricsVisible    bool                 `json:"mv_lyrics_visible"`  // MV 界面默认关闭叠加歌词
 	WebDAV             WebDAVConfig         `json:"webdav"`
 }
 
@@ -523,6 +525,41 @@ func (s *Store) SetCacheMaxMB(mb int64) error {
 		mb = 128
 	}
 	s.state.CacheMaxMB = mb
+	return s.saveLocked()
+}
+
+// AudioQualityPref 返回用户设置的默认偏好音质 ID（0 表示自动最高）。
+func (s *Store) AudioQualityPref() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state.AudioQualityPref
+}
+
+// SetAudioQualityPref 保存默认偏好音质。
+func (s *Store) SetAudioQualityPref(id int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch id {
+	case bilibili.AudioQualityAuto, bilibili.AudioQualityHiRes, bilibili.AudioQuality192K, bilibili.AudioQuality132K, bilibili.AudioQuality64K:
+		s.state.AudioQualityPref = id
+	default:
+		s.state.AudioQualityPref = bilibili.AudioQualityAuto
+	}
+	return s.saveLocked()
+}
+
+// MVLyricsVisible 返回是否在原视频（MV）界面显示叠加歌词（默认 false）。
+func (s *Store) MVLyricsVisible() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state.MVLyricsVisible
+}
+
+// SetMVLyricsVisible 保存原视频（MV）叠加歌词显示偏好。
+func (s *Store) SetMVLyricsVisible(on bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.MVLyricsVisible = on
 	return s.saveLocked()
 }
 

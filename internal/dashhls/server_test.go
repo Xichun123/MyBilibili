@@ -46,12 +46,29 @@ func TestDecodeSIDXAndRenderPlaylists(t *testing.T) {
 		t.Fatalf("unexpected seg[1]: %+v", segs[1])
 	}
 
-	media := renderMediaPlaylist("v", trackPlan{initStart: 0, initEnd: 800, segments: segs})
+	media := renderMediaPlaylist("v", trackPlan{initStart: 0, initEnd: 800, segments: segs}, 4.25)
 	if strings.Contains(media, "EXT-X-BYTERANGE") {
 		t.Fatalf("playlist must not use EXT-X-BYTERANGE for cross-platform compatibility")
 	}
+	if !strings.Contains(media, "#EXT-X-START:TIME-OFFSET=4.250,PRECISE=YES") {
+		t.Fatalf("expected EXT-X-START tag in media playlist:\n%s", media)
+	}
 	if !strings.Contains(media, `URI="seg?t=v&s=0&e=800"`) || !strings.Contains(media, "seg?t=v&s=2100&e=7099") {
 		t.Fatalf("unexpected playlist:\n%s", media)
+	}
+
+	master := renderMasterPlaylist(trackPlan{codec: "avc1.640028", width: 1920, height: 1080, bandwidth: 2500000}, 4.25)
+	if strings.Contains(master, "TYPE=AUDIO") || !strings.Contains(master, "video.m3u8") || !strings.Contains(master, "#EXT-X-START:TIME-OFFSET=4.250,PRECISE=YES") {
+		t.Fatalf("expected video-only master playlist with EXT-X-START:\n%s", master)
+	}
+	if got := segmentIndexForTime(segs, 0); got != 0 {
+		t.Fatalf("expected index 0 at 0s, got %d", got)
+	}
+	if got := segmentIndexForTime(segs, 5*time.Second); got != 1 {
+		t.Fatalf("expected index 1 at 5s, got %d", got)
+	}
+	if got := segmentIndexForTime(segs, 99*time.Second); got != 1 {
+		t.Fatalf("expected last index 1 past end, got %d", got)
 	}
 }
 
@@ -78,7 +95,7 @@ func TestLiveDashHLSProxy(t *testing.T) {
 	}
 	defer srv.Close()
 
-	_, masterURL, err := srv.Register(ctx, streams, nil)
+	_, masterURL, err := srv.Register(ctx, streams, 10*time.Second, nil)
 	if err != nil {
 		t.Fatalf("Register: %v", err)
 	}

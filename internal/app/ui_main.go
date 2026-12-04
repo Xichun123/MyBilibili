@@ -29,7 +29,11 @@ func (a *App) View(c *ui.Context) {
 	}
 
 	if snap.Playing || snap.Loading || snap.Buffering {
-		c.After(250 * time.Millisecond)
+		interval := 250 * time.Millisecond
+		if snap.VideoMode != player.VideoOff && (snap.Buffering || vp == nil) {
+			interval = 100 * time.Millisecond
+		}
+		c.After(interval)
 	}
 	if a.toastMsg != "" && time.Now().After(a.toastUntil) {
 		a.toastMsg = ""
@@ -85,6 +89,15 @@ func (a *App) handleShortcuts(c *ui.Context, snap player.Snapshot) {
 	}
 	if c.Shortcut(0, ui.KeyM) && snap.Track != nil {
 		a.toggleVideoMode()
+	}
+	if c.Shortcut(0, ui.KeyL) && snap.Track != nil && (snap.VideoMode == player.VideoTheater || snap.VideoMode == player.VideoFullScreen) {
+		next := !a.mvLyricsVisible
+		a.SetMVLyricsVisible(next)
+		if next {
+			a.showToast("已显示 MV 叠加歌词")
+		} else {
+			a.showToast("已隐藏 MV 叠加歌词")
+		}
 	}
 	if c.Shortcut(0, ui.KeyEscape) {
 		if a.loginModalOpen {
@@ -220,45 +233,101 @@ func (a *App) renderSidebar(c *ui.Context, pal Palette) {
 			})
 		})
 
-		// 底部账号卡片
+		// 底部贴边账号栏（顶部分隔线 + 真实圆形头像 + 单行昵称 + 右侧上下箭头，点击展开账号菜单或登录弹窗）
 		a.dataMu.RLock()
 		user := a.user
 		a.dataMu.RUnlock()
 
-		ui.Box(c).FillWidth().Shrink(0).Padding(6, 10, 12, 10).Children(func() {
-			card := ui.ButtonBase(c.Key("sidebar-account")).FillWidth().Padding(9, 11).Radius(10).Background(pal.Card).
-				Border(1, pal.Border).FocusRing(false).Label("B 站账号").Cursor(ui.CursorPointer)
-			if card.Hovered() {
-				card.Background(pal.CardHover)
+		ui.Column(c).FillWidth().Shrink(0).Children(func() {
+			ui.Box(c).FillWidth().Height(1).Background(pal.Border)
+			card := ui.ButtonBase(c.Key("sidebar-account")).FillWidth().Padding(11, 14).Background(ui.Color{}).
+				FocusRing(false).Label("B 站账号").Cursor(ui.CursorPointer)
+			if card.Hovered() || a.accountMenuOpen {
+				card.Background(pal.Hover)
 			}
 			card.Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-					ui.Box(c).Size(30, 30).Radius(15).Background(pal.AccentSoft).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-						ui.Icon(c, iconUser).Size(15, 15).TextColor(pal.Accent)
+					var avatarBmp *ui.Bitmap
+					if user != nil && user.Avatar != "" {
+						avatarBmp, _ = a.getCover(user.Avatar)
+					}
+					ui.Box(c).Size(28, 28).Radius(14).Clip().Background(pal.Hover).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+						if avatarBmp != nil {
+							ui.Image(c, avatarBmp).Fill().Fit(ui.Cover)
+						} else {
+							ui.Icon(c, iconUser).Size(14, 14).TextColor(pal.TextSecondary)
+						}
 					})
 					if user != nil {
-						ui.Column(c).Grow(1).Gap(1).Children(func() {
-							ui.Text(c, user.Name).FontSize(13).Bold().TextColor(pal.Text).SingleLine()
-							sub := "已登录 B 站"
-							if user.VIPLabel != "" {
-								sub = user.VIPLabel
-							}
-							ui.Text(c, sub).FontSize(11).TextColor(pal.Accent).SingleLine()
-						})
+						ui.Text(c, user.Name).FontSize(13.5).FontWeight(600).TextColor(pal.Text).SingleLine().Grow(1)
 					} else {
-						ui.Column(c).Grow(1).Gap(1).Children(func() {
-							ui.Text(c, "登录 B 站账号").FontSize(13).Bold().TextColor(pal.Text).SingleLine()
-							ui.Text(c, "同步收藏夹与高音质").FontSize(11).TextColor(pal.TextMuted).SingleLine()
-						})
+						ui.Text(c, "登录 B 站").FontSize(13.5).FontWeight(500).TextColor(pal.TextSecondary).SingleLine().Grow(1)
 					}
+					ui.Icon(c, iconChevronsUpDown).Size(14, 14).TextColor(pal.TextMuted)
 				})
 			})
 			if card.Clicked() {
 				if user != nil {
-					a.page = PageBiliFolders
+					a.accountMenuOpen = !a.accountMenuOpen
 				} else {
+					a.accountMenuOpen = false
 					a.OpenLoginModal()
 				}
+			}
+
+			if user != nil {
+				ui.PopoverBase(c.Key("sidebar-account-pop"), card, &a.accountMenuOpen, func(panel ui.Element) {
+					panelBg := ui.Hex("#26262a")
+					panelEdge := ui.RGBA(255, 255, 255, 0.14)
+					if !pal.Dark {
+						panelBg = ui.Hex("#ffffff")
+						panelEdge = ui.RGBA(0, 0, 0, 0.12)
+					}
+					panel.AttachTo(card, ui.AnchorTop, ui.AnchorBottom).Margin(0, 0, 8, 0).Width(208).Padding(8).
+						Radius(12).Background(panelBg).Border(0.5, panelEdge).Shadow(0, 10, 28, -4, ui.RGBA(0, 0, 0, 0.24)).
+						Gap(4).Label("账号操作菜单")
+
+					status := "已登录 B 站"
+					if user.VIPLabel != "" {
+						status = user.VIPLabel
+					}
+					ui.Column(c).FillWidth().Padding(4, 8, 6, 8).Gap(2).Children(func() {
+						ui.Text(c, user.Name).FontSize(13).FontWeight(700).TextColor(pal.Text).SingleLine()
+						ui.Text(c, status).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+					})
+					ui.Box(c).FillWidth().Height(1).Background(pal.Border)
+
+					menuBtn := func(key, title string, danger bool) bool {
+						fg := pal.Text
+						if danger {
+							fg = pal.Accent
+						}
+						b := ui.ButtonBase(c.Key(key)).FillWidth().Padding(7, 8).Radius(7).FocusRing(false).Label(title).Cursor(ui.CursorPointer)
+						if b.Hovered() {
+							b.Background(pal.Hover)
+						}
+						b.Children(func() {
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+								ui.Text(c, title).FontSize(12.5).FontWeight(500).TextColor(fg).SingleLine()
+							})
+						})
+						return b.Clicked()
+					}
+
+					if menuBtn("acc-folders", "我的 B 站收藏与合集", false) {
+						a.accountMenuOpen = false
+						a.page = PageBiliFolders
+					}
+					if menuBtn("acc-refresh", "刷新账号与收藏", false) {
+						a.accountMenuOpen = false
+						go a.RefreshAccount()
+						a.showToast("正在刷新 B 站账号与收藏夹…")
+					}
+					if menuBtn("acc-logout", "退出登录", true) {
+						a.accountMenuOpen = false
+						a.Logout()
+					}
+				})
 			}
 		})
 	})
@@ -468,9 +537,7 @@ func (a *App) renderPlayerBar(c *ui.Context, pal Palette, snap player.Snapshot) 
 				}
 
 				if snap.AudioQuality != "" {
-					ui.Box(c).Padding(2, 6).Radius(5).Background(pal.BadgeBg).Children(func() {
-						ui.Text(c, snap.AudioQuality).FontSize(10).FontWeight(600).TextColor(pal.TextSecondary).NoWrap()
-					})
+					a.renderAudioQualityButton(c, pal, snap, false)
 				}
 
 				// 倍速胶囊
@@ -501,6 +568,131 @@ func (a *App) renderPlayerBar(c *ui.Context, pal Palette, snap player.Snapshot) 
 					a.queueDrawerOpen = !a.queueDrawerOpen
 				}
 			})
+		})
+	})
+}
+
+func (a *App) renderAudioQualityButton(c *ui.Context, pal Palette, snap player.Snapshot, darkTopDown bool) {
+	openPtr := &a.audioQualityOpen
+	btnKey := "bar-qual-btn"
+	popKey := "bar-qual-pop"
+	bg := pal.BadgeBg
+	hoverBg := pal.Hover
+	fg := pal.TextSecondary
+	fontSize := float32(10.5)
+	padV, padH := float32(3), float32(7)
+	radius := float32(6)
+	if darkTopDown {
+		openPtr = &a.npQualityOpen
+		btnKey = "np-qual-btn"
+		popKey = "np-qual-pop"
+		bg = colorWhite.Alpha(0.12)
+		hoverBg = colorWhite.Alpha(0.20)
+		fg = colorWhite
+		fontSize = 11
+		padV, padH = 4, 10
+		radius = 12
+	}
+
+	b := ui.ButtonBase(c.Key(btnKey)).Padding(padV, padH).Radius(radius).Background(bg).
+		FocusRing(false).Label("切换音质").Tooltip("点击切换当前曲目音质").Cursor(ui.CursorPointer)
+	if b.Hovered() || *openPtr {
+		b.Background(hoverBg)
+	}
+	b.Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+			ui.Text(c, snap.AudioQuality).FontSize(fontSize).FontWeight(600).TextColor(fg).NoWrap()
+			ui.Icon(c, iconDown).Size(11, 11).TextColor(fg.Alpha(0.75))
+		})
+	})
+	if b.Clicked() {
+		*openPtr = !*openPtr
+		if *openPtr && snap.OfflinePlaying && len(snap.AvailableQualities) == 0 {
+			a.player.EnsureStreamOptions()
+		}
+	}
+
+	ui.PopoverBase(c.Key(popKey), b, openPtr, func(panel ui.Element) {
+		popPal := pal
+		panelBg := ui.Hex("#26262a")
+		panelEdge := ui.RGBA(255, 255, 255, 0.14)
+		if darkTopDown {
+			popPal = paletteFor(true)
+		} else if !pal.Dark {
+			panelBg = ui.Hex("#ffffff")
+			panelEdge = ui.RGBA(0, 0, 0, 0.12)
+		}
+
+		anchorSelf, anchorRef := ui.AnchorTop, ui.AnchorBottom
+		marginTop, marginBot := float32(0), float32(10)
+		if darkTopDown {
+			anchorSelf, anchorRef = ui.AnchorBottom, ui.AnchorTop
+			marginTop, marginBot = 8, 0
+		}
+
+		panel.AttachTo(b, anchorSelf, anchorRef).Margin(marginTop, 0, marginBot, 0).Width(216).Padding(10).
+			Radius(12).Background(panelBg).Border(0.5, panelEdge).Shadow(0, 10, 28, -4, ui.RGBA(0, 0, 0, 0.30)).
+			Gap(6).Label("切换音质面板")
+
+		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Padding(2, 6, 4, 6).Children(func() {
+			ui.Text(c, "切换音质").FontSize(12).FontWeight(700).TextColor(popPal.Text).NoWrap()
+			ui.Text(c, "默认："+audioPrefLabel(snap.PreferredAudioID)).FontSize(10.5).TextColor(popPal.TextMuted).NoWrap()
+		})
+
+		if snap.OfflinePlaying {
+			ui.Box(c).FillWidth().Padding(4, 8).Radius(6).Background(popPal.AccentSoft).Children(func() {
+				ui.Text(c, "当前正播本地离线文件").FontSize(11).TextColor(popPal.Accent).NoWrap()
+			})
+		}
+
+		if len(snap.AvailableQualities) == 0 {
+			msg := "暂无可切换的其他音质"
+			if snap.OfflinePlaying {
+				msg = "正在获取在线可选音质…"
+			}
+			ui.Text(c, msg).FontSize(12).TextColor(popPal.TextMuted).Padding(6, 6)
+			return
+		}
+
+		ui.Column(c).FillWidth().Gap(3).Children(func() {
+			for _, opt := range snap.AvailableQualities {
+				active := !snap.OfflinePlaying && snap.AudioQualityID == opt.ID
+				rowBg := ui.Color{}
+				lblColor := popPal.Text
+				if active {
+					rowBg = popPal.AccentSoft
+					lblColor = popPal.Accent
+				}
+				row := ui.ButtonBase(c.Key(fmt.Sprintf("%s-opt-%d", popKey, opt.ID))).FillWidth().Padding(7, 8).Radius(8).
+					Background(rowBg).FocusRing(false).Label(opt.Label).Cursor(ui.CursorPointer)
+				if !active && row.Hovered() {
+					row.Background(popPal.Hover)
+				}
+				row.Children(func() {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+						ui.Text(c, opt.Label).FontSize(12.5).FontWeight(600).TextColor(lblColor).NoWrap()
+						ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+							hint := ""
+							if opt.IsFLAC {
+								hint = "FLAC"
+							} else if opt.Bandwidth > 0 {
+								hint = fmt.Sprintf("%dk", opt.Bandwidth/1000)
+							}
+							if hint != "" {
+								ui.Text(c, hint).FontSize(10.5).FontFeatures("tnum").TextColor(popPal.TextMuted).NoWrap()
+							}
+							ui.Box(c).Size(14, 14).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+								if active {
+									ui.Icon(c, iconCheck).Size(13, 13).TextColor(popPal.Accent)
+								}
+							})
+						})
+					})
+				})
+				if row.Clicked() {
+					a.SelectTrackAudioQuality(opt)
+				}
+			}
 		})
 	})
 }

@@ -70,6 +70,10 @@ type App struct {
 	nowPlayingTab    int // 0 歌词, 1 待播队列
 	queueDrawerOpen  bool
 	volumeOpen       bool
+	audioQualityOpen bool
+	npQualityOpen    bool
+	accountMenuOpen  bool
+	mvLyricsVisible  bool
 	searchInput      string
 	directLinkInput  string
 	newPlaylistName  string
@@ -107,6 +111,7 @@ type App struct {
 	discoverLoading  bool
 	discoverErr      string
 	searchResults    []bilibili.Track
+	searchSeq        uint64
 	searchLoading    bool
 	searchErr        string
 	detail           *bilibili.VideoDetail
@@ -183,6 +188,7 @@ func New(opts Options) (*App, error) {
 	ctrl := player.NewController(bili, hlsSrv, player.NewDesktopAudioBackend(), player.DesktopVideoOpener{}, sysMedia)
 	ctrl.SetCacheManager(cacheMgr)
 	ctrl.SetVolume(store.Volume())
+	ctrl.SetPreferredAudioQuality(store.AudioQualityPref())
 
 	themePref := store.ThemeMode()
 	dark := themePref != "light"
@@ -199,6 +205,7 @@ func New(opts Options) (*App, error) {
 		page:              PageDiscover,
 		darkMode:          dark,
 		themePref:         themePref,
+		mvLyricsVisible:   store.MVLyricsVisible(),
 		deskCfg:           store.DeskSettings(),
 		webdavEndpoint:    wdCfg.Endpoint,
 		webdavUsername:    wdCfg.Username,
@@ -502,6 +509,43 @@ func (a *App) scheduleAutoSync() {
 	a.autoSyncMu.Unlock()
 }
 
+// SetAudioQualityPref 保存默认偏好音质并立即同步给播放器。
+func (a *App) SetAudioQualityPref(id int) {
+	_ = a.store.SetAudioQualityPref(id)
+	a.player.SetPreferredAudioQuality(id)
+	a.showToast("默认音质已设为：" + audioPrefLabel(id))
+}
+
+// SelectTrackAudioQuality 实时切换当前播放曲目的音质档位。
+func (a *App) SelectTrackAudioQuality(opt player.AudioQualityOption) {
+	a.audioQualityOpen = false
+	a.npQualityOpen = false
+	a.player.SelectAudioQuality(opt.ID)
+	a.showToast("正在切换到 " + opt.Label)
+}
+
+// SetMVLyricsVisible 切换原视频（MV）界面是否显示叠加歌词，并持久化保存。
+func (a *App) SetMVLyricsVisible(on bool) {
+	a.mvLyricsVisible = on
+	_ = a.store.SetMVLyricsVisible(on)
+	a.invalidate()
+}
+
+func audioPrefLabel(id int) string {
+	switch id {
+	case bilibili.AudioQualityHiRes:
+		return "Hi-Res 无损"
+	case bilibili.AudioQuality192K:
+		return "192K 高品质"
+	case bilibili.AudioQuality132K:
+		return "132K 标准"
+	case bilibili.AudioQuality64K:
+		return "64K 流畅"
+	default:
+		return "自动最高"
+	}
+}
+
 // DownloadTrack 将指定曲目的最佳纯音频流完整下载到固定离线区（永不被自动清理）。
 func (a *App) DownloadTrack(track bilibili.Track) {
 	if a.cacheMgr == nil {
@@ -551,13 +595,17 @@ func (a *App) DownloadTrack(track bilibili.Track) {
 		}
 
 		streams, err := a.bili.PlayURL(ctx, track.BVID, track.CID)
-		if err != nil || streams.BestAudio == nil {
+		var chosenAudio *bilibili.AudioStream
+		if err == nil && streams != nil {
+			chosenAudio = streams.SelectAudio(a.store.AudioQualityPref())
+		}
+		if err != nil || chosenAudio == nil {
 			a.showToast("离线下载失败：无法获取音频流")
 			return
 		}
 
 		lastPct := 0
-		_, err = a.cacheMgr.DownloadPinned(ctx, a.bili.HTTPClient(), track, *streams.BestAudio, func(done, total int64) {
+		_, err = a.cacheMgr.DownloadPinned(ctx, a.bili.HTTPClient(), track, *chosenAudio, func(done, total int64) {
 			if total <= 0 {
 				return
 			}
@@ -642,6 +690,8 @@ func (a *App) RunSearch(keyword string) {
 	a.searchInput = keyword
 	a.page = PageSearch
 	a.dataMu.Lock()
+	a.searchSeq++
+	seq := a.searchSeq
 	a.searchLoading = true
 	a.searchErr = ""
 	a.dataMu.Unlock()
@@ -652,6 +702,10 @@ func (a *App) RunSearch(keyword string) {
 		defer cancel()
 		tracks, err := a.bili.SearchVideos(ctx, keyword, 1)
 		a.dataMu.Lock()
+		if a.searchSeq != seq {
+			a.dataMu.Unlock()
+			return
+		}
 		a.searchLoading = false
 		if err != nil {
 			a.searchErr = fmt.Sprintf("搜索失败：%v", err)
@@ -660,7 +714,82 @@ func (a *App) RunSearch(keyword string) {
 		}
 		a.dataMu.Unlock()
 		a.invalidate()
+
+		if err == nil && len(tracks) > 0 {
+			a.enrichSearchPageCounts(seq, tracks)
+		}
 	}()
+}
+
+// shouldProbeMultiP 判断搜索结果中的条目是否可能是多 P 合集长视频，需要后台查询精确分 P 数。
+func shouldProbeMultiP(tr bilibili.Track) bool {
+	if tr.BVID == "" || tr.TotalPages > 0 {
+		return false
+	}
+	if tr.Duration >= 8*60 {
+		return true
+	}
+	t := strings.ToLower(tr.Title)
+	for _, hint := range []string{"分p", "分集", "合集", "歌单", "专辑", "连播", "盘点", "精选"} {
+		if strings.Contains(t, hint) {
+			return true
+		}
+	}
+	return false
+}
+
+// enrichSearchPageCounts 并发补齐搜索结果中长视频/疑似合集的精确分 P 数，使搜索页与收藏夹一样显示 100P/200P 展开按钮。
+func (a *App) enrichSearchPageCounts(seq uint64, tracks []bilibili.Track) {
+	type job struct {
+		idx  int
+		bvid string
+	}
+	jobs := make([]job, 0, len(tracks))
+	for i, tr := range tracks {
+		if shouldProbeMultiP(tr) {
+			jobs = append(jobs, job{idx: i, bvid: tr.BVID})
+		}
+	}
+	if len(jobs) == 0 {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	ch := make(chan job, len(jobs))
+	for _, j := range jobs {
+		ch <- j
+	}
+	close(ch)
+
+	workers := min(4, len(jobs))
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for j := range ch {
+				a.dataMu.RLock()
+				stale := a.searchSeq != seq
+				a.dataMu.RUnlock()
+				if stale || ctx.Err() != nil {
+					return
+				}
+				n, err := a.bili.PageCount(ctx, j.bvid)
+				if err != nil || n <= 0 {
+					continue
+				}
+				a.dataMu.Lock()
+				if a.searchSeq == seq && j.idx < len(a.searchResults) && a.searchResults[j.idx].BVID == j.bvid {
+					a.searchResults[j.idx].TotalPages = n
+				}
+				a.dataMu.Unlock()
+				a.invalidate()
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // OpenVideoDetail 打开视频多 P / 合集详情页。

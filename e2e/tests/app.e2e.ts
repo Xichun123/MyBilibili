@@ -29,6 +29,15 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
   await expect(screen.getByText(/待播队列 \(\d+\)/)).toBeVisible({ timeout: 5_000 });
   await screen.getByRole('button', '关闭队列').tap();
 
+  // 3.5 搜索长视频合集关键词，验证搜索结果自动补齐并展示“展开视频分 P”按钮，点击可展开分 P 详情并返回
+  await screen.getByRole('button', '华语经典 无损').tap();
+  const expandBtn = screen.getByRole('button', '展开视频分 P').first();
+  await expect(expandBtn).toBeVisible({ timeout: 15_000 });
+  await expandBtn.tap();
+  await expect(screen.getByRole('button', '← 返回')).toBeVisible({ timeout: 10_000 });
+  await screen.getByRole('button', '← 返回').tap();
+  await expect(screen.getByRole('button', '华语经典 无损')).toBeVisible({ timeout: 5_000 });
+
   // 4. 切换到左侧栏「离线下载」页
   await screen.getByRole('button', '离线下载').first().tap();
   await expect(screen.getByText(/永久保留不被自动清理/)).toBeVisible({ timeout: 5_000 });
@@ -42,6 +51,23 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
   await expect(screen.getByRole('button', '2 GB')).toBeVisible();
   await screen.getByRole('button', '2 GB').tap();
   await screen.getByRole('button', '1 GB').tap();
+
+  // 验证「播放与音质」偏好设置与 MV 叠加歌词默认关闭开关（切换后恢复原态）
+  await expect(screen.getByRole('button', '自动最高')).toBeVisible({ timeout: 5_000 });
+  await screen.getByRole('button', '132K 标准').tap();
+  await screen.getByRole('button', '自动最高').tap();
+
+  const mvHidden = screen.getByRole('button', '已隐藏（点击开启）');
+  const mvShown = screen.getByRole('button', '已开启（点击隐藏）');
+  if (await mvHidden.isVisible()) {
+    await mvHidden.tap();
+    await expect(mvShown).toBeVisible({ timeout: 5_000 });
+    await mvShown.tap();
+    await expect(mvHidden).toBeVisible({ timeout: 5_000 });
+  } else {
+    await mvShown.tap();
+    await expect(mvHidden).toBeVisible({ timeout: 5_000 });
+  }
 
   const openDesk = screen.getByRole('button', '开启桌面歌词');
   const closeDesk = screen.getByRole('button', '关闭桌面歌词');
@@ -124,15 +150,52 @@ test('plays a real Bilibili track, opens now-playing lyrics, switches to MV thea
   await expect(screen.getByRole('button', '静音')).toBeVisible({ timeout: 5_000 });
   await screen.getByRole('button', '音量').tap();
 
-  // 3. 展开全屏正在播放与歌词页
+  // 验证底部播放条音质标可点击展开音质切换菜单并可实际切换
+  const barQual = screen.getByRole('button', '切换音质');
+  await expect(barQual).toBeVisible({ timeout: 10_000 });
+  await barQual.tap();
+  await expect(screen.getByText(/默认：/)).toBeVisible({ timeout: 5_000 });
+  await barQual.tap();
+  await expect(screen.getByText(/默认：/)).toBeHidden({ timeout: 5_000 });
+
+  // 3. 展开全屏正在播放与歌词页，验证左上角音质标下拉切换菜单
   await openNP.tap();
   await expect(screen.getByRole('button', '收起播放页')).toBeVisible({ timeout: 5_000 });
   await expect(screen.getByRole('button', '显示滚动歌词')).toBeVisible();
   await expect(screen.getByRole('button', '显示待播队列')).toBeVisible();
 
-  // 4. 在窗口内切到剧场原视频 MV，再一键切回纯音频，再收起回列表
+  const npQual = screen.getByRole('button', '切换音质');
+  await expect(npQual).toBeVisible({ timeout: 5_000 });
+  await npQual.tap();
+  await expect(screen.getByText(/默认：/)).toBeVisible({ timeout: 5_000 });
+  const opt64 = screen.getByRole('button', '64K 流畅');
+  if (await opt64.isVisible()) {
+    await opt64.tap();
+    await new Promise((r) => setTimeout(r, 800));
+    await npQual.tap();
+    const opt192 = screen.getByRole('button', '192K 高品质');
+    if (await opt192.isVisible()) {
+      await opt192.tap();
+    } else {
+      await npQual.tap();
+    }
+  } else {
+    await npQual.tap();
+  }
+  await expect(screen.getByText(/默认：/)).toBeHidden({ timeout: 5_000 });
+
+  // 4. 在窗口内切到剧场原视频 MV，验证叠加歌词默认关闭、点击右上角「歌词」可开关，再一键切回纯音频
   await screen.getByRole('button', '剧场模式看原视频 (M)').tap();
   await expect(screen.getByRole('button', '切回纯音频 (M)')).toBeVisible({ timeout: 10_000 });
+  const mvLrcToggle = screen.getByRole('button', '显示 / 隐藏 MV 叠加歌词 (L)');
+  await expect(mvLrcToggle).toBeVisible({ timeout: 5_000 });
+  // 默认隐藏状态下，歌词时间微调按钮不出现；点开后出现，再点关恢复隐藏
+  expect(await screen.getByRole('button', '歌词提前 0.5 秒').isVisible()).toBe(false);
+  await mvLrcToggle.tap();
+  await expect(screen.getByRole('button', '歌词提前 0.5 秒')).toBeVisible({ timeout: 5_000 });
+  await mvLrcToggle.tap();
+  await expect(screen.getByRole('button', '歌词提前 0.5 秒')).toBeHidden({ timeout: 5_000 });
+
   await screen.getByRole('button', '切回纯音频 (M)').tap();
   await expect(screen.getByRole('button', '剧场模式看原视频 (M)')).toBeVisible({ timeout: 10_000 });
 

@@ -630,10 +630,17 @@ func (a *App) renderTrackList(c *ui.Context, pal Palette, snap player.Snapshot, 
 					ui.Text(c, tr.Subtitle()).FontSize(12).TextColor(pal.TextMuted).SingleLine()
 				})
 
-				// 多 P 徽标置于时长列左侧，保证所有行右侧的时长与操作图标严格垂直对齐
-				if tr.TotalPages > 1 && a.page != PageVideoDetail {
-					if pillBadge(c.Key(fmt.Sprintf("tr-p-%d", i)), fmt.Sprintf("%dP", tr.TotalPages), "展开视频分 P", false, pal.TextSecondary, pal.Canvas) {
-						a.OpenVideoDetail(tr.BVID)
+				// 多 P 徽标置于时长列左侧，保证所有行右侧的时长与操作图标严格垂直对齐；
+				// 搜索结果接口不直接带分 P 数，在后台查清前对 ≥10 分钟长视频先显示“分P”按钮供立即展开，查清后自动更新为精确如“100P”或隐藏单 P。
+				if a.page != PageVideoDetail {
+					if tr.TotalPages > 1 {
+						if pillBadge(c.Key(fmt.Sprintf("tr-p-%d", i)), fmt.Sprintf("%dP", tr.TotalPages), "展开视频分 P", false, pal.TextSecondary, pal.Canvas) {
+							a.OpenVideoDetail(tr.BVID)
+						}
+					} else if tr.TotalPages == 0 && tr.Duration >= 10*60 {
+						if pillBadge(c.Key(fmt.Sprintf("tr-p-%d", i)), "分P", "展开视频分 P", false, pal.TextSecondary, pal.Canvas) {
+							a.OpenVideoDetail(tr.BVID)
+						}
 					}
 				}
 
@@ -703,6 +710,59 @@ func (a *App) renderSettingsPage(c *ui.Context, pal Palette) {
 					if ui.Button(c.Key("theme-"+m.id), m.label).Clicked() {
 						a.applyThemePref(m.id)
 					}
+				}
+			}
+		})
+	})
+
+	// 播放与音质设置卡片
+	curQualPref := a.store.AudioQualityPref()
+	ui.Column(c).FillWidth().Padding(18).Radius(12).Background(pal.Card).Border(1, pal.Border).Gap(14).Children(func() {
+		ui.Text(c, "播放与音质").FontSize(16).FontWeight(700).TextColor(pal.Text)
+
+		ui.Column(c).FillWidth().Gap(8).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Text(c, "默认偏好音质：").FontSize(13).TextColor(pal.TextSecondary).NoWrap()
+				qualOpts := []struct {
+					id    int
+					label string
+				}{
+					{bilibili.AudioQualityAuto, "自动最高"},
+					{bilibili.AudioQuality192K, "192K 高品质"},
+					{bilibili.AudioQuality132K, "132K 标准"},
+					{bilibili.AudioQuality64K, "64K 流畅"},
+				}
+				for _, opt := range qualOpts {
+					if curQualPref == opt.id {
+						if ui.PrimaryButton(c.Key(fmt.Sprintf("set-qual-%d", opt.id)), opt.label).Clicked() {
+							a.SetAudioQualityPref(opt.id)
+						}
+					} else {
+						if ui.Button(c.Key(fmt.Sprintf("set-qual-%d", opt.id)), opt.label).Clicked() {
+							a.SetAudioQualityPref(opt.id)
+						}
+					}
+				}
+			})
+			ui.Text(c, "「自动最高」在原视频支持且账号有权限时优先播放 Hi-Res 无损；听歌时也可以点击底部栏或播放页左上角音质标随时切换单曲音质").
+				FontSize(12).TextColor(pal.TextMuted)
+		})
+
+		ui.Box(c).FillWidth().Height(1).Background(pal.Border)
+
+		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(16).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+				ui.Text(c, "原视频（MV）叠加歌词").FontSize(14).FontWeight(600).TextColor(pal.Text)
+				ui.Text(c, "B 站许多 MV 画面本身带有字幕，默认关闭以避免重影；观看 MV 时也可以点击右上角「歌词」按钮或按 L 键随时开关").
+					FontSize(12.5).TextColor(pal.TextMuted)
+			})
+			if a.mvLyricsVisible {
+				if ui.PrimaryButton(c.Key("set-mv-lrc"), "已开启（点击隐藏）").Clicked() {
+					a.SetMVLyricsVisible(false)
+				}
+			} else {
+				if ui.Button(c.Key("set-mv-lrc"), "已隐藏（点击开启）").Clicked() {
+					a.SetMVLyricsVisible(true)
 				}
 			}
 		})
@@ -831,6 +891,7 @@ func (a *App) renderSettingsPage(c *ui.Context, pal Palette) {
 		ui.Text(c, "常用快捷键").FontSize(16).FontWeight(700).TextColor(pal.Text)
 		ui.Text(c, "空格键：播放 / 暂停").FontSize(13).TextColor(pal.TextSecondary)
 		ui.Text(c, "M 键：一键切换 纯音频 / 原视频（MV）").FontSize(13).TextColor(pal.TextSecondary)
+		ui.Text(c, "L 键：原视频（MV）界面显示 / 隐藏叠加歌词").FontSize(13).TextColor(pal.TextSecondary)
 		ui.Text(c, "[ / ] 键：歌词时间轴提前 / 延后 0.5 秒（按单曲记住）").FontSize(13).TextColor(pal.TextSecondary)
 		ui.Text(c, "Esc 键：退出全屏或关闭弹窗").FontSize(13).TextColor(pal.TextSecondary)
 	})

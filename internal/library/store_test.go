@@ -54,4 +54,28 @@ func TestStorePersistenceRoundTrip(t *testing.T) {
 	if off := reloaded.LyricOffset(track.Key()); off != -1.5 {
 		t.Fatalf("expected offset -1.5, got %v", off)
 	}
+
+	// 验证音质偏好与 MV 叠加歌词默认关闭及持久化。
+	if reloaded.AudioQualityPref() != bilibili.AudioQualityAuto {
+		t.Fatalf("expected default audio quality auto (0), got %d", reloaded.AudioQualityPref())
+	}
+	if reloaded.MVLyricsVisible() {
+		t.Fatalf("expected MV overlay lyrics disabled by default")
+	}
+	if err := reloaded.SetAudioQualityPref(bilibili.AudioQuality132K); err != nil {
+		t.Fatalf("SetAudioQualityPref: %v", err)
+	}
+	if err := reloaded.SetMVLyricsVisible(true); err != nil {
+		t.Fatalf("SetMVLyricsVisible: %v", err)
+	}
+	reloaded2, err := Open(path)
+	if err != nil {
+		t.Fatalf("Re-open 2: %v", err)
+	}
+	if reloaded2.AudioQualityPref() != bilibili.AudioQuality132K {
+		t.Fatalf("expected persisted audio quality 132K, got %d", reloaded2.AudioQualityPref())
+	}
+	if !reloaded2.MVLyricsVisible() {
+		t.Fatalf("expected persisted MVLyricsVisible=true")
+	}
 }

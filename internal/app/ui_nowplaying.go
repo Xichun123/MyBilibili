@@ -56,9 +56,7 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 						a.nowPlayingOpen = false
 					}
 					if snap.Track != nil && snap.AudioQuality != "" {
-						ui.Box(c).Padding(4, 10).Radius(12).Background(colorWhite.Alpha(0.12)).Children(func() {
-							ui.Text(c, snap.AudioQuality).FontSize(11).FontWeight(600).TextColor(textMain).NoWrap()
-						})
+						a.renderAudioQualityButton(c, npPal, snap, true)
 					}
 				})
 
@@ -119,7 +117,16 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 					coverBox.Children(func() {
 						if snap.VideoMode == player.VideoCover && vp != nil {
 							ui.Video(c, vp).Fill().Fit(ui.Contain)
-							if snap.Loading || snap.Buffering {
+							if !snap.VideoReady {
+								// 首帧尚未对齐当前音频进度前，保持专辑封面覆盖，避免闪现第 0 秒第一帧。
+								if coverBmp != nil {
+									ui.Image(c, coverBmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+								}
+								ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(0, 0, 0, 0.45)).
+									AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+									ui.Text(c, "正在同步原视频画面…").FontSize(13).TextColor(textMain)
+								})
+							} else if snap.Loading || snap.Buffering {
 								ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(0, 0, 0, 0.45)).
 									AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 									ui.Text(c, "正在缓冲原视频…").FontSize(13).TextColor(textMain)
@@ -457,15 +464,27 @@ func (a *App) renderVideoStage(c *ui.Context, pal Palette, snap player.Snapshot,
 			}
 		}
 
-		// 缓冲与加载态居中提示
-		if vp == nil || snap.Loading || snap.Buffering {
-			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).AlignItems(ui.Center).Justify(ui.Center).PassThrough().Children(func() {
-				msg := "正在无缝切换到原视频…"
+		// 首帧定位遮罩：视频尚未真正定位到当前音频进度前保持不透明暗幕，彻底消除“先闪第一帧再快进跳转”
+		curtainTarget := float32(0)
+		if vp == nil || !snap.VideoReady {
+			curtainTarget = 1
+		}
+		curtainAlpha := stage.AnimateTo("mv-curtain-alpha", curtainTarget, ui.Animation{Duration: 160 * time.Millisecond})
+		if curtainAlpha > 0.01 {
+			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.Hex("#050608")).Opacity(curtainAlpha).
+				AlignItems(ui.Center).Justify(ui.Center).PassThrough().Children(func() {
+				msg := "正在加载原视频画面…"
 				if snap.StatusText != "" {
 					msg = snap.StatusText
 				}
-				ui.Box(c).Padding(10, 18).Radius(12).Background(ui.RGBA(0, 0, 0, 0.65)).Children(func() {
+				ui.Box(c).Padding(10, 18).Radius(12).Background(ui.RGBA(255, 255, 255, 0.08)).Children(func() {
 					ui.Text(c, msg).FontSize(14).TextColor(textMain)
+				})
+			})
+		} else if snap.Loading || snap.Buffering {
+			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).AlignItems(ui.Center).Justify(ui.Center).PassThrough().Children(func() {
+				ui.Box(c).Padding(10, 18).Radius(12).Background(ui.RGBA(0, 0, 0, 0.65)).Children(func() {
+					ui.Text(c, "正在缓冲原视频…").FontSize(14).TextColor(textMain)
 				})
 			})
 		}
@@ -502,11 +521,16 @@ func (a *App) renderVideoStage(c *ui.Context, pal Palette, snap player.Snapshot,
 			})
 
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				if iconButton(c.Key("vid-lrc-m"), iconBack, 15, textSub, "歌词提前 0.5 秒").Clicked() {
-					a.AdjustLyricOffset(-0.5)
+				if a.mvLyricsVisible {
+					if iconButton(c.Key("vid-lrc-m"), iconBack, 15, textSub, "歌词提前 0.5 秒").Clicked() {
+						a.AdjustLyricOffset(-0.5)
+					}
+					if iconButton(c.Key("vid-lrc-p"), iconForward, 15, textSub, "歌词延后 0.5 秒").Clicked() {
+						a.AdjustLyricOffset(0.5)
+					}
 				}
-				if iconButton(c.Key("vid-lrc-p"), iconForward, 15, textSub, "歌词延后 0.5 秒").Clicked() {
-					a.AdjustLyricOffset(0.5)
+				if pillBadge(c.Key("vid-lrc-toggle"), "歌词", "显示 / 隐藏 MV 叠加歌词 (L)", a.mvLyricsVisible, textMain, colorInk) {
+					a.SetMVLyricsVisible(!a.mvLyricsVisible)
 				}
 				if iconButton(c.Key("vid-to-cover"), iconMiniWin, 16, textMain, "封面小窗模式").Clicked() {
 					a.setVideoModeWithWindow(player.VideoCover)
@@ -526,22 +550,24 @@ func (a *App) renderVideoStage(c *ui.Context, pal Palette, snap player.Snapshot,
 			})
 		})
 
-		// 视频下方居中叠加当前正在唱的同步歌词（含翻译）
-		a.dataMu.RLock()
-		doc := a.lyricDoc
-		offset := a.lyricOffset
-		a.dataMu.RUnlock()
-		if doc != nil && len(doc.Lines) > 0 {
-			if idx := lyrics.ActiveIndex(doc.Lines, snap.Position, offset); idx >= 0 {
-				ln := doc.Lines[idx]
-				ui.Column(c).Absolute().Left(48).Right(48).Bottom(lyricBottom).AlignItems(ui.Center).PassThrough().Children(func() {
-					ui.Column(c).Padding(8, 18).Radius(12).Background(ui.RGBA(0, 0, 0, 0.58)).AlignItems(ui.Center).Gap(3).Children(func() {
-						ui.Text(c, ln.Text).FontSize(18).FontWeight(700).TextColor(textMain).TextAlign(ui.Center)
-						if ln.Trans != "" {
-							ui.Text(c, ln.Trans).FontSize(13).TextColor(textSub).TextAlign(ui.Center)
-						}
+		// 视频下方居中叠加当前正在唱的同步歌词（默认关闭，需要时点击右上角「歌词」或按 L 键开启）
+		if a.mvLyricsVisible {
+			a.dataMu.RLock()
+			doc := a.lyricDoc
+			offset := a.lyricOffset
+			a.dataMu.RUnlock()
+			if doc != nil && len(doc.Lines) > 0 {
+				if idx := lyrics.ActiveIndex(doc.Lines, snap.Position, offset); idx >= 0 {
+					ln := doc.Lines[idx]
+					ui.Column(c).Absolute().Left(48).Right(48).Bottom(lyricBottom).AlignItems(ui.Center).PassThrough().Children(func() {
+						ui.Column(c).Padding(8, 18).Radius(12).Background(ui.RGBA(0, 0, 0, 0.58)).AlignItems(ui.Center).Gap(3).Children(func() {
+							ui.Text(c, ln.Text).FontSize(18).FontWeight(700).TextColor(textMain).TextAlign(ui.Center)
+							if ln.Trans != "" {
+								ui.Text(c, ln.Trans).FontSize(13).TextColor(textSub).TextAlign(ui.Center)
+							}
+						})
 					})
-				})
+				}
 			}
 		}
 

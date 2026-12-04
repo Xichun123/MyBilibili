@@ -38,12 +38,13 @@ var (
 type Client struct {
 	httpClient *http.Client
 
-	mu           sync.RWMutex
-	session      Session
-	wbiImgKey    string
-	wbiSubKey    string
-	wbiFetchedAt time.Time
-	guestReady   bool
+	mu             sync.RWMutex
+	session        Session
+	wbiImgKey      string
+	wbiSubKey      string
+	wbiFetchedAt   time.Time
+	guestReady     bool
+	pageCountCache map[string]int
 }
 
 // NewClient 创建一个带连接复用的 B 站接口客户端。
@@ -539,11 +540,52 @@ func (c *Client) SearchVideos(ctx context.Context, keyword string, page int) ([]
 			CoverURL:   normalizeImageURL(r.Pic),
 			Duration:   parseColonDuration(durStr),
 			Page:       1,
-			TotalPages: 1,
+			TotalPages: 0, // 搜索接口不返回分 P 数，0 表示待按需查询确认
 			Source:     "搜索",
 		})
 	}
 	return tracks, nil
+}
+
+// PageCount 轻量查询指定 BV 号的分 P 数量（走公开 pagelist 接口并按 BV 内存缓存）。
+func (c *Client) PageCount(ctx context.Context, bvid string) (int, error) {
+	bvid = strings.TrimSpace(bvid)
+	if bvid == "" {
+		return 1, nil
+	}
+	c.mu.RLock()
+	if n, ok := c.pageCountCache[bvid]; ok {
+		c.mu.RUnlock()
+		return n, nil
+	}
+	c.mu.RUnlock()
+
+	var resp struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Data    []struct {
+			CID  int64 `json:"cid"`
+			Page int   `json:"page"`
+		} `json:"data"`
+	}
+	endpoint := "https://api.bilibili.com/x/player/pagelist?bvid=" + url.QueryEscape(bvid)
+	if err := c.getJSON(ctx, endpoint, &resp); err != nil {
+		return 0, err
+	}
+	if resp.Code != 0 {
+		return 0, fmt.Errorf("bilibili: pagelist failed (code=%d %s)", resp.Code, resp.Message)
+	}
+	n := len(resp.Data)
+	if n < 1 {
+		n = 1
+	}
+	c.mu.Lock()
+	if c.pageCountCache == nil {
+		c.pageCountCache = make(map[string]int)
+	}
+	c.pageCountCache[bvid] = n
+	c.mu.Unlock()
+	return n, nil
 }
 
 // MusicRanking 获取 B 站音乐区热门榜单（无需登录，适合“发现”页冷启动展示）。
