@@ -7,6 +7,8 @@ dist/
 *.exe
 *.app
 *.dmg
+*.jks
+*.keystore
 .DS_Store
 e2e/node_modules/
 e2e/.e2e/

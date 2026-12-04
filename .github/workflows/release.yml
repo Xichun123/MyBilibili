@@ -120,10 +120,49 @@ jobs:
           key: gradle-android-${{ hashFiles('go.sum', 'internal/androidmedia/kotlin/build.gradle.kts') }}
           restore-keys: gradle-android-
 
+      - name: Configure Android release signing
+        if: matrix.name == 'Android'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "::error::Missing ANDROID_KEYSTORE_BASE64 or ANDROID_KEY_ALIAS secret; refusing to publish debug-signed APK"
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > .mygo-release.jks
+          chmod 600 .mygo-release.jks
+          jq --arg ks ".mygo-release.jks" --arg alias "$KEY_ALIAS" \
+            '.android.keystore = $ks | .android.keyAlias = $alias' mygo.json > mygo.json.tmp
+          mv mygo.json.tmp mygo.json
+
       - name: Build release packages
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          MYGO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MYGO_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: go tool mygo build -platform "${{ matrix.platform }}" -version "$VERSION"
+
+      - name: Verify Android release signature
+        if: matrix.name == 'Android'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          APKSIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          OUT="$("$APKSIGNER" verify --print-certs "build/android/mybilibili-${VERSION}.apk")"
+          echo "$OUT"
+          if echo "$OUT" | grep -qi "Android Debug"; then
+            echo "::error::APK was signed with debug key instead of release keystore"
+            exit 1
+          fi
+          if ! echo "$OUT" | grep -q "CN=MyBilibili"; then
+            echo "::error::APK signer DN does not match expected MyBilibili release certificate"
+            exit 1
+          fi
+
+      - name: Cleanup Android keystore
+        if: always() && matrix.name == 'Android'
+        run: rm -f .mygo-release.jks
 
       - name: Upload release assets
         env:
