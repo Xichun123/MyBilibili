@@ -269,11 +269,11 @@ func renderFadeCover(c *ui.Context, el ui.Element, bmp *ui.Bitmap, iconSize floa
 	}
 	alpha := el.AnimateTo("art-in", target, artFadeAnim)
 	if alpha < 0.99 {
-		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Opacity(1 - alpha).Children(func() {
+		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Opacity(1 - alpha).PassThrough().Children(func() {
 			ui.Text(c, "♪").FontSize(iconSize).TextColor(fallbackColor)
 		})
 	}
 	if bmp != nil && alpha > 0.01 {
-		ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Opacity(alpha)
+		ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Opacity(alpha).PassThrough()
 	}
 }

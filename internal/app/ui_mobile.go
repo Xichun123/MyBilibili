@@ -1234,12 +1234,16 @@ func (a *App) renderMobileTrackList(c *ui.Context, mp mobilePalette, snap player
 
 			row := ui.Row(c.Key(fmt.Sprintf("mtr-%d-%s", i, tr.Key()))).FillWidth().Padding(8, 6).Radius(12).
 				Background(bg).AlignItems(ui.Center).Gap(10).Cursor(ui.CursorPointer)
+			thumbClicked := false
 			row.Children(func() {
-				// 16:10 封面缩略图：若含多 P 则将小角标贴在封面右下角（点击封面可展开分 P，绝不占用歌名宽度！）
-				thumb := ui.Box(c.Key(fmt.Sprintf("mtr-th-%d-%s", i, tr.Key()))).Width(58).Height(42).Radius(8).Clip().Background(mp.SurfaceRaised)
+				// 16:10 封面缩略图：整块封面都是独立点击热区（多 P 视频点封面直接进分 P 详情，单 P 视频点封面直接播放）
+				thumbLabel := "播放 " + tr.DisplayTitle()
 				if hasMultiP {
-					thumb.Role(ui.RoleButton).Label("展开视频分 P").Cursor(ui.CursorPointer)
+					thumbLabel = "展开视频分 P"
 				}
+				thumb := ui.ButtonBase(c.Key(fmt.Sprintf("mtr-th-%d-%s", i, tr.Key()))).
+					Width(58).Height(42).Radius(8).Clip().Background(mp.SurfaceRaised).
+					FocusRing(false).Label(thumbLabel).Cursor(ui.CursorPointer)
 				thumb.Children(func() {
 					renderFadeCover(c, thumb, bmp, 16, mp.TextMuted)
 					if hasMultiP {
@@ -1247,13 +1251,18 @@ func (a *App) renderMobileTrackList(c *ui.Context, mp mobilePalette, snap player
 						if tr.TotalPages > 1 {
 							pLbl = fmt.Sprintf("%dP", tr.TotalPages)
 						}
-						ui.Box(c).Absolute().Right(3).Bottom(3).Padding(1, 4).Radius(4).Background(ui.RGBA(0, 0, 0, 0.72)).Children(func() {
+						ui.Box(c).Absolute().Right(3).Bottom(3).Padding(1, 4).Radius(4).Background(ui.RGBA(0, 0, 0, 0.72)).PassThrough().Children(func() {
 							ui.Text(c, pLbl).FontSize(9).FontWeight(700).FontFeatures("tnum").TextColor(colorWhite).NoWrap()
 						})
 					}
 				})
-				if hasMultiP && thumb.Clicked() {
-					a.OpenVideoDetail(tr.BVID)
+				if thumb.Clicked() {
+					thumbClicked = true
+					if hasMultiP {
+						a.OpenVideoDetail(tr.BVID)
+					} else {
+						a.player.PlayQueue(tracks, i)
+					}
 				}
 
 				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
@@ -1290,7 +1299,7 @@ func (a *App) renderMobileTrackList(c *ui.Context, mp mobilePalette, snap player
 					}
 				})
 			})
-			if row.Clicked() {
+			if !thumbClicked && row.Clicked() {
 				a.player.PlayQueue(tracks, i)
 			}
 		}
