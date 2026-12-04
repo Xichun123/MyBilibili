@@ -33,11 +33,11 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
   await screen.getByRole('button', '离线下载').first().tap();
   await expect(screen.getByText(/永久保留不被自动清理/)).toBeVisible({ timeout: 5_000 });
 
-  // 5. 切换到「外观与设置」页：验证主题、缓存上限与桌面悬浮歌词开关
+  // 5. 切换到「外观与设置」页：验证主题、缓存上限、桌面悬浮歌词开关与滚动切页回顶
   await screen.getByRole('button', '外观与设置').tap();
   await expect(screen.getByRole('button', '浅色主题')).toBeVisible({ timeout: 5_000 });
-  await screen.getByRole('button', '浅色主题').tap();
   await screen.getByRole('button', '深色主题').tap();
+  await screen.getByRole('button', '浅色主题').tap();
 
   await expect(screen.getByRole('button', '2 GB')).toBeVisible();
   await screen.getByRole('button', '2 GB').tap();
@@ -57,7 +57,8 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
     await expect(closeDesk).toBeVisible({ timeout: 5_000 });
   }
 
-  // 验证 WebDAV 多端同步设置卡片存在且自动同步开关可切换（随后恢复原态）
+  // 滚动设置页到底部，验证 WebDAV 多端同步设置卡片存在且自动同步开关可切换（随后恢复原态）
+  await screen.getByText(/Esc 键/).scrollIntoView();
   const wdAutoOn = screen.getByRole('button', '开启自动同步');
   const wdAutoOff = screen.getByRole('button', '已开启自动同步');
   if (await wdAutoOn.isVisible()) {
@@ -73,12 +74,25 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
   }
   await expect(screen.getByRole('button', '立即双向同步')).toBeVisible({ timeout: 5_000 });
 
-  // 6. 切换到「B 站收藏与合集」并返回「发现音乐」
+  // 从已滚动到底部的设置页切回「发现音乐」，验证切页自动回顶（标题栏与播放全部按钮立即可见）
+  await screen.getByRole('button', '发现音乐').tap();
+  await expect(screen.getByRole('button', '播放全部')).toBeVisible({ timeout: 5_000 });
+  await expect(screen.getByRole('button', '直达 / 搜索')).toBeVisible({ timeout: 5_000 });
+
+  // 6. 切换到「B 站收藏与合集」并验证所有可见时长（含超过 10 小时的多 P 合集）严格单行不折行
   await screen.getByRole('button', 'B 站收藏与合集').tap();
   await expect(screen.getByText('B 站收藏与合集').first()).toBeVisible({ timeout: 5_000 });
-
-  await screen.getByRole('button', '发现音乐').tap();
-  await expect(screen.getByRole('button', '直达 / 搜索')).toBeVisible({ timeout: 5_000 });
+  const musicCol = screen.getByRole('button', /音乐合集/);
+  if (await musicCol.isVisible()) {
+    await musicCol.tap();
+    await new Promise((r) => setTimeout(r, 1200));
+  }
+  const longDur = screen.getByText(/^\d+:\d{2}:\d{2}$/).first();
+  if (await longDur.isVisible()) {
+    const box = await longDur.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.height).toBeLessThanOrEqual(24);
+  }
 });
 
 test('plays a real Bilibili track, opens now-playing lyrics, switches to MV theater and back to audio', async ({ app, screen }) => {

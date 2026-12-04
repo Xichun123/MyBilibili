@@ -27,10 +27,17 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 	if !pal.Dark {
 		baseBg = ui.Hex("#1A1C24")
 	}
+	// 正在播放页恒为深色沉浸画布，统一使用深色高对比度强调色，避免浅色主题下高亮偏暗
+	npPal := paletteFor(true)
 	topBg := coverAccent.Mix(baseBg, 0.62)
 	textMain := colorWhite
 	textSub := ui.RGBA(235, 238, 245, 0.78)
 	textMuted := ui.RGBA(220, 226, 238, 0.52)
+
+	tb := c.TitleBar()
+	topBarH := max(float32(46), tb.Height)
+	topLeft := max(float32(28), tb.Left+12)
+	topRight := max(float32(28), tb.Right+12)
 
 	ui.Box(c).Fill().LinearGradient(ui.LinearGradient{
 		From:  topBg,
@@ -38,9 +45,9 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 		Angle: 180,
 		Oklab: true,
 	}).Children(func() {
-		ui.Column(c).Fill().Padding(22, 34, 24, 34).Gap(18).Children(func() {
-			// 顶栏（兼做窗口拖拽区）
-			ui.Row(c).FillWidth().Height(38).Justify(ui.SpaceBetween).AlignItems(ui.Center).DragWindow().Children(func() {
+		ui.Column(c).Fill().Children(func() {
+			// 顶栏（兼做窗口拖拽区，自动避让 macOS 红黄绿交通灯与 Windows/Linux 窗口按钮）
+			ui.Row(c).FillWidth().Height(topBarH).Padding(0, topRight, 0, topLeft).Justify(ui.SpaceBetween).AlignItems(ui.Center).DragWindow().Children(func() {
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					if iconButton(c.Key("np-back"), iconDown, 18, textMain, "收起播放页").Clicked() {
 						if snap.VideoMode != player.VideoOff {
@@ -50,7 +57,7 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 					}
 					if snap.Track != nil && snap.AudioQuality != "" {
 						ui.Box(c).Padding(4, 10).Radius(12).Background(colorWhite.Alpha(0.12)).Children(func() {
-							ui.Text(c, snap.AudioQuality).FontSize(11).FontWeight(600).TextColor(textMain)
+							ui.Text(c, snap.AudioQuality).FontSize(11).FontWeight(600).TextColor(textMain).NoWrap()
 						})
 					}
 				})
@@ -59,10 +66,10 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 					if snap.Track != nil {
 						if pct, busy := a.downloadPct(snap.Track.Key()); busy {
 							ui.Box(c).Padding(3, 8).Radius(6).Background(colorWhite.Alpha(0.16)).Children(func() {
-								ui.Text(c, fmt.Sprintf("下载 %d%%", pct)).FontSize(11).FontWeight(600).FontFeatures("tnum").TextColor(textMain)
+								ui.Text(c, fmt.Sprintf("下载 %d%%", pct)).FontSize(11).FontWeight(600).FontFeatures("tnum").TextColor(textMain).NoWrap()
 							})
 						} else if a.cacheMgr != nil && a.cacheMgr.IsPinned(snap.Track.Key()) {
-							if iconButton(c.Key("np-dl-ok"), iconCheck, 16, pal.Accent, "已离线下载").Clicked() {
+							if iconButton(c.Key("np-dl-ok"), iconCheck, 16, npPal.Accent, "已离线下载").Clicked() {
 								a.showToast("已离线下载，无网也可播放")
 							}
 						} else {
@@ -74,7 +81,7 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 						if deskSupported {
 							dkColor := textSub
 							if a.deskCfg.Enabled {
-								dkColor = pal.Accent
+								dkColor = npPal.Accent
 							}
 							if iconButton(c.Key("np-desk"), iconDesk, 16, dkColor, "桌面悬浮歌词").Clicked() {
 								a.SetDeskEnabled(!a.deskCfg.Enabled)
@@ -103,7 +110,7 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 			})
 
 			// 主体双栏：左封面（或封面位小窗视频）+ 播控，右自动居中滚动歌词 / 待播队列
-			ui.Row(c).Grow(1).FillWidth().Gap(40).AlignItems(ui.Stretch).Children(func() {
+			ui.Row(c).Grow(1).FillWidth().Padding(14, 34, 24, 34).Gap(40).AlignItems(ui.Stretch).Children(func() {
 				// 左栏
 				ui.Column(c).Width(410).FillHeight().Justify(ui.Center).AlignItems(ui.Center).Gap(18).Children(func() {
 					// 封面位 / 内嵌小窗视频槽位
@@ -141,7 +148,7 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 								ui.Text(c, snap.Track.DisplayTitle()).FontSize(20).FontWeight(800).TextColor(textMain).MaxLines(2)
 								ui.Text(c, snap.Track.Subtitle()).FontSize(13).TextColor(textSub).SingleLine()
 								if snap.StatusText != "" {
-									ui.Text(c, snap.StatusText).FontSize(12).TextColor(pal.Accent).SingleLine()
+									ui.Text(c, snap.StatusText).FontSize(12).TextColor(npPal.Accent).SingleLine()
 								}
 							})
 							liked := a.store.IsFavorite(snap.Track.Key())
@@ -150,7 +157,7 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 							hLabel := "喜欢"
 							if liked {
 								hIcon = iconHeartFill
-								hColor = pal.Accent
+								hColor = npPal.Accent
 								hLabel = "取消喜欢"
 							}
 							if iconButton(c.Key("np-fav"), hIcon, 18, hColor, hLabel).Clicked() {
@@ -178,8 +185,8 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 							},
 						).FillWidth()
 						ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Children(func() {
-							ui.Text(c, formatDuration(snap.Position)).FontSize(11).FontFeatures("tnum").TextColor(textMuted)
-							ui.Text(c, formatDuration(snap.Duration)).FontSize(11).FontFeatures("tnum").TextColor(textMuted)
+							ui.Text(c, formatDuration(snap.Position)).FontSize(11).FontFeatures("tnum").TextColor(textMuted).NoWrap()
+							ui.Text(c, formatDuration(snap.Duration)).FontSize(11).FontFeatures("tnum").TextColor(textMuted).NoWrap()
 						})
 					})
 
@@ -235,7 +242,7 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 								if pillBadge(c.Key("lrc-minus"), "-0.5s", "歌词提前 0.5 秒 ([)", false, textSub, colorInk) {
 									a.AdjustLyricOffset(-0.5)
 								}
-								ui.Text(c, fmt.Sprintf("%+.1fs", off)).FontSize(11).FontFeatures("tnum").TextColor(textMuted)
+								ui.Text(c, fmt.Sprintf("%+.1fs", off)).FontSize(11).FontFeatures("tnum").TextColor(textMuted).NoWrap()
 								if pillBadge(c.Key("lrc-plus"), "+0.5s", "歌词延后 0.5 秒 (])", false, textSub, colorInk) {
 									a.AdjustLyricOffset(0.5)
 								}
@@ -252,11 +259,11 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 						}
 					})
 
-					if a.nowPlayingTab == 0 {
-						a.renderLyricsPanel(c, pal, snap, textMain, textSub, textMuted)
-					} else {
-						a.renderNowPlayingQueue(c, pal, snap, textMain, textMuted)
-					}
+						if a.nowPlayingTab == 0 {
+							a.renderLyricsPanel(c, npPal, snap, textMain, textSub, textMuted)
+						} else {
+							a.renderNowPlayingQueue(c, npPal, snap, textMain, textMuted)
+						}
 				})
 			})
 		})
@@ -374,11 +381,11 @@ func (a *App) renderNowPlayingQueue(c *ui.Context, pal Palette, snap player.Snap
 				bg := colorWhite.Alpha(0.04)
 				fg := textMain
 				if active {
-					bg = pal.AccentSoft
-					fg = pal.Accent
+					bg = pal.Accent.Alpha(0.20)
+					fg = pal.AccentHover
 				}
 				row := ui.Row(c.Key(fmt.Sprintf("np-q-%d-%s", i, tr.Key()))).FillWidth().Padding(10, 12).Radius(8).
-					Background(bg).Justify(ui.SpaceBetween).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+					Background(bg).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(12).Cursor(ui.CursorPointer)
 				if !active && row.Hovered() {
 					row.Background(colorWhite.Alpha(0.08))
 				}
@@ -387,7 +394,7 @@ func (a *App) renderNowPlayingQueue(c *ui.Context, pal Palette, snap player.Snap
 						ui.Text(c, tr.DisplayTitle()).FontSize(14).FontWeight(600).TextColor(fg).SingleLine()
 						ui.Text(c, tr.Subtitle()).FontSize(12).TextColor(textMuted).SingleLine()
 					})
-					ui.Text(c, formatSeconds(tr.Duration)).FontSize(12).FontFeatures("tnum").TextColor(textMuted)
+					ui.Text(c, formatSeconds(tr.Duration)).FontSize(12).FontFeatures("tnum").TextColor(textMuted).NoWrap()
 				})
 				if row.Clicked() {
 					a.player.PlayAt(i)
@@ -463,8 +470,12 @@ func (a *App) renderVideoStage(c *ui.Context, pal Palette, snap player.Snapshot,
 			})
 		}
 
-		// 顶部半透明渐变栏：返回、歌名、模式切换、歌词偏移（静置 3 秒淡出）
-		topBar := ui.Row(c).Absolute().Top(0).Left(0).Right(0).Height(68).Padding(14, 24).Justify(ui.SpaceBetween).AlignItems(ui.Center).LinearGradient(ui.LinearGradient{
+		// 顶部半透明渐变栏：返回、歌名、模式切换、歌词偏移（静置 3 秒淡出，避让 macOS 红黄绿交通灯）
+		tb := c.TitleBar()
+		topBarH := max(float32(62), tb.Height+18)
+		topLeft := max(float32(24), tb.Left+12)
+		topRight := max(float32(24), tb.Right+12)
+		topBar := ui.Row(c).Absolute().Top(0).Left(0).Right(0).Height(topBarH).Padding(10, topRight, 10, topLeft).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(12).LinearGradient(ui.LinearGradient{
 			From:  ui.RGBA(0, 0, 0, 0.78),
 			To:    ui.RGBA(0, 0, 0, 0),
 			Angle: 180,
@@ -545,7 +556,7 @@ func (a *App) renderVideoStage(c *ui.Context, pal Palette, snap player.Snapshot,
 		}
 		botBar.Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-				ui.Text(c, formatDuration(snap.Position)).FontSize(11).FontFeatures("tnum").TextColor(textSub).Width(42).TextAlign(ui.End)
+				ui.Text(c, formatDuration(snap.Position)).FontSize(11).FontFeatures("tnum").TextColor(textSub).Width(58).NoWrap().TextAlign(ui.End)
 				scrubber(
 					c.Key("vid-scrub"),
 					&a.npScrub,
@@ -562,7 +573,7 @@ func (a *App) renderVideoStage(c *ui.Context, pal Palette, snap player.Snapshot,
 						}
 					},
 				).Grow(1)
-				ui.Text(c, formatDuration(snap.Duration)).FontSize(11).FontFeatures("tnum").TextColor(textSub).Width(42)
+				ui.Text(c, formatDuration(snap.Duration)).FontSize(11).FontFeatures("tnum").TextColor(textSub).Width(58).NoWrap()
 			})
 
 			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {

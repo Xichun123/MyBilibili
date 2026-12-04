@@ -39,16 +39,18 @@ func (a *App) View(c *ui.Context) {
 
 	ui.Box(c).Fill().Background(pal.Canvas).Children(func() {
 		if !a.nowPlayingOpen {
-			ui.Row(c).Fill().Children(func() {
-				a.renderSidebar(c, pal)
-				ui.Box(c).Grow(1).FillHeight().Clip().Children(func() {
-					a.renderMainContent(c, pal, snap)
-					if a.queueDrawerOpen {
-						a.renderQueueDrawer(c, pal, snap)
-					}
+			ui.Column(c).Fill().Children(func() {
+				ui.Row(c).Grow(1).Basis(0).MinHeight(0).FillWidth().Clip().Children(func() {
+					a.renderSidebar(c, pal)
+					ui.Box(c).Grow(1).Basis(0).MinWidth(0).FillHeight().Clip().Children(func() {
+						a.renderMainContent(c, pal, snap)
+						if a.queueDrawerOpen {
+							a.renderQueueDrawer(c, pal, snap)
+						}
+					})
 				})
+				a.renderPlayerBar(c, pal, snap)
 			})
-			a.renderPlayerBar(c, pal, snap)
 		} else {
 			a.renderNowPlaying(c, pal, snap, vp)
 		}
@@ -157,11 +159,11 @@ func (a *App) renderSidebar(c *ui.Context, pal Palette) {
 
 	ui.Column(c).Width(232).FillHeight().Background(pal.Sidebar).Border(1, pal.Border).Children(func() {
 		// 顶部标题栏拖拽区（适配 macOS 红黄绿交通灯）
-		ui.Row(c).FillWidth().Height(topInset).Padding(0, 16, 4, 16).AlignItems(ui.End).DragWindow().Children(func() {
+		ui.Row(c).FillWidth().Height(topInset).Shrink(0).Padding(0, 16, 4, 16).AlignItems(ui.End).DragWindow().Children(func() {
 			ui.Text(c, "MyBilibili").FontSize(16).FontWeight(800).LetterSpacing(-0.2).TextColor(pal.Text)
 		})
 
-		ui.Scroll(c).Grow(1).FillWidth().Padding(10, 10, 96, 10).Children(func() {
+		ui.Scroll(c).Grow(1).Basis(0).MinHeight(0).FillWidth().Padding(10, 10, 10, 10).Children(func() {
 			ui.Column(c).FillWidth().Gap(2).Children(func() {
 				a.navItem(c, pal, PageDiscover, iconHome, "发现音乐", 0)
 				a.navItem(c, pal, PageSearch, iconSearch, "搜索", 0)
@@ -223,7 +225,7 @@ func (a *App) renderSidebar(c *ui.Context, pal Palette) {
 		user := a.user
 		a.dataMu.RUnlock()
 
-		ui.Box(c).FillWidth().Padding(6, 10, 94, 10).Children(func() {
+		ui.Box(c).FillWidth().Shrink(0).Padding(6, 10, 12, 10).Children(func() {
 			card := ui.ButtonBase(c.Key("sidebar-account")).FillWidth().Padding(9, 11).Radius(10).Background(pal.Card).
 				Border(1, pal.Border).FocusRing(false).Label("B 站账号").Cursor(ui.CursorPointer)
 			if card.Hovered() {
@@ -320,10 +322,11 @@ func (a *App) createPlaylistFromInput() {
 // renderPlayerBar 完全复刻 MySpotify 的悬浮底部播放条：
 // 左侧封面+歌名+红心，中间矢量图标播控+丝滑自绘进度条，右侧 MV/桌面歌词/歌词页/音质/竖直音量弹窗/队列。
 func (a *App) renderPlayerBar(c *ui.Context, pal Palette, snap player.Snapshot) {
-	ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(84).Background(pal.PlayerBar).Border(1, pal.Border).PaddingX(20).Children(func() {
-		ui.Row(c).Fill().AlignItems(ui.Center).Gap(18).Children(func() {
+	ui.Column(c).FillWidth().Height(88).Shrink(0).Background(pal.PlayerBar).Children(func() {
+		ui.Box(c).FillWidth().Height(1).Background(pal.Border)
+		ui.Row(c).Grow(1).FillWidth().Padding(4, 20, 6, 20).AlignItems(ui.Center).Gap(16).Children(func() {
 			// 左区：封面（点击展开全屏正在播放页）+ 曲目信息 + 红心
-			ui.Row(c).Width(286).AlignItems(ui.Center).Gap(12).Children(func() {
+			ui.Row(c).Width(252).AlignItems(ui.Center).Gap(12).Children(func() {
 				if snap.Track != nil {
 					bmp, _ := a.getCover(snap.Track.CoverURL)
 					coverBtn := ui.ButtonBase(c.Key("bar-cover")).Size(52, 52).Radius(8).Clip().Background(pal.Card).
@@ -385,7 +388,7 @@ func (a *App) renderPlayerBar(c *ui.Context, pal Palette, snap player.Snapshot) 
 			})
 
 			// 中区：MySpotify 风格居中矢量播控 + 自绘丝滑进度条
-			ui.Column(c).Grow(1).AlignItems(ui.Center).Justify(ui.Center).Gap(4).Children(func() {
+			ui.Column(c).Grow(1).AlignItems(ui.Center).Justify(ui.Center).Gap(6).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
 					shuffleColor := pal.TextMuted
 					if snap.LoopMode == player.LoopShuffle {
@@ -417,7 +420,7 @@ func (a *App) renderPlayerBar(c *ui.Context, pal Palette, snap player.Snapshot) 
 				})
 
 				ui.Row(c).FillWidth().MaxWidth(540).AlignItems(ui.Center).Gap(10).Children(func() {
-					ui.Text(c, formatDuration(snap.Position)).FontSize(11).FontFeatures("tnum").TextColor(pal.TextMuted).Width(38).TextAlign(ui.End)
+					ui.Text(c, formatDuration(snap.Position)).FontSize(11).FontFeatures("tnum").TextColor(pal.TextMuted).Width(56).NoWrap().TextAlign(ui.End)
 					scrubber(
 						c.Key("bar-scrub"),
 						&a.barScrub,
@@ -434,12 +437,12 @@ func (a *App) renderPlayerBar(c *ui.Context, pal Palette, snap player.Snapshot) 
 							}
 						},
 					).Grow(1)
-					ui.Text(c, formatDuration(snap.Duration)).FontSize(11).FontFeatures("tnum").TextColor(pal.TextMuted).Width(38)
+					ui.Text(c, formatDuration(snap.Duration)).FontSize(11).FontFeatures("tnum").TextColor(pal.TextMuted).Width(56).NoWrap()
 				})
 			})
 
 			// 右区：MV 开关、桌面歌词开关、全屏歌词、音质标、倍速、AppKit 竖直音量弹窗、待播队列
-			ui.Row(c).Width(316).AlignItems(ui.Center).Justify(ui.End).Gap(6).Children(func() {
+			ui.Row(c).MinWidth(252).AlignItems(ui.Center).Justify(ui.End).Gap(6).Children(func() {
 				if snap.Track != nil {
 					mvOn := snap.VideoMode != player.VideoOff
 					if pillBadge(c.Key("bar-mv"), "MV", "切换原视频 / MV (M)", mvOn, pal.Text, pal.Canvas) {
@@ -529,8 +532,28 @@ func (a *App) renderVolumePopover(c *ui.Context, pal Palette, snap player.Snapsh
 			Radius(12).Background(panelBg).Border(0.5, panelEdge).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.28)).
 			AlignItems(ui.Center).Gap(8).Label("音量调节")
 
-		ui.Textf(c, "%d%%", int(vol*100+0.5)).FontSize(11).FontWeight(600).FontFeatures("tnum").TextColor(pal.TextMuted)
-		s := ui.Slider(c.Key("bar-vol-slider"), &vol, 0, 1).Vertical().Height(112).Label("音量")
+		ui.Textf(c, "%d%%", int(vol*100+0.5)).FontSize(11).FontWeight(600).FontFeatures("tnum").TextColor(pal.TextMuted).NoWrap()
+		// MyGo 内置 ui.Slider 仅支持横向绘制，竖直滑块必须使用 ui.SliderBase().Vertical() 并自绘轨道与圆点
+		s := ui.SliderBase(c.Key("bar-vol-slider"), &vol, 0, 1).Vertical().Size(28, 112).Padding(7, 0).FocusRing(false).Label("音量").Cursor(ui.CursorPointer)
+		s.Draw(func(p *ui.Painter, r ui.Rect) {
+			const (
+				trackW float32 = 4
+				knobD  float32 = 14
+			)
+			cx := r.X + r.W/2
+			top := r.Y + knobD/2
+			bot := r.Y + r.H - knobD/2
+			span := max(float32(1), bot-top)
+			frac := float32(min(1, max(0, vol)))
+			yKnob := bot - frac*span
+			p.Fill(ui.Rect{X: cx - trackW/2, Y: top, W: trackW, H: span}, pal.Text.Alpha(0.16), trackW/2)
+			if bot-yKnob > 0.5 {
+				p.Fill(ui.Rect{X: cx - trackW/2, Y: yKnob, W: trackW, H: bot - yKnob}, pal.Accent, trackW/2)
+			}
+			knob := ui.Rect{X: cx - knobD/2, Y: yKnob - knobD/2, W: knobD, H: knobD}
+			p.Shadow(knob, knobD/2, 0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.28))
+			p.Fill(knob, colorWhite, knobD/2)
+		})
 		if s.Changed() {
 			a.player.SetVolume(vol)
 			_ = a.store.SetVolume(vol)
@@ -542,7 +565,8 @@ func (a *App) renderVolumePopover(c *ui.Context, pal Palette, snap player.Snapsh
 }
 
 func (a *App) renderQueueDrawer(c *ui.Context, pal Palette, snap player.Snapshot) {
-	ui.Column(c).Absolute().Top(0).Right(0).Bottom(84).Width(340).Background(pal.Sidebar).Border(1, pal.Border).Padding(18, 16).Gap(12).Children(func() {
+	topPad := max(float32(18), c.TitleBar().Height)
+	ui.Column(c).Absolute().Top(0).Right(0).Bottom(0).Width(340).Background(pal.Sidebar).Border(1, pal.Border).Padding(topPad, 16, 16, 16).Gap(12).Children(func() {
 		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).DragWindow().Children(func() {
 			ui.Text(c, fmt.Sprintf("待播队列 (%d)", len(snap.Queue))).FontSize(16).FontWeight(700).TextColor(pal.Text)
 			if iconButton(c.Key("queue-close"), iconClose, 15, pal.TextSecondary, "关闭队列").Clicked() {
@@ -563,7 +587,10 @@ func (a *App) renderQueueDrawer(c *ui.Context, pal Palette, snap player.Snapshot
 						bg = pal.AccentSoft
 						titleColor = pal.Accent
 					}
-					row := ui.Row(c.Key(fmt.Sprintf("q-item-%d-%s", i, tr.Key()))).FillWidth().Padding(7, 10).Radius(8).Background(bg).AlignItems(ui.Center).Gap(8)
+					row := ui.Row(c.Key(fmt.Sprintf("q-item-%d-%s", i, tr.Key()))).FillWidth().Padding(7, 10).Radius(8).Background(bg).AlignItems(ui.Center).Gap(8).Cursor(ui.CursorPointer)
+					if !active && row.Hovered() {
+						row.Background(pal.Hover)
+					}
 					row.Children(func() {
 						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 							ui.Text(c, tr.DisplayTitle()).FontSize(13).FontWeight(600).TextColor(titleColor).SingleLine()
@@ -625,47 +652,60 @@ func (a *App) renderLyricSearchModal(c *ui.Context, pal Palette) {
 	cands := append([]lyrics.Candidate(nil), a.lyricCandidates...)
 	a.dataMu.RUnlock()
 
-	ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(pal.Overlay).Children(func() {
+	modalPal := pal
+	modalTheme := buildUITheme(pal.Dark)
+	if a.nowPlayingOpen {
+		modalPal = paletteFor(true)
+		modalTheme = buildUITheme(true)
+	}
+
+	ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(modalPal.Overlay).Children(func() {
 		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			ui.Column(c).Width(520).MaxHeight(520).Padding(20).Radius(14).Background(pal.Card).Border(1, pal.Border).Gap(12).Children(func() {
-				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "手动搜索并更换歌词").FontSize(16).FontWeight(700).TextColor(pal.Text)
-					if iconButton(c.Key("lrc-modal-close"), iconClose, 15, pal.TextSecondary, "关闭").Clicked() {
-						a.lyricModalOpen = false
-					}
-				})
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
-					inp := ui.TextInput(c.Key("lrc-search-input"), &a.lyricSearchInput).Placeholder("输入歌名或歌手名…").Grow(1)
-					if inp.Submitted() {
-						a.SearchLyricCandidates(a.lyricSearchInput)
-					}
-					if ui.PrimaryButton(c.Key("lrc-search-go"), "搜索").Clicked() {
-						a.SearchLyricCandidates(a.lyricSearchInput)
-					}
-				})
-				if searching {
-					ui.Text(c, "正在检索网易云音乐与 LRCLIB…").FontSize(13).TextColor(pal.TextMuted)
-				} else if len(cands) == 0 {
-					ui.Text(c, "输入更准确的歌名搜索候选歌词，点击即可立即替换").FontSize(13).TextColor(pal.TextMuted)
-				} else {
-					ui.Scroll(c).Grow(1).FillWidth().MaxHeight(340).Children(func() {
-						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							for i, cand := range cands {
-								row := ui.Row(c.Key(fmt.Sprintf("lrc-cand-%d", i))).FillWidth().Padding(10, 12).Radius(8).Background(pal.Canvas).AlignItems(ui.Center).Justify(ui.SpaceBetween)
-								row.Children(func() {
-									ui.Column(c).Grow(1).Gap(2).Children(func() {
-										ui.Text(c, cand.Title).FontSize(14).Bold().TextColor(pal.Text).SingleLine()
-										ui.Text(c, fmt.Sprintf("%s · %s", cand.Artist, cand.Source)).FontSize(12).TextColor(pal.TextMuted).SingleLine()
-									})
-									ui.Text(c, formatSeconds(cand.Duration)).FontSize(12).TextColor(pal.TextMuted)
-								})
-								if row.Clicked() {
-									a.ApplyLyricCandidate(cand)
-								}
-							}
-						})
+			ui.Themed(c, modalTheme).Radius(14).Clip().Background(ui.Color{}).Children(func() {
+				ui.Column(c).Width(520).MaxHeight(520).Padding(20).Radius(14).Background(modalPal.Card).Border(1, modalPal.Border).Gap(12).Children(func() {
+					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, "手动搜索并更换歌词").FontSize(16).FontWeight(700).TextColor(modalPal.Text)
+						closeBtn := iconButton(c.Key("lrc-modal-close"), iconClose, 15, modalPal.TextSecondary, "关闭").MarginRight(-6)
+						if closeBtn.Clicked() {
+							a.lyricModalOpen = false
+						}
 					})
-				}
+					ui.Row(c).FillWidth().Gap(8).Children(func() {
+						inp := ui.TextInput(c.Key("lrc-search-input"), &a.lyricSearchInput).Placeholder("输入歌名或歌手名…").Grow(1)
+						if inp.Submitted() {
+							a.SearchLyricCandidates(a.lyricSearchInput)
+						}
+						if ui.PrimaryButton(c.Key("lrc-search-go"), "搜索").Clicked() {
+							a.SearchLyricCandidates(a.lyricSearchInput)
+						}
+					})
+					if searching {
+						ui.Text(c, "正在检索网易云音乐与 LRCLIB…").FontSize(13).TextColor(modalPal.TextMuted)
+					} else if len(cands) == 0 {
+						ui.Text(c, "输入更准确的歌名搜索候选歌词，点击即可立即替换").FontSize(13).TextColor(modalPal.TextMuted)
+					} else {
+						ui.Scroll(c).Grow(1).Basis(0).MinHeight(0).FillWidth().MaxHeight(340).Children(func() {
+							ui.Column(c).FillWidth().Gap(6).Children(func() {
+								for i, cand := range cands {
+									row := ui.Row(c.Key(fmt.Sprintf("lrc-cand-%d", i))).FillWidth().Padding(10, 12).Radius(8).Background(modalPal.Canvas).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Cursor(ui.CursorPointer)
+									if row.Hovered() {
+										row.Background(modalPal.Hover)
+									}
+									row.Children(func() {
+										ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+											ui.Text(c, cand.Title).FontSize(14).Bold().TextColor(modalPal.Text).SingleLine()
+											ui.Text(c, fmt.Sprintf("%s · %s", cand.Artist, cand.Source)).FontSize(12).TextColor(modalPal.TextMuted).SingleLine()
+										})
+										ui.Text(c, formatSeconds(cand.Duration)).FontSize(12).FontFeatures("tnum").TextColor(modalPal.TextMuted).NoWrap()
+									})
+									if row.Clicked() {
+										a.ApplyLyricCandidate(cand)
+									}
+								}
+							})
+						})
+					}
+				})
 			})
 		})
 	})
@@ -686,18 +726,25 @@ func (a *App) renderAddToPlaylistModal(c *ui.Context, pal Palette, track bilibil
 				if len(pls) == 0 {
 					ui.Text(c, "还没有自建歌单，请先在左侧栏输入名称新建一个歌单。").FontSize(13).TextColor(pal.TextMuted)
 				} else {
-					for _, pl := range pls {
-						btn := ui.Row(c.Key("pick-pl-"+pl.ID)).FillWidth().Padding(10, 12).Radius(8).Background(pal.Canvas).Justify(ui.SpaceBetween)
-						btn.Children(func() {
-							ui.Text(c, pl.Name).FontSize(14).TextColor(pal.Text)
-							ui.Text(c, fmt.Sprintf("%d 首", len(pl.Tracks))).FontSize(12).TextColor(pal.TextMuted)
+					ui.Scroll(c).FillWidth().MaxHeight(300).Children(func() {
+						ui.Column(c).FillWidth().Gap(6).Children(func() {
+							for _, pl := range pls {
+								btn := ui.Row(c.Key("pick-pl-"+pl.ID)).FillWidth().Padding(10, 12).Radius(8).Background(pal.Canvas).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Cursor(ui.CursorPointer)
+								if btn.Hovered() {
+									btn.Background(pal.Hover)
+								}
+								btn.Children(func() {
+									ui.Text(c, pl.Name).FontSize(14).TextColor(pal.Text).SingleLine().Grow(1)
+									ui.Text(c, fmt.Sprintf("%d 首", len(pl.Tracks))).FontSize(12).TextColor(pal.TextMuted).NoWrap()
+								})
+								if btn.Clicked() {
+									_ = a.store.AddTrackToPlaylist(pl.ID, track)
+									a.addToPlModalOpen = false
+									a.showToast("已添加到歌单：" + pl.Name)
+								}
+							}
 						})
-						if btn.Clicked() {
-							_ = a.store.AddTrackToPlaylist(pl.ID, track)
-							a.addToPlModalOpen = false
-							a.showToast("已添加到歌单：" + pl.Name)
-						}
-					}
+					})
 				}
 			})
 		})

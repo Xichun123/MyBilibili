@@ -64,6 +64,7 @@ type App struct {
 
 	// 页面导航与交互状态（主线程 UI 读取/修改）
 	page             PageID
+	prevPage         PageID
 	selectedPlaylist string
 	nowPlayingOpen   bool
 	nowPlayingTab    int // 0 歌词, 1 待播队列
@@ -669,6 +670,9 @@ func (a *App) OpenVideoDetail(bvidOrURL string) {
 		a.showToast("未识别到有效的 B 站 BV 号或视频链接")
 		return
 	}
+	if a.page != PageVideoDetail {
+		a.prevPage = a.page
+	}
 	a.page = PageVideoDetail
 	a.dataMu.Lock()
 	a.detailLoading = true
@@ -755,7 +759,7 @@ func (a *App) LoadBiliFolder(id int64, name string, isSeason bool, reset bool) {
 			tracks, err := a.bili.SeasonResources(ctx, id)
 			a.dataMu.Lock()
 			a.activeFolderLoad = false
-			if err == nil {
+			if err == nil && a.activeFolderID == id {
 				a.activeFolderList = tracks
 				a.activeFolderMore = false
 			}
