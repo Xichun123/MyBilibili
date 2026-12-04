@@ -1,0 +1,14 @@
+.mygo/
+.serena/
+build/
+build.noindex/
+dist/
+*.log
+*.exe
+*.app
+*.dmg
+.DS_Store
+e2e/node_modules/
+e2e/.e2e/
+e2e/test-results/
+

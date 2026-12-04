@@ -1,0 +1,13 @@
+{
+  "name": "mybilibili-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "doctor": "E2E_TELEMETRY_DISABLED=1 e2e doctor",
+    "test": "E2E_TELEMETRY_DISABLED=1 e2e run"
+  },
+  "devDependencies": {
+    "@e2e-dev/desktop": "0.1.1",
+    "e2e": "0.26.1"
+  }
+}

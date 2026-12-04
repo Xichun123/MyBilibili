@@ -1,0 +1,561 @@
+package library
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"mybilibili/internal/bilibili"
+)
+
+// Playlist 表示一个本地自建或从 B 站导入的歌单。
+type Playlist struct {
+	ID        string           `json:"id"`
+	Name      string           `json:"name"`
+	CreatedAt time.Time        `json:"created_at"`
+	UpdatedAt time.Time        `json:"updated_at,omitempty"`
+	Tracks    []bilibili.Track `json:"tracks"`
+}
+
+// WebDAVConfig 保存设备本地的 WebDAV 同步连接配置（不会上传到云端）。
+type WebDAVConfig struct {
+	Enabled    bool      `json:"enabled"`
+	Endpoint   string    `json:"endpoint"`
+	Username   string    `json:"username"`
+	Password   string    `json:"password"`
+	RemoteDir  string    `json:"remote_dir"`
+	AutoSync   bool      `json:"auto_sync"`
+	LastSyncAt time.Time `json:"last_sync_at,omitempty"`
+}
+
+// Configured 判断是否已填写可用的 WebDAV 服务器地址。
+func (c WebDAVConfig) Configured() bool {
+	return strings.TrimSpace(c.Endpoint) != ""
+}
+
+// NormalizedRemoteDir 返回规范化后的远端目录路径（留空时默认 /MyBilibili，显式填写 "/" 表示直接使用服务器根路径）。
+func (c WebDAVConfig) NormalizedRemoteDir() string {
+	dir := strings.TrimSpace(c.RemoteDir)
+	if dir == "" {
+		return "/MyBilibili"
+	}
+	dir = strings.ReplaceAll(dir, "\\", "/")
+	if dir == "/" {
+		return "/"
+	}
+	if !strings.HasPrefix(dir, "/") {
+		dir = "/" + dir
+	}
+	dir = strings.TrimRight(dir, "/")
+	if dir == "" {
+		return "/"
+	}
+	return dir
+}
+
+// State 是应用持久化到本地的完整状态。
+type State struct {
+	Session            bilibili.Session     `json:"session"`
+	Favorites          []bilibili.Track     `json:"favorites"`
+	FavoriteUpdated    map[string]time.Time `json:"favorite_updated,omitempty"`
+	FavoriteRemoved    map[string]time.Time `json:"favorite_removed,omitempty"`
+	Playlists          []Playlist           `json:"playlists"`
+	DeletedPlaylists   map[string]time.Time `json:"deleted_playlists,omitempty"`
+	History            []bilibili.Track     `json:"history"`
+	LyricOffsets       map[string]float64   `json:"lyric_offsets"`
+	LyricOffsetUpdated map[string]time.Time `json:"lyric_offset_updated,omitempty"`
+	CustomNoiseWords   []string             `json:"custom_noise_words,omitempty"`
+	LibraryUpdatedAt   time.Time            `json:"library_updated_at,omitempty"`
+	ThemeMode          string               `json:"theme_mode"` // "system" | "light" | "dark"
+	Volume             float64              `json:"volume"`
+	DeskLyrics         bool                 `json:"desk_lyrics"`
+	DeskLocked         bool                 `json:"desk_locked"`
+	DeskFontSize       float32              `json:"desk_font_size"`
+	DeskShowTrans      bool                 `json:"desk_show_trans"`
+	CacheMaxMB         int64                `json:"cache_max_mb"`
+	WebDAV             WebDAVConfig         `json:"webdav"`
+}
+
+// Store 负责线程安全地读写本地歌单、历史、偏好与登录凭据。
+type Store struct {
+	mu       sync.RWMutex
+	path     string
+	state    State
+	onChange func()
+}
+
+// DefaultStatePath 返回系统用户配置目录下的默认持久化文件路径。
+func DefaultStatePath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil || dir == "" {
+		dir = "."
+	}
+	return filepath.Join(dir, "MyBilibili", "state.json")
+}
+
+// Open 加载或初始化指定路径的本地状态存储。
+func Open(path string) (*Store, error) {
+	if path == "" {
+		path = DefaultStatePath()
+	}
+	s := &Store{
+		path: path,
+		state: State{
+			FavoriteUpdated:    make(map[string]time.Time),
+			FavoriteRemoved:    make(map[string]time.Time),
+			DeletedPlaylists:   make(map[string]time.Time),
+			LyricOffsets:       make(map[string]float64),
+			LyricOffsetUpdated: make(map[string]time.Time),
+			ThemeMode:          "dark",
+			Volume:             0.85,
+			DeskFontSize:       28,
+			DeskShowTrans:      true,
+			CacheMaxMB:         1024,
+			WebDAV: WebDAVConfig{
+				RemoteDir: "/MyBilibili",
+			},
+		},
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return s, nil
+		}
+		return s, err
+	}
+	if err := json.Unmarshal(data, &s.state); err != nil {
+		return s, err
+	}
+	s.ensureMapsLocked()
+	if s.state.ThemeMode == "" {
+		s.state.ThemeMode = "dark"
+	}
+	if s.state.Volume <= 0 || s.state.Volume > 1 {
+		s.state.Volume = 0.85
+	}
+	if s.state.DeskFontSize < 18 || s.state.DeskFontSize > 48 {
+		s.state.DeskFontSize = 28
+	}
+	if s.state.CacheMaxMB < 128 {
+		s.state.CacheMaxMB = 1024
+	}
+	if strings.TrimSpace(s.state.WebDAV.RemoteDir) == "" {
+		s.state.WebDAV.RemoteDir = "/MyBilibili"
+	}
+	return s, nil
+}
+
+func (s *Store) ensureMapsLocked() {
+	if s.state.FavoriteUpdated == nil {
+		s.state.FavoriteUpdated = make(map[string]time.Time)
+	}
+	if s.state.FavoriteRemoved == nil {
+		s.state.FavoriteRemoved = make(map[string]time.Time)
+	}
+	if s.state.DeletedPlaylists == nil {
+		s.state.DeletedPlaylists = make(map[string]time.Time)
+	}
+	if s.state.LyricOffsets == nil {
+		s.state.LyricOffsets = make(map[string]float64)
+	}
+	if s.state.LyricOffsetUpdated == nil {
+		s.state.LyricOffsetUpdated = make(map[string]time.Time)
+	}
+}
+
+// SetOnLibraryChange 注册曲库数据发生本地变更时的回调（用于触发防抖自动同步）。
+func (s *Store) SetOnLibraryChange(fn func()) {
+	s.mu.Lock()
+	s.onChange = fn
+	s.mu.Unlock()
+}
+
+func (s *Store) notifyLibraryChanged() {
+	s.mu.RLock()
+	fn := s.onChange
+	s.mu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (s *Store) saveLocked() error {
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(s.state, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.path)
+}
+
+func (s *Store) Session() bilibili.Session {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state.Session
+}
+
+func (s *Store) SaveSession(sess bilibili.Session) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.Session = sess
+	return s.saveLocked()
+}
+
+func (s *Store) ThemeMode() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state.ThemeMode
+}
+
+func (s *Store) SetThemeMode(mode string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.ThemeMode = mode
+	return s.saveLocked()
+}
+
+func (s *Store) Volume() float64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state.Volume
+}
+
+func (s *Store) SetVolume(v float64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.Volume = v
+	return s.saveLocked()
+}
+
+func (s *Store) CustomNoiseWords() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]string(nil), s.state.CustomNoiseWords...)
+}
+
+func (s *Store) Favorites() []bilibili.Track {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]bilibili.Track(nil), s.state.Favorites...)
+}
+
+func (s *Store) IsFavorite(trackKey string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, t := range s.state.Favorites {
+		if t.Key() == trackKey {
+			return true
+		}
+	}
+	return false
+}
+
+// ToggleFavorite 切换“我喜欢”状态并返回操作后的布尔值。
+func (s *Store) ToggleFavorite(track bilibili.Track) (bool, error) {
+	s.mu.Lock()
+	s.ensureMapsLocked()
+	now := time.Now().UTC()
+	key := track.Key()
+	var liked bool
+	found := false
+	for i, existing := range s.state.Favorites {
+		if existing.Key() == key {
+			s.state.Favorites = append(s.state.Favorites[:i], s.state.Favorites[i+1:]...)
+			s.state.FavoriteRemoved[key] = now
+			liked = false
+			found = true
+			break
+		}
+	}
+	if !found {
+		s.state.Favorites = append([]bilibili.Track{track}, s.state.Favorites...)
+		s.state.FavoriteUpdated[key] = now
+		delete(s.state.FavoriteRemoved, key)
+		liked = true
+	}
+	s.state.LibraryUpdatedAt = now
+	err := s.saveLocked()
+	s.mu.Unlock()
+	if err == nil {
+		s.notifyLibraryChanged()
+	}
+	return liked, err
+}
+
+func (s *Store) History() []bilibili.Track {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]bilibili.Track(nil), s.state.History...)
+}
+
+// RecordHistory 将曲目记入最近播放列表头部并去重，最多保留 100 条。
+func (s *Store) RecordHistory(track bilibili.Track) error {
+	s.mu.Lock()
+	key := track.Key()
+	filtered := make([]bilibili.Track, 0, len(s.state.History)+1)
+	filtered = append(filtered, track)
+	for _, h := range s.state.History {
+		if h.Key() == key {
+			continue
+		}
+		filtered = append(filtered, h)
+		if len(filtered) >= 100 {
+			break
+		}
+	}
+	s.state.History = filtered
+	s.state.LibraryUpdatedAt = time.Now().UTC()
+	err := s.saveLocked()
+	s.mu.Unlock()
+	return err
+}
+
+func (s *Store) Playlists() []Playlist {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Playlist, len(s.state.Playlists))
+	for i, pl := range s.state.Playlists {
+		pl.Tracks = append([]bilibili.Track(nil), pl.Tracks...)
+		out[i] = pl
+	}
+	return out
+}
+
+func (s *Store) CreatePlaylist(name string, initialTracks []bilibili.Track) (Playlist, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return Playlist{}, fmt.Errorf("歌单名称不能为空")
+	}
+	s.mu.Lock()
+	s.ensureMapsLocked()
+	now := time.Now().UTC()
+	pl := Playlist{
+		ID:        fmt.Sprintf("pl_%d", now.UnixNano()),
+		Name:      name,
+		CreatedAt: now,
+		UpdatedAt: now,
+		Tracks:    append([]bilibili.Track(nil), initialTracks...),
+	}
+	s.state.Playlists = append(s.state.Playlists, pl)
+	delete(s.state.DeletedPlaylists, pl.ID)
+	s.state.LibraryUpdatedAt = now
+	err := s.saveLocked()
+	s.mu.Unlock()
+	if err == nil {
+		s.notifyLibraryChanged()
+	}
+	return pl, err
+}
+
+func (s *Store) AddTrackToPlaylist(playlistID string, track bilibili.Track) error {
+	s.mu.Lock()
+	now := time.Now().UTC()
+	changed := false
+	found := false
+	for i := range s.state.Playlists {
+		if s.state.Playlists[i].ID != playlistID {
+			continue
+		}
+		found = true
+		dup := false
+		for _, existing := range s.state.Playlists[i].Tracks {
+			if existing.Key() == track.Key() {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			s.state.Playlists[i].Tracks = append(s.state.Playlists[i].Tracks, track)
+			s.state.Playlists[i].UpdatedAt = now
+			s.state.LibraryUpdatedAt = now
+			changed = true
+		}
+		break
+	}
+	if !found {
+		s.mu.Unlock()
+		return fmt.Errorf("未找到歌单")
+	}
+	var err error
+	if changed {
+		err = s.saveLocked()
+	}
+	s.mu.Unlock()
+	if changed && err == nil {
+		s.notifyLibraryChanged()
+	}
+	return err
+}
+
+func (s *Store) RemoveTrackFromPlaylist(playlistID, trackKey string) error {
+	s.mu.Lock()
+	now := time.Now().UTC()
+	changed := false
+	for i := range s.state.Playlists {
+		if s.state.Playlists[i].ID != playlistID {
+			continue
+		}
+		tracks := s.state.Playlists[i].Tracks
+		for j, t := range tracks {
+			if t.Key() == trackKey {
+				s.state.Playlists[i].Tracks = append(tracks[:j], tracks[j+1:]...)
+				s.state.Playlists[i].UpdatedAt = now
+				s.state.LibraryUpdatedAt = now
+				changed = true
+				break
+			}
+		}
+		break
+	}
+	var err error
+	if changed {
+		err = s.saveLocked()
+	}
+	s.mu.Unlock()
+	if changed && err == nil {
+		s.notifyLibraryChanged()
+	}
+	return err
+}
+
+func (s *Store) DeletePlaylist(playlistID string) error {
+	s.mu.Lock()
+	s.ensureMapsLocked()
+	now := time.Now().UTC()
+	changed := false
+	for i, pl := range s.state.Playlists {
+		if pl.ID == playlistID {
+			s.state.Playlists = append(s.state.Playlists[:i], s.state.Playlists[i+1:]...)
+			s.state.DeletedPlaylists[playlistID] = now
+			s.state.LibraryUpdatedAt = now
+			changed = true
+			break
+		}
+	}
+	var err error
+	if changed {
+		err = s.saveLocked()
+	}
+	s.mu.Unlock()
+	if changed && err == nil {
+		s.notifyLibraryChanged()
+	}
+	return err
+}
+
+func (s *Store) LyricOffset(trackKey string) float64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state.LyricOffsets[trackKey]
+}
+
+func (s *Store) SetLyricOffset(trackKey string, offsetSec float64) error {
+	s.mu.Lock()
+	s.ensureMapsLocked()
+	now := time.Now().UTC()
+	if offsetSec == 0 {
+		delete(s.state.LyricOffsets, trackKey)
+	} else {
+		s.state.LyricOffsets[trackKey] = offsetSec
+	}
+	s.state.LyricOffsetUpdated[trackKey] = now
+	s.state.LibraryUpdatedAt = now
+	err := s.saveLocked()
+	s.mu.Unlock()
+	if err == nil {
+		s.notifyLibraryChanged()
+	}
+	return err
+}
+
+// DeskSettings 返回桌面悬浮歌词的持久化配置。
+type DeskSettings struct {
+	Enabled   bool
+	Locked    bool
+	FontSize  float32
+	ShowTrans bool
+}
+
+func (s *Store) DeskSettings() DeskSettings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return DeskSettings{
+		Enabled:   s.state.DeskLyrics,
+		Locked:    s.state.DeskLocked,
+		FontSize:  s.state.DeskFontSize,
+		ShowTrans: s.state.DeskShowTrans,
+	}
+}
+
+func (s *Store) SaveDeskSettings(d DeskSettings) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.DeskLyrics = d.Enabled
+	s.state.DeskLocked = d.Locked
+	if d.FontSize >= 18 && d.FontSize <= 48 {
+		s.state.DeskFontSize = d.FontSize
+	}
+	s.state.DeskShowTrans = d.ShowTrans
+	return s.saveLocked()
+}
+
+func (s *Store) CacheMaxMB() int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state.CacheMaxMB
+}
+
+func (s *Store) SetCacheMaxMB(mb int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if mb < 128 {
+		mb = 128
+	}
+	s.state.CacheMaxMB = mb
+	return s.saveLocked()
+}
+
+// WebDAVConfig 返回当前的 WebDAV 同步配置。
+func (s *Store) WebDAVConfig() WebDAVConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	cfg := s.state.WebDAV
+	if strings.TrimSpace(cfg.RemoteDir) == "" {
+		cfg.RemoteDir = "/MyBilibili"
+	}
+	return cfg
+}
+
+// SaveWebDAVConfig 保存 WebDAV 连接与自动同步配置。
+func (s *Store) SaveWebDAVConfig(cfg WebDAVConfig) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg.Endpoint = strings.TrimSpace(cfg.Endpoint)
+	cfg.Username = strings.TrimSpace(cfg.Username)
+	cfg.RemoteDir = cfg.NormalizedRemoteDir()
+	// 保留已记录的最近同步时间（若调用方未显式覆写）
+	if cfg.LastSyncAt.IsZero() {
+		cfg.LastSyncAt = s.state.WebDAV.LastSyncAt
+	}
+	s.state.WebDAV = cfg
+	return s.saveLocked()
+}
+
+// MarkWebDAVSynced 更新最近一次成功同步的时间。
+func (s *Store) MarkWebDAVSynced(at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.WebDAV.LastSyncAt = at.UTC()
+	return s.saveLocked()
+}
