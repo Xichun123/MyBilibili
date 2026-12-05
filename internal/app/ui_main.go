@@ -54,9 +54,12 @@ func (a *App) View(c *ui.Context) {
 		}
 		c.After(interval)
 	}
+	a.dataMu.Lock()
 	if a.toastMsg != "" && time.Now().After(a.toastUntil) {
 		a.toastMsg = ""
 	}
+	toastMsg := a.toastMsg
+	a.dataMu.Unlock()
 
 	a.handleShortcuts(c, snap)
 
@@ -114,8 +117,8 @@ func (a *App) View(c *ui.Context) {
 		if mobile && a.mobileNewPlSheetOpen {
 			a.renderMobileNewPlaylistSheet(c)
 		}
-		if a.toastMsg != "" {
-			a.renderToast(c, pal, a.toastMsg)
+		if toastMsg != "" {
+			a.renderToast(c, pal, toastMsg)
 		}
 	})
 }
@@ -976,7 +979,8 @@ func (a *App) renderLoginModal(c *ui.Context, pal Palette) {
 		if scrim.Clicked() {
 			a.CloseLoginModal()
 		}
-		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).PassThrough().Children(func() {
+		// 居中容器与遮罩同为 Absolute 兄弟节点，确保弹窗严格绘制并命中在半透明遮罩之上
+		ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).AlignItems(ui.Center).Justify(ui.Center).PassThrough().Children(func() {
 			card := ui.Column(c.Key("desk-login-card")).Width(modalW).Padding(22).AlignItems(ui.Center).Gap(14)
 			deskCardStyle(card, pal, 18)
 			card.Shadow(0, 20, 56, -8, ui.RGBA(0, 0, 0, 0.36))
@@ -1086,7 +1090,8 @@ func (a *App) renderLyricSearchModal(c *ui.Context, pal Palette) {
 		if scrim.Clicked() {
 			a.lyricModalOpen = false
 		}
-		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).PassThrough().Children(func() {
+		// 居中容器与遮罩同为 Absolute 兄弟节点，确保弹窗严格绘制并命中在半透明遮罩之上
+		ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).AlignItems(ui.Center).Justify(ui.Center).PassThrough().Children(func() {
 			themed := ui.Themed(c.Key("desk-lrc-card"), modalTheme).Radius(16).Clip().Background(ui.Color{}).
 				Shadow(0, 20, 56, -8, ui.RGBA(0, 0, 0, 0.38))
 			if !a.isHeadless {
@@ -1168,7 +1173,8 @@ func (a *App) renderAddToPlaylistModal(c *ui.Context, pal Palette, track bilibil
 		if scrim.Clicked() {
 			a.addToPlModalOpen = false
 		}
-		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).PassThrough().Children(func() {
+		// 居中容器与遮罩同为 Absolute 兄弟节点，确保弹窗严格绘制并命中在半透明遮罩之上
+		ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).AlignItems(ui.Center).Justify(ui.Center).PassThrough().Children(func() {
 			card := ui.Column(c.Key("desk-addpl-card")).Width(modalW).Padding(20).Gap(12)
 			deskCardStyle(card, pal, 16)
 			card.Shadow(0, 20, 56, -8, ui.RGBA(0, 0, 0, 0.34))

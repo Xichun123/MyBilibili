@@ -318,8 +318,10 @@ func (a *App) invalidate() {
 }
 
 func (a *App) showToast(msg string) {
+	a.dataMu.Lock()
 	a.toastMsg = msg
 	a.toastUntil = time.Now().Add(2500 * time.Millisecond)
+	a.dataMu.Unlock()
 	a.invalidate()
 }
 
