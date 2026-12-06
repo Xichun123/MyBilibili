@@ -22,7 +22,7 @@ export default {
       }),
       app: {
         bundleId: 'com.example.mybilibili',
-        appPath: '../build/android/mybilibili-0.0.2.apk',
+        appPath: '../build/android/mybilibili-0.0.3.apk',
       },
     },
   ],
