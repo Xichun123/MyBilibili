@@ -57,7 +57,7 @@ if [[ ! -d "$MYGO_DIR/internal/mobile/ios/Sources/MyGoHost" ]]; then
 fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/mybilibili-ios-unsigned.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
+trap 'chmod -R u+w "$WORK" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
 OUT_DIR="$ROOT_DIR/$OUT_ROOT/ios-arm64"
 mkdir -p "$OUT_DIR"
@@ -75,6 +75,7 @@ GOOS=ios GOARCH=arm64 CGO_ENABLED=1 \
 echo "==> Compiling MyGo iOS Swift host"
 HOST_DIR="$WORK/host"
 cp -R "$MYGO_DIR/internal/mobile/ios" "$HOST_DIR"
+chmod -R u+w "$HOST_DIR"
 xcrun --sdk iphoneos swiftc \
   -parse-as-library -module-name MyGoHost \
   -target "$TARGET" -sdk "$SDK_PATH" \

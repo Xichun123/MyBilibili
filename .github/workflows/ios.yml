@@ -78,8 +78,11 @@ jobs:
           APP="$WORK/Payload/MyBilibili.app"
           test -f "$APP/MyBilibili"
           test -f "$APP/Frameworks/Iosmedia.framework/Iosmedia"
+          test -f "$APP/Assets.car"
           test -f "$APP/Info.plist"
           test -f "$APP/PrivacyInfo.xcprivacy"
+          lipo -info "$APP/MyBilibili" | grep -q 'arm64'
+          lipo -info "$APP/Frameworks/Iosmedia.framework/Iosmedia" | grep -q 'arm64'
           plutil -lint "$APP/Info.plist"
           BG="$(/usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes:0' "$APP/Info.plist")"
           ATS="$(/usr/libexec/PlistBuddy -c 'Print :NSAppTransportSecurity:NSAllowsLocalNetworking' "$APP/Info.plist")"
