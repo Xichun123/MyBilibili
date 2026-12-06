@@ -28,6 +28,7 @@ type Line struct {
 // Document 表示一次匹配到的完整歌词结果。
 type Document struct {
 	Source   string // "网易云音乐" / "LRCLIB" / "B站字幕"
+	SongID   string // 命中网易云音乐时的歌曲 ID，便于评论模块直接复用
 	Title    string
 	Artist   string
 	Synced   bool
@@ -383,6 +384,115 @@ func (f *Fetcher) LoadCandidate(ctx context.Context, cand Candidate) (*Document,
 	return f.fetchNetEaseLyricByID(ctx, cand.ID, cand.Title, cand.Artist)
 }
 
+
+// FetchNetEaseLyricByID 直接按指定网易云歌曲 ID 拉取同步歌词（用于持久化歌曲绑定直连）。
+func (f *Fetcher) FetchNetEaseLyricByID(ctx context.Context, songID, title, artist string) (*Document, error) {
+	songID = strings.TrimSpace(songID)
+	if songID == "" {
+		return nil, fmt.Errorf("lyrics: empty netease song id")
+	}
+	return f.fetchNetEaseLyricByID(ctx, songID, title, artist)
+}
+
+// SearchNetEase 仅检索网易云音乐歌曲候选（用于评论区的「换一首匹配」）。
+func (f *Fetcher) SearchNetEase(ctx context.Context, keyword string, limit int) ([]Candidate, error) {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	return f.searchNetEase(ctx, keyword, limit)
+}
+
+// MatchNetEaseSong 为一首 B 站曲目做较高置信度的网易云原曲匹配，宁缺毋滥，避免把无关歌曲的热评贴到 B 站原创/杂谈视频下。
+func (f *Fetcher) MatchNetEaseSong(ctx context.Context, track bilibili.Track, extraNoise []string) (*Candidate, error) {
+	song, artist := CleanTitle(track.DisplayTitle(), track.Artist, extraNoise)
+	query := strings.TrimSpace(song)
+	if artist != "" && !strings.Contains(strings.ToLower(query), strings.ToLower(artist)) {
+		query = strings.TrimSpace(query + " " + artist)
+	}
+	if query == "" {
+		query = strings.TrimSpace(track.DisplayTitle())
+	}
+	if query == "" {
+		return nil, fmt.Errorf("lyrics: empty track title")
+	}
+
+	cands, err := f.searchNetEase(ctx, query, 6)
+	if (err != nil || len(cands) == 0) && song != "" && song != query {
+		cands, err = f.searchNetEase(ctx, song, 6)
+	}
+	if err != nil || len(cands) == 0 {
+		return nil, err
+	}
+	best, ok := pickConfidentNetEaseCandidate(cands, song, artist, track.Duration)
+	if !ok {
+		return nil, fmt.Errorf("lyrics: no confident netease song match")
+	}
+	return &best, nil
+}
+
+func pickConfidentNetEaseCandidate(cands []Candidate, songHint, artistHint string, durationSec int) (Candidate, bool) {
+	normSong := normalizeMatchToken(songHint)
+	normArtist := normalizeMatchToken(artistHint)
+	if normSong == "" {
+		return Candidate{}, false
+	}
+
+	bestIdx := -1
+	bestScore := math.MaxFloat64
+	for i, c := range cands {
+		normTitle := normalizeMatchToken(c.Title)
+		if normTitle == "" {
+			continue
+		}
+		titleMatch := normTitle == normSong ||
+			(len([]rune(normSong)) >= 2 && strings.Contains(normTitle, normSong)) ||
+			(len([]rune(normTitle)) >= 2 && strings.Contains(normSong, normTitle))
+		if !titleMatch {
+			continue
+		}
+
+		score := 0.0
+		if normTitle == normSong {
+			score -= 10
+		}
+		if normArtist != "" && strings.Contains(normalizeMatchToken(c.Artist), normArtist) {
+			score -= 8
+		}
+		if durationSec > 0 && c.Duration > 0 {
+			diff := math.Abs(float64(c.Duration - durationSec))
+			// 若时长差距超过 45 秒且歌手也不匹配，宁可判不匹配，避免合集/长视频错配单曲。
+			if diff > 45 && (normArtist == "" || !strings.Contains(normalizeMatchToken(c.Artist), normArtist)) {
+				continue
+			}
+			score += diff * 0.5
+		}
+		if score < bestScore {
+			bestScore = score
+			bestIdx = i
+		}
+	}
+	if bestIdx < 0 {
+		return Candidate{}, false
+	}
+	return cands[bestIdx], true
+}
+
+func normalizeMatchToken(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r >= 0x4e00 && r <= 0x9fff || r >= 0x3040 && r <= 0x30ff || r >= 0xac00 && r <= 0xd7af {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func (f *Fetcher) fetchFromNetEase(ctx context.Context, query, songHint string, durationSec int) (*Document, error) {
 	cands, err := f.searchNetEase(ctx, query, 6)
 	if err != nil || len(cands) == 0 {
@@ -510,6 +620,7 @@ func (f *Fetcher) fetchNetEaseLyricByID(ctx context.Context, songID, title, arti
 	lines := ParseLRC(payload.Lrc.Lyric, payload.Tlyric.Lyric)
 	return &Document{
 		Source: "网易云音乐",
+		SongID: songID,
 		Title:  title,
 		Artist: artist,
 		Synced: len(lines) > 0,

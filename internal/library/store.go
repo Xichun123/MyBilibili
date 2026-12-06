@@ -61,19 +61,28 @@ func (c WebDAVConfig) NormalizedRemoteDir() string {
 	return dir
 }
 
+// NetEaseBinding 记录单曲（bvid:cid）手动或确认绑定的网易云歌曲，供歌词与网易云评论共用并跨端同步。
+type NetEaseBinding struct {
+	SongID string `json:"song_id"`
+	Title  string `json:"title,omitempty"`
+	Artist string `json:"artist,omitempty"`
+}
+
 // State 是应用持久化到本地的完整状态。
 type State struct {
-	Session            bilibili.Session     `json:"session"`
-	Favorites          []bilibili.Track     `json:"favorites"`
-	FavoriteUpdated    map[string]time.Time `json:"favorite_updated,omitempty"`
-	FavoriteRemoved    map[string]time.Time `json:"favorite_removed,omitempty"`
-	Playlists          []Playlist           `json:"playlists"`
-	DeletedPlaylists   map[string]time.Time `json:"deleted_playlists,omitempty"`
-	History            []bilibili.Track     `json:"history"`
-	HistoryUpdated     map[string]time.Time `json:"history_updated,omitempty"`
-	SearchHistory      []string             `json:"search_history,omitempty"`
-	LyricOffsets       map[string]float64   `json:"lyric_offsets"`
-	LyricOffsetUpdated map[string]time.Time `json:"lyric_offset_updated,omitempty"`
+	Session               bilibili.Session          `json:"session"`
+	Favorites             []bilibili.Track          `json:"favorites"`
+	FavoriteUpdated       map[string]time.Time      `json:"favorite_updated,omitempty"`
+	FavoriteRemoved       map[string]time.Time      `json:"favorite_removed,omitempty"`
+	Playlists             []Playlist                `json:"playlists"`
+	DeletedPlaylists      map[string]time.Time      `json:"deleted_playlists,omitempty"`
+	History               []bilibili.Track          `json:"history"`
+	HistoryUpdated        map[string]time.Time      `json:"history_updated,omitempty"`
+	SearchHistory         []string                  `json:"search_history,omitempty"`
+	LyricOffsets          map[string]float64        `json:"lyric_offsets"`
+	LyricOffsetUpdated    map[string]time.Time      `json:"lyric_offset_updated,omitempty"`
+	NetEaseBindings       map[string]NetEaseBinding `json:"netease_bindings,omitempty"`
+	NetEaseBindingUpdated map[string]time.Time      `json:"netease_binding_updated,omitempty"`
 	CustomNoiseWords   []string             `json:"custom_noise_words,omitempty"`
 	LibraryUpdatedAt   time.Time            `json:"library_updated_at,omitempty"`
 	ThemeMode          string               `json:"theme_mode"` // "system" | "light" | "dark"
@@ -119,8 +128,10 @@ func Open(path string) (*Store, error) {
 			FavoriteRemoved:    make(map[string]time.Time),
 			DeletedPlaylists:   make(map[string]time.Time),
 			HistoryUpdated:     make(map[string]time.Time),
-			LyricOffsets:       make(map[string]float64),
-			LyricOffsetUpdated: make(map[string]time.Time),
+			LyricOffsets:          make(map[string]float64),
+			LyricOffsetUpdated:    make(map[string]time.Time),
+			NetEaseBindings:       make(map[string]NetEaseBinding),
+			NetEaseBindingUpdated: make(map[string]time.Time),
 			ThemeMode:          "dark",
 			Volume:             0.85,
 			DeskFontSize:       28,
@@ -178,6 +189,12 @@ func (s *Store) ensureMapsLocked() {
 	}
 	if s.state.LyricOffsetUpdated == nil {
 		s.state.LyricOffsetUpdated = make(map[string]time.Time)
+	}
+	if s.state.NetEaseBindings == nil {
+		s.state.NetEaseBindings = make(map[string]NetEaseBinding)
+	}
+	if s.state.NetEaseBindingUpdated == nil {
+		s.state.NetEaseBindingUpdated = make(map[string]time.Time)
 	}
 	for i := range s.state.Playlists {
 		if s.state.Playlists[i].TrackAdded == nil {
@@ -761,4 +778,44 @@ func (s *Store) SetIgnoredUpdateVersion(ver string) error {
 	defer s.mu.Unlock()
 	s.state.IgnoredUpdateVersion = strings.TrimSpace(ver)
 	return s.saveLocked()
+}
+
+
+// NetEaseBinding 返回某首 B 站单曲（trackKey = bvid:cid）已持久化的网易云歌曲绑定。
+func (s *Store) NetEaseBinding(trackKey string) (NetEaseBinding, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	b, ok := s.state.NetEaseBindings[trackKey]
+	if !ok || strings.TrimSpace(b.SongID) == "" {
+		return NetEaseBinding{}, false
+	}
+	return b, true
+}
+
+// SetNetEaseBinding 保存或清除某首单曲的网易云歌曲绑定，并触发多端同步通知。
+func (s *Store) SetNetEaseBinding(trackKey string, binding NetEaseBinding) error {
+	trackKey = strings.TrimSpace(trackKey)
+	if trackKey == "" {
+		return nil
+	}
+	binding.SongID = strings.TrimSpace(binding.SongID)
+	binding.Title = strings.TrimSpace(binding.Title)
+	binding.Artist = strings.TrimSpace(binding.Artist)
+
+	s.mu.Lock()
+	s.ensureMapsLocked()
+	now := time.Now().UTC()
+	if binding.SongID == "" {
+		delete(s.state.NetEaseBindings, trackKey)
+	} else {
+		s.state.NetEaseBindings[trackKey] = binding
+	}
+	s.state.NetEaseBindingUpdated[trackKey] = now
+	s.state.LibraryUpdatedAt = now
+	err := s.saveLocked()
+	s.mu.Unlock()
+	if err == nil {
+		s.notifyLibraryChanged()
+	}
+	return err
 }

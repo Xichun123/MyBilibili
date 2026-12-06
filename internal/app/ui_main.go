@@ -60,6 +60,7 @@ func (a *App) View(c *ui.Context) {
 		a.toastMsg = ""
 	}
 	toastMsg := a.toastMsg
+	a.commentVisible = (!mobile && a.nowPlayingOpen && a.nowPlayingTab == 1) || (mobile && a.commentSheetOpen)
 	a.dataMu.Unlock()
 
 	a.handleShortcuts(c, snap)
@@ -94,6 +95,9 @@ func (a *App) View(c *ui.Context) {
 			a.renderNowPlaying(c, pal, snap, vp)
 		}
 
+		if mobile && a.commentSheetOpen {
+			a.renderMobileCommentsSheet(c, snap)
+		}
 		if a.loginModalOpen {
 			if mobile {
 				a.renderMobileLoginSheet(c)
@@ -180,6 +184,15 @@ func (a *App) handleShortcuts(c *ui.Context, snap player.Snapshot) {
 		}
 		if a.lyricModalOpen {
 			a.lyricModalOpen = false
+			a.lyricModalNetEaseOnly = false
+			return
+		}
+		if a.commentSheetOpen {
+			if a.commentMobileFloorID != "" {
+				a.commentMobileFloorID = ""
+			} else {
+				a.commentSheetOpen = false
+			}
 			return
 		}
 		if a.addToPlModalOpen {
@@ -1170,11 +1183,16 @@ func (a *App) renderLyricSearchModal(c *ui.Context, pal Palette) {
 				deskCardStyle(card, modalPal, 16)
 				card.Clicked() // 拦截弹窗内空白点击，避免误触背板关闭
 				card.Children(func() {
+					modalTitle := "手动搜索并更换歌词"
+					if a.lyricModalNetEaseOnly {
+						modalTitle = "搜索并绑定网易云歌曲"
+					}
 					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "手动搜索并更换歌词").FontSize(16).FontWeight(700).TextColor(modalPal.Text)
+						ui.Text(c, modalTitle).FontSize(16).FontWeight(700).TextColor(modalPal.Text)
 						closeBtn := iconButton(c.Key("lrc-modal-close"), iconClose, 15, modalPal.TextSecondary, "关闭").MarginRight(-6)
 						if closeBtn.Clicked() {
 							a.lyricModalOpen = false
+							a.lyricModalNetEaseOnly = false
 						}
 					})
 					ui.Row(c).FillWidth().Gap(8).Children(func() {
@@ -1187,9 +1205,17 @@ func (a *App) renderLyricSearchModal(c *ui.Context, pal Palette) {
 						}
 					})
 					if searching {
-						ui.Text(c, "正在检索网易云音乐与 LRCLIB…").FontSize(13).TextColor(modalPal.TextMuted)
+						searchMsg := "正在检索网易云音乐与 LRCLIB…"
+						if a.lyricModalNetEaseOnly {
+							searchMsg = "正在检索网易云音乐歌曲…"
+						}
+						ui.Text(c, searchMsg).FontSize(13).TextColor(modalPal.TextMuted)
 					} else if len(cands) == 0 {
-						ui.Text(c, "未找到匹配歌词，试试换个更简短的歌名或歌手名").FontSize(13).TextColor(modalPal.TextMuted)
+						emptyMsg := "未找到匹配歌词，试试换个更简短的歌名或歌手名"
+						if a.lyricModalNetEaseOnly {
+							emptyMsg = "未找到匹配歌曲，试试换个更简短的歌名或歌手名"
+						}
+						ui.Text(c, emptyMsg).FontSize(13).TextColor(modalPal.TextMuted)
 					} else {
 						// 使用显式高度，避免在自适应 MaxHeight 弹窗内 Grow(1).Basis(0) 塌缩为 0px
 						listH := min(float32(340), max(float32(180), modalMaxH-150))

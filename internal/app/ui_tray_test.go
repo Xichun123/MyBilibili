@@ -635,3 +635,23 @@ func TestTrayToolTipAndHeadlessAttach(t *testing.T) {
 	nilTray.invalidatePanel()
 	nilTray.sync()
 }
+
+
+func TestTrayFlyoutOptionsNonActivating(t *testing.T) {
+	opts := trayFlyoutOptions(nil, nil)
+	if opts.Popover {
+		t.Fatalf("Popover must be false so clicking the macOS menu bar icon never activates the app or raises the main window")
+	}
+	if opts.Vibrancy != mygo.VibrancyPopover {
+		t.Fatalf("Vibrancy = %q, want %q", opts.Vibrancy, mygo.VibrancyPopover)
+	}
+	if opts.CornerRadius != 12 {
+		t.Fatalf("CornerRadius = %d, want 12", opts.CornerRadius)
+	}
+	if !opts.Shadow || !opts.Focusable || !opts.FitContent {
+		t.Fatalf("expected Shadow/Focusable/FitContent all enabled, got %+v", opts)
+	}
+	if opts.Placement != mygo.PlacementBottom || opts.Gap <= 0 {
+		t.Fatalf("Placement=%q Gap=%d, want bottom with positive gap", opts.Placement, opts.Gap)
+	}
+}

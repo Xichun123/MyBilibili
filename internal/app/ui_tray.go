@@ -128,6 +128,30 @@ func (t *trayController) TogglePanel() {
 	t.OpenPanel()
 }
 
+// trayFlyoutOptions 构造状态栏迷你播控浮层的窗口配置。
+// 必须保持 Popover: false：MyGo 的 NSPopover 在锚定托盘图标时会主动调用
+// activateIgnoringOtherApps，导致有主窗口的普通桌面应用在点击菜单栏图标时把后台主窗口一并拉到最前。
+// 使用非激活面板配合系统毛玻璃材质与连续圆角阴影，既保留毛玻璃质感与点击外部/Esc 收起，又不会唤起主窗口。
+func trayFlyoutOptions(tray *mygo.Tray, content mygo.Content) mygo.FlyoutOptions {
+	return mygo.FlyoutOptions{
+		Tray:         tray,
+		Placement:    mygo.PlacementBottom,
+		Gap:          6,
+		Width:        trayPanelWidth,
+		Height:       300,
+		FitContent:   true,
+		MinWidth:     trayPanelWidth,
+		MaxWidth:     trayPanelWidth,
+		MaxHeight:    trayPanelMaxHeight,
+		Focusable:    true,
+		Shadow:       true,
+		Popover:      false,
+		Vibrancy:     mygo.VibrancyPopover,
+		CornerRadius: 12,
+		Content:      content,
+	}
+}
+
 // OpenPanel 在状态栏图标旁打开迷你播控浮层；已打开时不重复创建。
 func (t *trayController) OpenPanel() {
 	t.mu.Lock()
@@ -139,23 +163,9 @@ func (t *trayController) OpenPanel() {
 
 	a := t.a
 	a.resetTrayPanelState()
-	p := mygo.NewFlyout(mygo.FlyoutOptions{
-		Tray:       t.tray,
-		Placement:  mygo.PlacementBottom,
-		Gap:        4,
-		Width:      trayPanelWidth,
-		Height:     300,
-		FitContent: true,
-		MinWidth:   trayPanelWidth,
-		MaxWidth:   trayPanelWidth,
-		MaxHeight:  trayPanelMaxHeight,
-		Focusable:  true,
-		Shadow:     true,
-		Popover:    true,
-		Content: ui.View(func(c *ui.Context) {
-			a.renderTrayPopover(c, t.openFromPanel, t.quitFromPanel)
-		}),
-	})
+	p := mygo.NewFlyout(trayFlyoutOptions(t.tray, ui.View(func(c *ui.Context) {
+		a.renderTrayPopover(c, t.openFromPanel, t.quitFromPanel)
+	})))
 	t.mu.Lock()
 	t.panel = p
 	t.mu.Unlock()

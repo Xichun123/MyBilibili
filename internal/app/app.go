@@ -20,6 +20,7 @@ import (
 
 	"mybilibili/internal/bilibili"
 	"mybilibili/internal/cache"
+	"mybilibili/internal/comments"
 	"mybilibili/internal/dashhls"
 	"mybilibili/internal/library"
 	"mybilibili/internal/lyrics"
@@ -56,9 +57,10 @@ type App struct {
 	hls      *dashhls.Server
 	cacheMgr *cache.Manager
 	player   *player.Controller
-	store    *library.Store
-	lyrics   *lyrics.Fetcher
-	desk     *deskLyrics
+	store       *library.Store
+	lyrics      *lyrics.Fetcher
+	commentsSvc *comments.Service
+	desk        *deskLyrics
 	// trayPlayer 是迷你播控浮层使用的播放器能力（运行时即 player），便于无头测试注入假实现。
 	trayPlayer trayPlayer
 
@@ -72,7 +74,7 @@ type App struct {
 	prevPage         PageID
 	selectedPlaylist string
 	nowPlayingOpen   bool
-	nowPlayingTab    int // 0 歌词, 1 待播队列
+	nowPlayingTab    int // 0 歌词, 1 评论, 2 待播队列
 	mobileLibTab         int    // 0 喜欢, 1 B站收藏, 2 歌单, 3 离线, 4 历史
 	mobileSettingsSub    string // "" 概览 | "appearance" | "playback" | "cache" | "webdav"
 	mobileNPLyrics       bool
@@ -170,10 +172,40 @@ type App struct {
 	lyricDoc         *lyrics.Document
 	lyricLoading     bool
 	lyricOffset      float64
-	lyricModalOpen   bool
-	lyricSearchInput string
-	lyricCandidates  []lyrics.Candidate
-	lyricSearching   bool
+	lyricModalOpen        bool
+	lyricModalNetEaseOnly bool
+	lyricSearchInput      string
+	lyricCandidates       []lyrics.Candidate
+	lyricSearching        bool
+
+	// 双源评论界面与异步状态（UI 展开态由主线程读写，异步拉取态由 dataMu 保护）
+	commentSheetOpen     bool
+	commentExpanded      map[string]bool
+	commentFloorOpen     map[string]bool
+	commentMobileFloorID string
+	commentVisible       bool
+	commentTrackKey      string
+	commentSource        comments.Source
+	commentSourceManual  bool
+	commentSort          comments.SortMode
+	commentMatchSongID   string
+	commentMatchTitle    string
+	commentMatchArtist   string
+	commentMatchManual   bool
+	commentMatchChecked  bool
+	commentBiliAID       int64
+	commentLoading       bool
+	commentLoadingMore   bool
+	commentErr           string
+	commentTotal         int
+	commentHasMore       bool
+	commentNextCursor    string
+	commentNextPage      int
+	commentGuestLimited  bool
+	commentItems         []comments.Comment
+	commentFloors        map[string]*commentFloorState
+	commentSeq           uint64
+	commentDebounceTimer *time.Timer
 
 	// 应用内检查更新状态（由 dataMu 保护，支持桌面原生自动更新与 GitHub Releases 双轨）
 	updaterSvc           *updater.Service
@@ -200,6 +232,13 @@ type App struct {
 	covers       map[string]*cachedCover
 	coverLoading map[string]bool
 	coverOrder   []string
+
+	// 评论头像独立有界 LRU 缓存（最多 80 张缩略图，最多 4 并发拉取，避免撑爆内存）
+	avatarMu      sync.RWMutex
+	avatars       map[string]*ui.Bitmap
+	avatarLoading map[string]bool
+	avatarOrder   []string
+	avatarSem     chan struct{}
 }
 
 // Options 控制应用初始化方式（支持无头测试传入独立路径与禁用系统媒体控制）。
@@ -252,6 +291,12 @@ func New(opts Options) (*App, error) {
 		trayPlayer:        ctrl,
 		store:             store,
 		lyrics:            lyrics.NewFetcher(bili),
+		commentsSvc:       comments.NewService(bili),
+		commentSource:     comments.SourceNetEase,
+		commentSort:       comments.SortHot,
+		commentExpanded:   make(map[string]bool),
+		commentFloorOpen:  make(map[string]bool),
+		commentFloors:     make(map[string]*commentFloorState),
 		isHeadless:        opts.Headless,
 		page:              PageDiscover,
 		darkMode:          dark,
@@ -273,6 +318,9 @@ func New(opts Options) (*App, error) {
 		downloading:       make(map[string]int),
 		covers:            make(map[string]*cachedCover),
 		coverLoading:      make(map[string]bool),
+		avatars:           make(map[string]*ui.Bitmap),
+		avatarLoading:     make(map[string]bool),
+		avatarSem:         make(chan struct{}, 4),
 	}
 
 	store.SetOnLibraryChange(a.scheduleAutoSync)
@@ -339,6 +387,10 @@ func (a *App) Close() {
 	if a.startupUpdateTimer != nil {
 		a.startupUpdateTimer.Stop()
 		a.startupUpdateTimer = nil
+	}
+	if a.commentDebounceTimer != nil {
+		a.commentDebounceTimer.Stop()
+		a.commentDebounceTimer = nil
 	}
 	updCancel := a.updateCancel
 	a.updateCancel = nil
@@ -1131,6 +1183,9 @@ func (a *App) OpenLoginModal() {
 				switch res.Status {
 				case bilibili.QRCodeConfirmed:
 					_ = a.store.SaveSession(res.Session)
+					if a.commentsSvc != nil {
+						a.commentsSvc.InvalidateCache()
+					}
 					a.dataMu.Lock()
 					a.loginStatus = "登录成功！"
 					a.loginModalOpen = false
@@ -1204,6 +1259,9 @@ func (a *App) LoginWithCookie(raw string) {
 		}
 
 		_ = a.store.SaveSession(a.bili.Session())
+		if a.commentsSvc != nil {
+			a.commentsSvc.InvalidateCache()
+		}
 		a.dataMu.Lock()
 		a.cookieBusy = false
 		a.cookieInput = ""
@@ -1240,12 +1298,16 @@ func (a *App) Logout() {
 	a.activeFolderList = nil
 	a.toViewTracks = nil
 	a.dataMu.Unlock()
+	if a.commentsSvc != nil {
+		a.commentsSvc.InvalidateCache()
+	}
 	a.showToast("已退出 B 站账号")
 }
 
 func (a *App) onTrackStarted(track bilibili.Track) {
 	_ = a.store.RecordHistory(track)
 	a.loadLyricsForTrack(track)
+	a.scheduleCommentsForTrack(track)
 	if track.CoverURL != "" {
 		a.ensureCover(track.CoverURL, track.Key())
 	}
@@ -1266,7 +1328,15 @@ func (a *App) loadLyricsForTrack(track bilibili.Track) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
-		doc, _ := a.lyrics.FetchForTrack(ctx, track, a.store.CustomNoiseWords())
+		var doc *lyrics.Document
+		if binding, ok := a.store.NetEaseBinding(key); ok {
+			if boundDoc, err := a.lyrics.FetchNetEaseLyricByID(ctx, binding.SongID, binding.Title, binding.Artist); err == nil && boundDoc != nil && len(boundDoc.Lines) > 0 {
+				doc = boundDoc
+			}
+		}
+		if doc == nil {
+			doc, _ = a.lyrics.FetchForTrack(ctx, track, a.store.CustomNoiseWords())
+		}
 		a.dataMu.Lock()
 		if a.lyricTrackKey == key {
 			a.lyricLoading = false
@@ -1336,10 +1406,16 @@ func (a *App) SearchLyricCandidates(keyword string) {
 	a.dataMu.Unlock()
 	a.invalidate()
 
+	neteaseOnly := a.lyricModalNetEaseOnly
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		cands, _ := a.lyrics.SearchCandidates(ctx, keyword)
+		var cands []lyrics.Candidate
+		if neteaseOnly {
+			cands, _ = a.lyrics.SearchNetEase(ctx, keyword, 12)
+		} else {
+			cands, _ = a.lyrics.SearchCandidates(ctx, keyword)
+		}
 		a.dataMu.Lock()
 		a.lyricSearching = false
 		a.lyricCandidates = cands
@@ -1361,14 +1437,69 @@ func cleanLyricQuery(tr bilibili.Track) string {
 	return q
 }
 
-// ApplyLyricCandidate 应用用户手动选择的歌词候选。
+// ApplyLyricCandidate 应用用户手动选择的歌曲/歌词候选（命中网易云时自动持久化绑定，供歌词与评论共用）。
 func (a *App) ApplyLyricCandidate(cand lyrics.Candidate) {
+	fromComments := a.lyricModalNetEaseOnly
 	a.lyricModalOpen = false
+	a.lyricModalNetEaseOnly = false
+
+	snap := a.player.Snapshot()
 	a.dataMu.Lock()
 	key := a.lyricTrackKey
-	a.lyricLoading = true
+	if key == "" && snap.Track != nil {
+		key = snap.Track.Key()
+	}
+	if !fromComments {
+		a.lyricLoading = true
+	}
 	a.dataMu.Unlock()
 	a.invalidate()
+
+	// 若选中了网易云歌曲，持久化绑定到当前曲目（并随 WebDAV 同步），使歌词与网易云评论共享同一准确绑定。
+	if cand.Source == "网易云音乐" && strings.TrimSpace(cand.ID) != "" && key != "" {
+		_ = a.store.SetNetEaseBinding(key, library.NetEaseBinding{
+			SongID: strings.TrimSpace(cand.ID),
+			Title:  strings.TrimSpace(cand.Title),
+			Artist: strings.TrimSpace(cand.Artist),
+		})
+		if a.commentsSvc != nil {
+			a.commentsSvc.InvalidateCache()
+		}
+		if snap.Track != nil && snap.Track.Key() == key {
+			a.dataMu.Lock()
+			a.commentMatchSongID = strings.TrimSpace(cand.ID)
+			a.commentMatchTitle = strings.TrimSpace(cand.Title)
+			a.commentMatchArtist = strings.TrimSpace(cand.Artist)
+			a.commentMatchManual = true
+			a.commentMatchChecked = true
+			sort := a.commentSort
+			visible := a.commentVisible || fromComments
+			a.dataMu.Unlock()
+			if visible {
+				a.loadCommentsForTrack(*snap.Track, comments.SourceNetEase, sort, true)
+			}
+		}
+	}
+
+	if fromComments {
+		a.showToast("已绑定网易云歌曲：" + cand.Title)
+		// 静默同步该网易云歌曲的歌词（仅在有同步歌词时替换，不打断用户当前阅读评论）。
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			doc, err := a.lyrics.LoadCandidate(ctx, cand)
+			if err != nil || doc == nil || len(doc.Lines) == 0 {
+				return
+			}
+			a.dataMu.Lock()
+			if a.lyricTrackKey == key {
+				a.lyricDoc = doc
+			}
+			a.dataMu.Unlock()
+			a.invalidate()
+		}()
+		return
+	}
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

@@ -136,8 +136,41 @@ func (a *App) renderDiscoverPage(c *ui.Context, pal Palette, snap player.Snapsho
 	})
 }
 
+// isCurrentTrack 判断列表条目是否对应当前正在播放的曲目。
+// 搜索结果、B 站收藏夹与合集接口不返回 CID（条目 CID == 0），播放器开播后会解析出真实 CID，
+// 因此当条目尚未携带 CID 时按 BVID 匹配；双方都有 CID 时严格按 (BVID, CID) 匹配避免多 P 误高亮。
+func isCurrentTrack(current *bilibili.Track, item bilibili.Track) bool {
+	if current == nil || current.BVID == "" || item.BVID == "" || current.BVID != item.BVID {
+		return false
+	}
+	if current.CID > 0 && item.CID > 0 {
+		return current.CID == item.CID
+	}
+	if item.CID <= 0 {
+		return true
+	}
+	return item.Page <= 1
+}
+
+// renderTrackIndexCell 渲染桌面端曲目列表左侧序号列：当前曲目以强调色声波图标替代序号，一目了然。
+func renderTrackIndexCell(c *ui.Context, idx int, isCurrent, playing bool, pal Palette) {
+	if isCurrent {
+		icColor := pal.Accent
+		lbl := "正在播放"
+		if !playing {
+			icColor = pal.Accent.Alpha(0.55)
+			lbl = "当前已暂停"
+		}
+		ui.Row(c).Width(32).AlignItems(ui.Center).Justify(ui.End).Label(lbl).Children(func() {
+			ui.Icon(c, iconEqualizer).Size(14, 14).TextColor(icColor)
+		})
+		return
+	}
+	ui.Text(c, fmt.Sprintf("%d", idx+1)).FontSize(12).FontFeatures("tnum").TextColor(pal.TextMuted).Width(32).NoWrap().TextAlign(ui.End)
+}
+
 func (a *App) renderTrackCard(c *ui.Context, pal Palette, snap player.Snapshot, tr bilibili.Track, list []bilibili.Track, idx int) {
-	isCurrent := snap.Track != nil && snap.Track.Key() == tr.Key()
+	isCurrent := isCurrentTrack(snap.Track, tr)
 	bmp, _ := a.getCover(tr.CoverURL)
 
 	card := ui.Column(c.Key(fmt.Sprintf("card-%d-%s", idx, tr.Key()))).FillWidth().MinWidth(0).Padding(10).Gap(8).Cursor(ui.CursorPointer)
@@ -324,7 +357,7 @@ func (a *App) renderDownloadsPage(c *ui.Context, pal Palette, snap player.Snapsh
 	ui.Column(c).FillWidth().Gap(3).Children(func() {
 		for i, it := range items {
 			tr := it.track
-			isCurrent := snap.Track != nil && snap.Track.Key() == tr.Key()
+			isCurrent := isCurrentTrack(snap.Track, tr)
 			bg := ui.Color{}
 			titleColor := pal.Text
 			if isCurrent {
@@ -340,7 +373,7 @@ func (a *App) renderDownloadsPage(c *ui.Context, pal Palette, snap player.Snapsh
 			}
 			row.Background(row.AnimateColor("dl-row-bg", bg, ui.Animation{Duration: 110 * time.Millisecond}))
 			row.Children(func() {
-				ui.Text(c, fmt.Sprintf("%d", i+1)).FontSize(12).FontFeatures("tnum").TextColor(pal.TextMuted).Width(32).NoWrap().TextAlign(ui.End)
+				renderTrackIndexCell(c, i, isCurrent, snap.Playing, pal)
 
 				thumb := ui.Box(c.Key(fmt.Sprintf("dl-cov-%d-%s", i, tr.Key()))).Width(46).Height(34).Radius(6).Clip().Background(pal.SurfaceRaised)
 				thumb.Children(func() {
@@ -640,7 +673,7 @@ func (a *App) renderVideoDetailPage(c *ui.Context, pal Palette, snap player.Snap
 func (a *App) renderTrackList(c *ui.Context, pal Palette, snap player.Snapshot, tracks []bilibili.Track, localPlaylistID string) {
 	ui.Column(c).FillWidth().Gap(3).Children(func() {
 		for i, tr := range tracks {
-			isCurrent := snap.Track != nil && snap.Track.Key() == tr.Key()
+			isCurrent := isCurrentTrack(snap.Track, tr)
 			bg := ui.Color{}
 			titleColor := pal.Text
 			if isCurrent {
@@ -657,7 +690,7 @@ func (a *App) renderTrackList(c *ui.Context, pal Palette, snap player.Snapshot, 
 			row.Background(row.AnimateColor("tr-row-bg", bg, ui.Animation{Duration: 110 * time.Millisecond}))
 			subActionClicked := false
 			row.Children(func() {
-				ui.Text(c, fmt.Sprintf("%d", i+1)).FontSize(12).FontFeatures("tnum").TextColor(pal.TextMuted).Width(32).NoWrap().TextAlign(ui.End)
+				renderTrackIndexCell(c, i, isCurrent, snap.Playing, pal)
 
 				thumb := ui.Box(c.Key(fmt.Sprintf("tr-cov-%d-%s", i, tr.Key()))).Width(46).Height(34).Radius(6).Clip().Background(pal.SurfaceRaised)
 				thumb.Children(func() {

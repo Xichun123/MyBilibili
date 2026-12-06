@@ -222,7 +222,7 @@ func mobChip(c *ui.Context, text string, active bool, mp mobilePalette) ui.Eleme
 }
 
 func (a *App) hasMobileSheetOpen() bool {
-	return a.queueDrawerOpen || a.loginModalOpen || a.lyricModalOpen || (a.addToPlModalOpen && a.addToPlTrack != nil) || a.mobileNewPlSheetOpen || a.renamePlModalOpen
+	return a.queueDrawerOpen || a.commentSheetOpen || a.loginModalOpen || a.lyricModalOpen || (a.addToPlModalOpen && a.addToPlTrack != nil) || a.mobileNewPlSheetOpen || a.renamePlModalOpen
 }
 
 func mobSegmentedControl(c *ui.Context, keyPrefix string, labels []string, activeIdx int, mp mobilePalette, onSelect func(int)) {
@@ -634,7 +634,7 @@ func (a *App) renderMobileDiscoverPage(c *ui.Context, mp mobilePalette, snap pla
 }
 
 func (a *App) renderMobileTrackCard(c *ui.Context, mp mobilePalette, snap player.Snapshot, tr bilibili.Track, list []bilibili.Track, idx int, coverH float32) {
-	isCurrent := snap.Track != nil && snap.Track.Key() == tr.Key()
+	isCurrent := isCurrentTrack(snap.Track, tr)
 	bmp, _ := a.getCover(tr.CoverURL)
 
 	card := ui.Column(c.Key(fmt.Sprintf("mcard-%d-%s", idx, tr.Key()))).
@@ -1093,7 +1093,7 @@ func (a *App) renderMobileDownloads(c *ui.Context, mp mobilePalette, snap player
 	card.Children(func() {
 		for i, it := range pinned {
 			tr := it.Track
-			isCurrent := snap.Track != nil && snap.Track.Key() == tr.Key()
+			isCurrent := isCurrentTrack(snap.Track, tr)
 			titleColor := mp.Text
 			rowBg := ui.Color{}
 			if isCurrent {
@@ -1110,7 +1110,20 @@ func (a *App) renderMobileDownloads(c *ui.Context, mp mobilePalette, snap player
 					}
 				})
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Text(c, tr.DisplayTitle()).FontSize(14).FontWeight(600).TextColor(titleColor).SingleLine()
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(5).Children(func() {
+						if isCurrent {
+							icColor := mp.Accent
+							lbl := "正在播放"
+							if !snap.Playing {
+								icColor = mp.Accent.Alpha(0.55)
+								lbl = "当前已暂停"
+							}
+							ui.Box(c).Shrink(0).Label(lbl).Children(func() {
+								ui.Icon(c, iconEqualizer).Size(12, 12).TextColor(icColor)
+							})
+						}
+						ui.Text(c, tr.DisplayTitle()).FontSize(14).FontWeight(600).TextColor(titleColor).SingleLine().Grow(1).MinWidth(0)
+					})
 					meta := fmt.Sprintf("%s · %s · %s", tr.Artist, formatBytes(it.SizeBytes), formatSeconds(tr.Duration))
 					if it.QualityLabel != "" {
 						meta = fmt.Sprintf("%s · %s", it.QualityLabel, meta)
@@ -1226,7 +1239,7 @@ func (a *App) renderMobileVideoDetailPage(c *ui.Context, mp mobilePalette, snap 
 func (a *App) renderMobileTrackList(c *ui.Context, mp mobilePalette, snap player.Snapshot, tracks []bilibili.Track, localPlaylistID string) {
 	ui.Column(c).FillWidth().Gap(2).Children(func() {
 		for i, tr := range tracks {
-			isCurrent := snap.Track != nil && snap.Track.Key() == tr.Key()
+			isCurrent := isCurrentTrack(snap.Track, tr)
 			bg := ui.Color{}
 			titleColor := mp.Text
 			if isCurrent {
@@ -1270,7 +1283,20 @@ func (a *App) renderMobileTrackList(c *ui.Context, mp mobilePalette, snap player
 				}
 
 				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					ui.Text(c, tr.DisplayTitle()).FontSize(14).FontWeight(600).TextColor(titleColor).SingleLine()
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(5).Children(func() {
+						if isCurrent {
+							icColor := mp.Accent
+							lbl := "正在播放"
+							if !snap.Playing {
+								icColor = mp.Accent.Alpha(0.55)
+								lbl = "当前已暂停"
+							}
+							ui.Box(c).Shrink(0).Label(lbl).Children(func() {
+								ui.Icon(c, iconEqualizer).Size(12, 12).TextColor(icColor)
+							})
+						}
+						ui.Text(c, tr.DisplayTitle()).FontSize(14).FontWeight(600).TextColor(titleColor).SingleLine().Grow(1).MinWidth(0)
+					})
 					sub := tr.Subtitle()
 					if tr.Duration > 0 {
 						sub = fmt.Sprintf("%s · %s", sub, formatSeconds(tr.Duration))
@@ -2232,7 +2258,7 @@ func (a *App) renderMobileNowPlaying(c *ui.Context, pal Palette, snap player.Sna
 		dragEnded := false
 		var endVy float32
 		trackNPDrag := func(el ui.Element) {
-			if a.queueDrawerOpen || a.isHeadless {
+			if a.queueDrawerOpen || a.commentSheetOpen || a.isHeadless {
 				return
 			}
 			if _, dy, held := el.Dragged(); held {
@@ -2361,10 +2387,7 @@ func (a *App) renderMobileNowPlaying(c *ui.Context, pal Palette, snap player.Sna
 									a.SwitchToBilibiliSubtitle()
 								}
 								if mobActionPill(c.Key("mob-lrc-search"), nil, "手搜歌词", colorWhite.Alpha(0.12), textSub, 28).Clicked() {
-									q := cleanLyricQuery(*snap.Track)
-									a.lyricSearchInput = q
-									a.lyricModalOpen = true
-									a.SearchLyricCandidates(q)
+									a.OpenLyricSearchModal(*snap.Track)
 								}
 							})
 						}
@@ -2469,6 +2492,11 @@ func (a *App) renderMobileNowPlaying(c *ui.Context, pal Palette, snap player.Sna
 								}
 							})
 							ui.Row(c).AlignItems(ui.Center).Gap(2).Children(func() {
+								if mobCircleIconBtn(c.Key("mob-np-cmt"), iconComment, 18, 34, textSub, ui.Color{}, "查看评论").Clicked() {
+									a.commentSheetOpen = true
+									a.commentMobileFloorID = ""
+									a.EnsureCommentsLoaded(*snap.Track)
+								}
 								if pct, busy := a.downloadPct(snap.Track.Key()); busy {
 									ui.Text(c, fmt.Sprintf("%d%%", pct)).FontSize(11).FontWeight(700).FontFeatures("tnum").TextColor(npMobPal.Accent).Padding(0, 6).NoWrap()
 								} else if a.cacheMgr != nil && a.cacheMgr.IsPinned(snap.Track.Key()) {
@@ -3153,14 +3181,21 @@ func (a *App) renderMobileLyricSearchSheet(c *ui.Context) {
 	// 无论软键盘弹起还是收起，都给候选结果列表分配明确的可见高度，彻底杜绝塌缩为 0px
 	listH := min(float32(360), max(float32(150), winH*0.46))
 
+	sheetTitle := "搜索并更换歌词"
+	if a.lyricModalNetEaseOnly {
+		sheetTitle = "搜索并绑定网易云歌曲"
+	}
 	a.renderMobileBottomSheet(
 		c,
 		"mob-lrc",
-		"搜索并更换歌词",
+		sheetTitle,
 		"关闭搜词",
 		0.86,
 		mp,
-		func() { a.lyricModalOpen = false },
+		func() {
+			a.lyricModalOpen = false
+			a.lyricModalNetEaseOnly = false
+		},
 		func() {
 			ui.Row(c).FillWidth().Height(42).Padding(0, 6, 0, 14).Radius(21).
 				Background(mp.SurfaceRaised).AlignItems(ui.Center).Gap(8).Children(func() {

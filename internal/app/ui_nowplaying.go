@@ -247,20 +247,21 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 					})
 				})
 
-				// 右栏：自动居中滚动歌词 & 待播队列
+				// 右栏：自动居中滚动歌词 / 双源评论 / 待播队列
 				ui.Column(c).Grow(1).FillHeight().Gap(12).Children(func() {
-					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
 						deskSpringSegmented(
 							c,
 							"np-right-tab",
-							[]string{"歌词", fmt.Sprintf("待播队列 (%d)", len(snap.Queue))},
+							[]string{"歌词", "评论", fmt.Sprintf("队列 (%d)", len(snap.Queue))},
 							a.nowPlayingTab,
 							npPal,
 							true,
 							func(idx int) { a.nowPlayingTab = idx },
 							"显示滚动歌词",
+							"显示网易云热评与 B 站评论",
 							"显示待播队列",
-						).Width(236)
+						).Width(264)
 
 						if a.nowPlayingTab == 0 && snap.Track != nil {
 							a.dataMu.RLock()
@@ -278,20 +279,20 @@ func (a *App) renderNowPlaying(c *ui.Context, pal Palette, snap player.Snapshot,
 									a.SwitchToBilibiliSubtitle()
 								}
 								if glassPill(c.Key("lrc-manual"), "手搜歌词", "手动搜索并更换歌词", false) {
-									q := cleanLyricQuery(*snap.Track)
-									a.lyricSearchInput = q
-									a.lyricModalOpen = true
-									a.SearchLyricCandidates(q)
+									a.OpenLyricSearchModal(*snap.Track)
 								}
 							})
 						}
 					})
 
-						if a.nowPlayingTab == 0 {
-							a.renderLyricsPanel(c, npPal, snap, textMain, textSub, textMuted)
-						} else {
-							a.renderNowPlayingQueue(c, npPal, snap, textMain, textMuted)
-						}
+					switch a.nowPlayingTab {
+					case 0:
+						a.renderLyricsPanel(c, npPal, snap, textMain, textSub, textMuted)
+					case 1:
+						a.renderDesktopCommentsPanel(c, npPal, snap, textMain, textSub, textMuted)
+					default:
+						a.renderNowPlayingQueue(c, npPal, snap, textMain, textMuted)
+					}
 				})
 			})
 		})
