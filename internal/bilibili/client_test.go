@@ -3,6 +3,7 @@ package bilibili
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -44,6 +45,49 @@ func TestCleanSearchTitleAndExtractBVID(t *testing.T) {
 	}
 	if bv := ExtractBVID("https://www.bilibili.com/video/BV1GJ411x7h7/?p=2"); bv != "BV1GJ411x7h7" {
 		t.Fatalf("ExtractBVID got %q", bv)
+	}
+	if aid := ExtractAVID("av170001"); aid != 170001 {
+		t.Fatalf("ExtractAVID pure got %d", aid)
+	}
+	if aid := ExtractAVID("https://www.bilibili.com/video/av170001?p=1"); aid != 170001 {
+		t.Fatalf("ExtractAVID url got %d", aid)
+	}
+	if aid := ExtractAVID("av01 混剪歌曲"); aid != 0 {
+		t.Fatalf("ExtractAVID should ignore normal keyword, got %d", aid)
+	}
+	if u := ExtractShortLink("【周杰伦《晴天》4K修复】 https://b23.tv/AbCd123"); u != "https://b23.tv/AbCd123" {
+		t.Fatalf("ExtractShortLink got %q", u)
+	}
+	if !HasResolvableVideoLink("【周杰伦《晴天》】 https://b23.tv/AbCd123") {
+		t.Fatalf("expected HasResolvableVideoLink true for b23.tv share text")
+	}
+	if kw := CleanShareFallbackKeyword("【周杰伦《晴天》】 https://b23.tv/AbCd123"); kw != "周杰伦《晴天》" {
+		t.Fatalf("CleanShareFallbackKeyword got %q", kw)
+	}
+}
+
+func TestResolveShortLinkRedirectAndMergeSearchTracks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://www.bilibili.com/video/BV1GJ411x7h7/?vd_source=test", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	c := NewClient()
+	gotURL, err := c.resolveShortLinkURL(context.Background(), srv.URL)
+	if err != nil {
+		t.Fatalf("resolveShortLinkURL: %v", err)
+	}
+	if bv := ExtractBVID(gotURL); bv != "BV1GJ411x7h7" {
+		t.Fatalf("expected redirected BVID BV1GJ411x7h7, got url=%q bv=%q", gotURL, bv)
+	}
+
+	merged := mergeSearchTracks(
+		[]Track{{BVID: "BV1USER00001", Title: "UP主最新"}},
+		[]Track{{BVID: "BV1USER00001", Title: "重复"}, {BVID: "BV1MAIN00002", Title: "主列表"}},
+		[]Track{{BVID: "BV1MAIN00002", Title: "重复2"}, {BVID: "BV1EXTRA0003", Title: "综合补充"}},
+	)
+	if len(merged) != 3 || merged[0].BVID != "BV1USER00001" || merged[1].BVID != "BV1MAIN00002" || merged[2].BVID != "BV1EXTRA0003" {
+		t.Fatalf("unexpected merged tracks order/dedup: %+v", merged)
 	}
 }
 
@@ -189,14 +233,30 @@ func TestLiveBilibiliEndpoints(t *testing.T) {
 		t.Fatalf("expected buvid3 to be populated")
 	}
 
-	tracks, err := c.SearchVideos(ctx, "夜曲 周杰伦", 1)
+	p1, err := c.SearchVideosPage(ctx, "夜曲 周杰伦", 1, SearchOrderDefault)
 	if err != nil {
-		t.Fatalf("SearchVideos: %v", err)
+		t.Fatalf("SearchVideosPage p1: %v", err)
 	}
-	if len(tracks) == 0 {
-		t.Fatalf("SearchVideos returned 0 results")
+	if len(p1.Tracks) == 0 || !p1.HasMore {
+		t.Fatalf("SearchVideosPage p1 unexpected: len=%d hasMore=%v", len(p1.Tracks), p1.HasMore)
 	}
-	t.Logf("Search returned %d tracks, first: %s (%s)", len(tracks), tracks[0].Title, tracks[0].BVID)
+	p2, err := c.SearchVideosPage(ctx, "夜曲 周杰伦", 2, SearchOrderDefault)
+	if err != nil {
+		t.Fatalf("SearchVideosPage p2: %v", err)
+	}
+	if len(p2.Tracks) == 0 {
+		t.Fatalf("SearchVideosPage p2 returned 0 results")
+	}
+	pClick, err := c.SearchVideosPage(ctx, "夜曲 周杰伦", 1, SearchOrderClick)
+	if err != nil || len(pClick.Tracks) == 0 {
+		t.Fatalf("SearchVideosPage click: err=%v len=%d", err, len(pClick.Tracks))
+	}
+	if bv, err := c.ResolveBVID(ctx, "av170001"); err != nil || bv != "BV17x411w7KC" {
+		t.Fatalf("ResolveBVID av170001 got bv=%q err=%v", bv, err)
+	}
+	tracks := p1.Tracks
+	t.Logf("Search p1=%d (total=%d hasMore=%v) p2=%d click=%d, first: %s (%s)",
+		len(p1.Tracks), p1.NumResults, p1.HasMore, len(p2.Tracks), len(pClick.Tracks), tracks[0].Title, tracks[0].BVID)
 
 	detail, err := c.VideoDetail(ctx, tracks[0].BVID)
 	if err != nil {

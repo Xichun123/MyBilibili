@@ -248,14 +248,19 @@ func (a *App) renderTrackCard(c *ui.Context, pal Palette, snap player.Snapshot, 
 func (a *App) renderSearchPage(c *ui.Context, pal Palette, snap player.Snapshot) {
 	a.dataMu.RLock()
 	results := append([]bilibili.Track(nil), a.searchResults...)
+	activeKeyword := a.searchKeyword
+	order := a.searchOrder
+	total := a.searchTotal
+	hasMore := a.searchHasMore
 	loading := a.searchLoading
+	loadingMore := a.searchLoadingMore
 	errMsg := a.searchErr
 	a.dataMu.RUnlock()
 
 	ui.Text(c, "搜索").FontSize(26).FontWeight(800).LetterSpacing(-0.3).TextColor(pal.Text)
 
 	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-		sf := ui.SearchField(c.Key("main-search"), &a.searchInput).Placeholder("搜歌名、歌手、翻唱、现场 Live，或粘贴 BV 号…").Grow(1)
+		sf := ui.SearchField(c.Key("main-search"), &a.searchInput).Placeholder("搜歌名、UP主、现场 Live，或粘贴 BV / b23.tv 链接…").Grow(1)
 		if sf.Submitted() {
 			a.RunSearch(a.searchInput)
 		}
@@ -263,6 +268,17 @@ func (a *App) renderSearchPage(c *ui.Context, pal Palette, snap player.Snapshot)
 			a.RunSearch(a.searchInput)
 		}
 	})
+
+	// 排序切换栏
+	if activeKeyword != "" || len(results) > 0 || loading {
+		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+			for _, opt := range searchOrderOptions {
+				if deskChip(c.Key("desk-sord-"+string(opt.order)), opt.label, order == opt.order, pal).Clicked() {
+					a.SetSearchOrder(opt.order)
+				}
+			}
+		})
+	}
 
 	// 本地最近搜索历史
 	if searchHist := a.store.SearchHistory(); len(searchHist) > 0 {
@@ -300,11 +316,30 @@ func (a *App) renderSearchPage(c *ui.Context, pal Palette, snap player.Snapshot)
 		return
 	}
 	if len(results) == 0 {
-		ui.Text(c, "输入歌名、歌手或 B 站视频链接开始搜索").FontSize(14).TextColor(pal.TextMuted)
+		ui.Text(c, "输入歌名、UP主或粘贴 BV / b23.tv 视频链接开始搜索").FontSize(14).TextColor(pal.TextMuted)
 		return
 	}
 
+	ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, formatSearchCountLabel(len(results), total)).FontSize(12.5).FontWeight(600).TextColor(pal.TextMuted)
+		if ui.Button(c.Key("desk-search-reset"), "清除结果").Clicked() {
+			a.ClearSearchResults()
+		}
+	})
+
 	a.renderTrackList(c, pal, snap, results, "")
+
+	if hasMore {
+		ui.Row(c).FillWidth().Justify(ui.Center).PaddingTop(8).Children(func() {
+			lbl := "加载更多"
+			if loadingMore {
+				lbl = "正在加载…"
+			}
+			if ui.Button(c.Key("desk-search-more"), lbl).Clicked() {
+				a.LoadMoreSearch()
+			}
+		})
+	}
 }
 
 func (a *App) renderDownloadsPage(c *ui.Context, pal Palette, snap player.Snapshot) {

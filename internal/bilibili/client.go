@@ -31,8 +31,12 @@ var (
 )
 
 var (
-	reHTMLTags = regexp.MustCompile(`<[^>]+>`)
-	reBVID     = regexp.MustCompile(`BV[0-9A-Za-z]{10}`)
+	reHTMLTags    = regexp.MustCompile(`<[^>]+>`)
+	reBVID        = regexp.MustCompile(`BV[0-9A-Za-z]{10}`)
+	reAVIDExact   = regexp.MustCompile(`(?i)^av(\d+)$`)
+	reAVIDInURL   = regexp.MustCompile(`(?i)(?:bilibili\.com/video/|b23\.tv/)av(\d+)`)
+	reShortLink   = regexp.MustCompile(`https?://(?:b23\.tv|bili2233\.cn)/[0-9A-Za-z_-]+`)
+	reAnyHTTPURL  = regexp.MustCompile(`https?://\S+`)
 )
 
 // Client 封装全部 B 站 Web API 调用、登录态与风控预热。
@@ -444,6 +448,141 @@ func ExtractBVID(input string) string {
 	return reBVID.FindString(strings.TrimSpace(input))
 }
 
+// ExtractAVID 从纯 av 号或 B 站 av 链接中提取数字 AID，避免误伤包含 av 字样的普通搜索词。
+func ExtractAVID(input string) int64 {
+	s := strings.TrimSpace(input)
+	if s == "" {
+		return 0
+	}
+	var digits string
+	if m := reAVIDExact.FindStringSubmatch(s); len(m) == 2 {
+		digits = m[1]
+	} else if m := reAVIDInURL.FindStringSubmatch(s); len(m) == 2 {
+		digits = m[1]
+	}
+	if digits == "" {
+		return 0
+	}
+	aid, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil || aid <= 0 {
+		return 0
+	}
+	return aid
+}
+
+// ExtractShortLink 从用户输入或 B 站 App 分享文案中提取 b23.tv / bili2233.cn 短链。
+func ExtractShortLink(input string) string {
+	return reShortLink.FindString(strings.TrimSpace(input))
+}
+
+// HasResolvableVideoLink 判断输入是否包含 BV 号、av 号或 B 站短链，可直接解析为视频。
+func HasResolvableVideoLink(input string) bool {
+	return ExtractBVID(input) != "" || ExtractAVID(input) > 0 || ExtractShortLink(input) != ""
+}
+
+// CleanShareFallbackKeyword 在短链未能解析出视频时，去掉链接并清理分享文案的括号作为兜底搜索词。
+func CleanShareFallbackKeyword(input string) string {
+	cleaned := reAnyHTTPURL.ReplaceAllString(strings.TrimSpace(input), "")
+	cleaned = strings.TrimSpace(cleaned)
+	cleaned = strings.Trim(cleaned, "【】[]")
+	return strings.TrimSpace(cleaned)
+}
+
+// ResolveBVID 将 BV 号、完整链接、b23.tv 短链或 av 号解析为标准 BVID。
+func (c *Client) ResolveBVID(ctx context.Context, input string) (string, error) {
+	if bv := ExtractBVID(input); bv != "" {
+		return bv, nil
+	}
+
+	aid := ExtractAVID(input)
+	if aid == 0 {
+		if shortURL := ExtractShortLink(input); shortURL != "" {
+			resolvedURL, err := c.resolveShortLinkURL(ctx, shortURL)
+			if err != nil {
+				return "", err
+			}
+			if bv := ExtractBVID(resolvedURL); bv != "" {
+				return bv, nil
+			}
+			aid = ExtractAVID(resolvedURL)
+		}
+	}
+
+	if aid > 0 {
+		return c.bvidByAID(ctx, aid)
+	}
+	return "", fmt.Errorf("bilibili: no video id found in input")
+}
+
+func (c *Client) resolveShortLinkURL(ctx context.Context, shortURL string) (string, error) {
+	var foundURL string
+	redirectClient := &http.Client{
+		Transport: c.httpClient.Transport,
+		Timeout:   10 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			u := req.URL.String()
+			foundURL = u
+			if ExtractBVID(u) != "" || ExtractAVID(u) > 0 {
+				return http.ErrUseLastResponse
+			}
+			if len(via) >= 6 {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, shortURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", DefaultUserAgent)
+	resp, err := redirectClient.Do(req)
+	if err != nil {
+		if foundURL != "" {
+			return foundURL, nil
+		}
+		return "", err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+
+	if loc := resp.Header.Get("Location"); loc != "" {
+		if ExtractBVID(loc) != "" || ExtractAVID(loc) > 0 {
+			return loc, nil
+		}
+		if foundURL == "" {
+			foundURL = loc
+		}
+	}
+	if foundURL != "" {
+		return foundURL, nil
+	}
+	if resp.Request != nil && resp.Request.URL != nil {
+		return resp.Request.URL.String(), nil
+	}
+	return shortURL, nil
+}
+
+func (c *Client) bvidByAID(ctx context.Context, aid int64) (string, error) {
+	_ = c.EnsureGuestIdentity(ctx)
+	var resp struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Data    struct {
+			BVID string `json:"bvid"`
+		} `json:"data"`
+	}
+	endpoint := "https://api.bilibili.com/x/web-interface/view?aid=" + strconv.FormatInt(aid, 10)
+	if err := c.getJSON(ctx, endpoint, &resp); err != nil {
+		return "", err
+	}
+	if resp.Code != 0 || resp.Data.BVID == "" {
+		return "", fmt.Errorf("bilibili: resolve av%d failed (code=%d %s)", aid, resp.Code, resp.Message)
+	}
+	return resp.Data.BVID, nil
+}
+
 func normalizeImageURL(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -475,44 +614,121 @@ func parseColonDuration(raw string) int {
 	return total
 }
 
-// SearchVideos 按关键词搜索 B 站视频（默认按相关性，支持翻页）。
+// SearchVideos 按关键词搜索 B 站视频（默认综合排序，支持翻页）。
 func (c *Client) SearchVideos(ctx context.Context, keyword string, page int) ([]Track, error) {
+	res, err := c.SearchVideosPage(ctx, keyword, page, SearchOrderDefault)
+	if err != nil {
+		return nil, err
+	}
+	return res.Tracks, nil
+}
+
+type searchVideoItem struct {
+	BVID     string `json:"bvid"`
+	AID      int64  `json:"aid"`
+	Title    string `json:"title"`
+	Author   string `json:"author"`
+	MID      int64  `json:"mid"`
+	Pic      string `json:"pic"`
+	Duration string `json:"duration"`
+	Length   string `json:"length"`
+}
+
+func (r searchVideoItem) toTrack(fallbackAuthor string, fallbackMID int64, source string) (Track, bool) {
+	if r.BVID == "" {
+		return Track{}, false
+	}
+	durStr := r.Duration
+	if durStr == "" {
+		durStr = r.Length
+	}
+	author := strings.TrimSpace(r.Author)
+	if author == "" {
+		author = strings.TrimSpace(fallbackAuthor)
+	}
+	mid := r.MID
+	if mid == 0 {
+		mid = fallbackMID
+	}
+	if source == "" {
+		source = "搜索"
+	}
+	return Track{
+		BVID:       r.BVID,
+		AID:        r.AID,
+		Title:      CleanSearchTitle(r.Title),
+		Artist:     author,
+		ArtistMID:  mid,
+		CoverURL:   normalizeImageURL(r.Pic),
+		Duration:   parseColonDuration(durStr),
+		Page:       1,
+		TotalPages: 0, // 搜索接口不返回分 P 数，0 表示待按需查询确认
+		Source:     source,
+	}, true
+}
+
+func mergeSearchTracks(userTracks, primaryTracks, extraTracks []Track) []Track {
+	seen := make(map[string]struct{}, len(userTracks)+len(primaryTracks)+len(extraTracks))
+	out := make([]Track, 0, len(userTracks)+len(primaryTracks)+len(extraTracks))
+	appendUnique := func(list []Track) {
+		for _, tr := range list {
+			if tr.BVID == "" {
+				continue
+			}
+			if _, ok := seen[tr.BVID]; ok {
+				continue
+			}
+			seen[tr.BVID] = struct{}{}
+			out = append(out, tr)
+		}
+	}
+	appendUnique(userTracks)
+	appendUnique(primaryTracks)
+	appendUnique(extraTracks)
+	return out
+}
+
+// SearchVideosPage 按关键词、页码与排序方式搜索 B 站视频。
+// 优先使用官网同款 WBI 搜索接口（支持每页 36 条与完整排序），并在第 1 页综合排序时并发补充
+// search/all/v2 中的匹配 UP 主最新投稿与额外召回视频，提升与 B 站官网搜索的一致性。
+func (c *Client) SearchVideosPage(ctx context.Context, keyword string, page int, order SearchOrder) (SearchPage, error) {
 	keyword = strings.TrimSpace(keyword)
 	if keyword == "" {
-		return nil, nil
+		return SearchPage{}, nil
 	}
 	if page <= 0 {
 		page = 1
 	}
 
+	const pageSize = 36
+	const maxSearchPages = 50
+	orderParam := strings.TrimSpace(string(order))
+	if orderParam == "" {
+		orderParam = "totalrank"
+	}
+
 	_ = c.EnsureGuestIdentity(ctx)
 
-	type searchResp struct {
+	type searchTypeResp struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 		Data    struct {
-			VVoucher string `json:"v_voucher"`
-			Result   []struct {
-				BVID     string `json:"bvid"`
-				AID      int64  `json:"aid"`
-				Title    string `json:"title"`
-				Author   string `json:"author"`
-				MID      int64  `json:"mid"`
-				Pic      string `json:"pic"`
-				Duration string `json:"duration"`
-				Length   string `json:"length"`
-			} `json:"result"`
+			NumResults int               `json:"numResults"`
+			NumPages   int               `json:"numPages"`
+			VVoucher   string            `json:"v_voucher"`
+			Result     []searchVideoItem `json:"result"`
 		} `json:"data"`
 	}
 
-	doSearch := func(endpoint string) (*searchResp, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	referer := "https://search.bilibili.com/all?keyword=" + url.QueryEscape(keyword)
+	doSearchGet := func(reqCtx context.Context, endpoint string, dst any) error {
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		req.Header.Set("User-Agent", DefaultUserAgent)
 		req.Header.Set("Origin", "https://search.bilibili.com")
-		req.Header.Set("Referer", "https://search.bilibili.com/video")
+		req.Header.Set("Referer", referer)
 		req.Header.Set("Accept", "application/json, text/plain, */*")
 		req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
 		if ck := c.cookieHeader(); ck != "" {
@@ -520,78 +736,189 @@ func (c *Client) SearchVideos(ctx context.Context, keyword string, page int) ([]
 		}
 		httpResp, err := c.httpClient.Do(req)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		defer httpResp.Body.Close()
-		body, err := io.ReadAll(io.LimitReader(httpResp.Body, 4<<20))
+		body, err := io.ReadAll(io.LimitReader(httpResp.Body, 6<<20))
 		if err != nil {
-			return nil, err
+			return err
+		}
+		if httpResp.StatusCode == http.StatusPreconditionFailed {
+			return fmt.Errorf("%w: search http 412", ErrRiskControl)
 		}
 		if httpResp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("bilibili: search http %d", httpResp.StatusCode)
+			return fmt.Errorf("bilibili: search http %d", httpResp.StatusCode)
 		}
-		var out searchResp
-		if err := json.Unmarshal(body, &out); err != nil {
+		return json.Unmarshal(body, dst)
+	}
+
+	fetchSearchType := func(useWBI, forceRefresh bool) (*searchTypeResp, error) {
+		params := map[string]string{
+			"search_type": "video",
+			"keyword":     keyword,
+			"page":        strconv.Itoa(page),
+			"page_size":   strconv.Itoa(pageSize),
+			"order":       orderParam,
+		}
+		var endpoint string
+		if useWBI {
+			wbiQ, err := c.signWBI(ctx, params, forceRefresh)
+			if err != nil {
+				return nil, err
+			}
+			endpoint = "https://api.bilibili.com/x/web-interface/wbi/search/type?" + wbiQ
+		} else {
+			q := url.Values{}
+			for k, v := range params {
+				q.Set(k, v)
+			}
+			endpoint = "https://api.bilibili.com/x/web-interface/search/type?" + q.Encode()
+		}
+		var out searchTypeResp
+		if err := doSearchGet(ctx, endpoint, &out); err != nil {
 			return nil, err
 		}
 		return &out, nil
 	}
 
-	q := url.Values{}
-	q.Set("search_type", "video")
-	q.Set("keyword", keyword)
-	q.Set("page", strconv.Itoa(page))
-	q.Set("page_size", "24")
+	// 第 1 页综合排序时，并发请求一次官网同款 search/all/v2 补充匹配 UP 主投稿与综合召回结果。
+	type allV2Result struct {
+		userTracks  []Track
+		videoTracks []Track
+	}
+	var allCh chan allV2Result
+	if page == 1 && orderParam == "totalrank" {
+		allCh = make(chan allV2Result, 1)
+		go func() {
+			allCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			defer cancel()
+			type allResp struct {
+				Code int `json:"code"`
+				Data struct {
+					VVoucher string `json:"v_voucher"`
+					Result   []struct {
+						ResultType string          `json:"result_type"`
+						Data       json.RawMessage `json:"data"`
+					} `json:"result"`
+				} `json:"data"`
+			}
+			var out allResp
+			ok := false
+			if wbiQ, err := c.signWBI(allCtx, map[string]string{
+				"keyword": keyword,
+				"page":    "1",
+			}, false); err == nil {
+				if err := doSearchGet(allCtx, "https://api.bilibili.com/x/web-interface/wbi/search/all/v2?"+wbiQ, &out); err == nil && out.Code == 0 && len(out.Data.Result) > 0 {
+					ok = true
+				}
+			}
+			if !ok {
+				q := url.Values{}
+				q.Set("keyword", keyword)
+				q.Set("page", "1")
+				var out2 allResp
+				if err := doSearchGet(allCtx, "https://api.bilibili.com/x/web-interface/search/all/v2?"+q.Encode(), &out2); err == nil && out2.Code == 0 && len(out2.Data.Result) > 0 {
+					out = out2
+					ok = true
+				}
+			}
+			if !ok {
+				allCh <- allV2Result{}
+				return
+			}
 
-	// 优先走标准 search/type（无登录态不易触发 v_voucher）；若触发风控再自动切换 WBI 版重试。
-	resp, err := doSearch("https://api.bilibili.com/x/web-interface/search/type?" + q.Encode())
+			var res allV2Result
+			for _, blk := range out.Data.Result {
+				switch blk.ResultType {
+				case "bili_user":
+					var users []struct {
+						MID   int64             `json:"mid"`
+						Uname string            `json:"uname"`
+						Res   []searchVideoItem `json:"res"`
+					}
+					if json.Unmarshal(blk.Data, &users) == nil && len(users) > 0 {
+						// 仅取综合搜索顶部首位匹配 UP 主的最新投稿，与官网 UP 主卡片保持一致。
+						top := users[0]
+						for _, item := range top.Res {
+							if tr, valid := item.toTrack(top.Uname, top.MID, "搜索 · UP主"); valid {
+								res.userTracks = append(res.userTracks, tr)
+							}
+						}
+					}
+				case "video":
+					var vids []searchVideoItem
+					if json.Unmarshal(blk.Data, &vids) == nil {
+						for _, item := range vids {
+							if tr, valid := item.toTrack("", 0, "搜索"); valid {
+								res.videoTracks = append(res.videoTracks, tr)
+							}
+						}
+					}
+				}
+			}
+			allCh <- res
+		}()
+	}
+
+	// 优先走官网同款 WBI search/type；若遇到 -352 刷新一次 WBI key 重试；仍受阻则自动回退非 WBI 版。
+	resp, err := fetchSearchType(true, false)
+	if err == nil && resp.Code == -352 {
+		if respRetry, errRetry := fetchSearchType(true, true); errRetry == nil {
+			resp = respRetry
+		}
+	}
 	if err != nil || resp.Code != 0 || resp.Data.VVoucher != "" || len(resp.Data.Result) == 0 {
-		wbiQ, signErr := c.signWBI(ctx, map[string]string{
-			"search_type": "video",
-			"keyword":     keyword,
-			"page":        strconv.Itoa(page),
-			"page_size":   "24",
-		}, false)
-		if signErr == nil {
-			if resp2, err2 := doSearch("https://api.bilibili.com/x/web-interface/wbi/search/type?" + wbiQ); err2 == nil && resp2.Code == 0 && len(resp2.Data.Result) > 0 {
-				resp = resp2
-				err = nil
+		if resp2, err2 := fetchSearchType(false, false); err2 == nil && resp2.Code == 0 && len(resp2.Data.Result) > 0 {
+			resp = resp2
+			err = nil
+		}
+	}
+
+	var extra allV2Result
+	if allCh != nil {
+		extra = <-allCh
+	}
+
+	var primaryTracks []Track
+	if err == nil && resp != nil && resp.Code == 0 {
+		primaryTracks = make([]Track, 0, len(resp.Data.Result))
+		for _, r := range resp.Data.Result {
+			if tr, ok := r.toTrack("", 0, "搜索"); ok {
+				primaryTracks = append(primaryTracks, tr)
 			}
 		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	if resp.Code != 0 {
-		return nil, fmt.Errorf("bilibili: search failed (code=%d %s)", resp.Code, resp.Message)
-	}
-	if resp.Data.VVoucher != "" && len(resp.Data.Result) == 0 {
-		return nil, fmt.Errorf("%w: search returned v_voucher", ErrRiskControl)
+
+	merged := mergeSearchTracks(extra.userTracks, primaryTracks, extra.videoTracks)
+	if len(merged) == 0 {
+		if err != nil {
+			return SearchPage{}, err
+		}
+		if resp != nil && resp.Code != 0 {
+			return SearchPage{}, fmt.Errorf("bilibili: search failed (code=%d %s)", resp.Code, resp.Message)
+		}
+		if resp != nil && resp.Data.VVoucher != "" {
+			return SearchPage{}, fmt.Errorf("%w: search returned v_voucher", ErrRiskControl)
+		}
 	}
 
-	tracks := make([]Track, 0, len(resp.Data.Result))
-	for _, r := range resp.Data.Result {
-		if r.BVID == "" {
-			continue
+	numPages := 0
+	numResults := len(merged)
+	if resp != nil && resp.Code == 0 {
+		numPages = resp.Data.NumPages
+		if resp.Data.NumResults > numResults {
+			numResults = resp.Data.NumResults
 		}
-		durStr := r.Duration
-		if durStr == "" {
-			durStr = r.Length
-		}
-		tracks = append(tracks, Track{
-			BVID:       r.BVID,
-			AID:        r.AID,
-			Title:      CleanSearchTitle(r.Title),
-			Artist:     strings.TrimSpace(r.Author),
-			ArtistMID:  r.MID,
-			CoverURL:   normalizeImageURL(r.Pic),
-			Duration:   parseColonDuration(durStr),
-			Page:       1,
-			TotalPages: 0, // 搜索接口不返回分 P 数，0 表示待按需查询确认
-			Source:     "搜索",
-		})
 	}
-	return tracks, nil
+	hasMore := len(primaryTracks) > 0 && page < maxSearchPages && ((numPages > 0 && page < numPages) || (numPages == 0 && len(primaryTracks) >= pageSize-4))
+
+	return SearchPage{
+		Tracks:     merged,
+		Page:       page,
+		NumPages:   numPages,
+		NumResults: numResults,
+		HasMore:    hasMore,
+	}, nil
 }
 
 // PageCount 轻量查询指定 BV 号的分 P 数量（走公开 pagelist 接口并按 BV 内存缓存）。
