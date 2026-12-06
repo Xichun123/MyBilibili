@@ -1,7 +1,9 @@
 package app
 
 import (
+	"errors"
 	"image/png"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +28,10 @@ func seedCommentsTestApp(t *testing.T, dark bool) (*App, bilibili.Track) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	// 纯离线 UI 快照测试禁止后台真实拉取 B 站分片写入 TempDir，避免 macOS 清理目录竞态。
+	a.bili.HTTPClient().Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("offline ui test")
+	})
 	t.Cleanup(a.Close)
 
 	a.darkMode = dark

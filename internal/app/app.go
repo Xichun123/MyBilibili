@@ -146,6 +146,7 @@ type App struct {
 	searchSeq         uint64
 	searchLoading     bool
 	searchErr         string
+	pendingUIActions  []func()
 	detail           *bilibili.VideoDetail
 	detailLoading    bool
 	detailErr        string
@@ -939,14 +940,27 @@ var searchOrderOptions = []searchOrderOption{
 }
 
 func (a *App) runOnUI(fn func()) {
-	a.winMu.RLock()
-	w := a.win
-	a.winMu.RUnlock()
-	if w != nil {
-		w.Update(fn)
+	if fn == nil {
 		return
 	}
-	fn()
+	a.dataMu.Lock()
+	a.pendingUIActions = append(a.pendingUIActions, fn)
+	a.dataMu.Unlock()
+	a.invalidate()
+}
+
+func (a *App) drainPendingUIActions() {
+	a.dataMu.Lock()
+	if len(a.pendingUIActions) == 0 {
+		a.dataMu.Unlock()
+		return
+	}
+	actions := a.pendingUIActions
+	a.pendingUIActions = nil
+	a.dataMu.Unlock()
+	for _, fn := range actions {
+		fn()
+	}
 }
 
 // ClearSearchResults 清空当前搜索结果并作废在途搜索请求。

@@ -78,8 +78,9 @@
   - 新增基于 `UIView` + `AVPlayerLayer` 的静音硬件解码原视频画轨视图（`ui.NativeView`），全程静音且不干扰主音频会话，延续「纯音频常驻主时钟 + 静音视频画轨自动对齐」架构实现零中断纯音频 ↔ 原视频切换；横屏全屏视频适配 iPhone 灵动岛/刘海全屏铺满与透明点击承接层。
   - `internal/dashhls` 新增 `RegisterAudioHLS` 音频零重封装虚拟 HLS v7 VOD 端点（自动扫描 `ftyp`/`moov`/`sidx` 生成 `/a/<id>/index.m3u8` + `init.mp4` + `seg.m4s`，并兼容非 fMP4/裸 FLAC 降级），彻底解决 iOS `AVPlayer` 播放 B 站 DASH fMP4 在线分片及 `.m4s` 离线文件时的时长识别、精准 Seek 与 Hi-Res FLAC 硬解难题；同时在音质无缝切换前冻结旧实例实时进度，避免切音质回跳至 `0:00`。
   - 桌面端解码器收敛至 `!android && !ios` 构建标签（iOS 包体不再链接 `tphakala/go-aac`）；开启 iOS HE-AAC 硬件解码兜底；接入 `mygo.App.OnMemoryWarning` 在系统内存紧张时自动释放非当前封面与评论头像缓存；更新 `mygo.json` 补齐 `backgroundModes: ["audio"]`、`launchScreen` 与 `NSAppTransportSecurity.NSAllowsLocalNetworking: true`；补齐 iOS 更新包 `.ipa` 识别与移动端下载按钮文案。
-  - 新增 `scripts/build-ios-unsigned.sh` 与 `.github/workflows/ios.yml`（并在 `release.yml` 接入 iOS 矩阵），支持在 macOS / GitHub Actions 上直接产出可侧载的未签名 arm64 IPA（兼容 AltStore / SideStore / Sideloadly / TrollStore）及配置证书后的正式签名 IPA。
+  - 新增 `scripts/build-ios-unsigned.sh` 与 `.github/workflows/ios.yml`（并在 `release.yml` 接入 iOS 矩阵），支持在 macOS / GitHub Actions 上直接产出可侧载的未签名 arm64 IPA（兼容 AltStore / SideStore / Sideloadly / Impactor / TrollStore）及配置证书后的正式签名 IPA；已在 GitHub Actions `macos-latest` 跑通模拟器构建、iOS Simulator 实机拉起冒烟 E2E、arm64 IPA 打包校验，并在实体 iPhone（iOS 26.6）通过 Impactor 侧载成功运行。
+  - 搜索体验与短链直达升级（桌面端 + 移动端同步）：`internal/bilibili` 升级为官网同款 WBI 搜索（每页 36 条，第 1 页综合排序并发合并 `search/all/v2` 的匹配 UP 主最新投稿与额外视频召回），支持 5 维排序（综合 / 最多播放 / 最新发布 / 最多收藏 / 最多弹幕）、无重复翻页（最多 50 页）以及 `b23.tv` / `bili2233.cn` 分享短链与 `av` 号自动解析直达；补齐移动端搜索与短链端到端交互 E2E（离线 mock + `MYBILI_LIVE=1` 真接口实测），并修复异步链接跳转时的主线程状态更新竞态。
 
 ## 下一步候选
 
-- 在 macOS + Xcode / GitHub Actions `macos-latest` 与实体 iPhone 上完成 iOS 真机联调实测（覆盖锁屏播控、后台切歌、AirPods 断开自动暂停、Hi-Res FLAC 与横屏全屏 MV 零中断切换）
+- 在实体 iPhone 上继续完成锁屏播控、后台切歌、AirPods 断开自动暂停、Hi-Res FLAC 与横屏全屏 MV 零中断切换的长时体验回归

@@ -54,14 +54,55 @@ jobs:
           key: go-ios-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: go-ios-
 
-      - name: Check native module and unit tests
+      - name: Check native module, unit tests, and mobile E2E
         run: |
           go tool mygo native check internal/iosmedia
           go vet ./...
           go test -race -count=1 ./internal/dashhls ./internal/player ./internal/updater ./internal/bilibili ./internal/app
+          go test -race -count=1 -run TestMobile .
 
       - name: Build iOS Simulator app via MyGo
         run: go tool mygo build -platform ios/simulator
+
+      - name: E2E launch & smoke test on iOS Simulator
+        run: |
+          set -euo pipefail
+          APP="build/ios-simulator/MyBilibili.app"
+          BUNDLE_ID="$(jq -r .identifier mygo.json)"
+          test -d "$APP"
+          test -f "$APP/Frameworks/Iosmedia.framework/Iosmedia"
+          UDID="$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("SimRuntime.iOS")) | {k: .key, devs: [.value[] | select(.isAvailable == true and (.name | startswith("iPhone")))]} | select((.devs | length) > 0)] | sort_by(.k) | reverse | .[0].devs[0].udid')"
+          if [[ -z "$UDID" || "$UDID" == "null" ]]; then
+            echo "error: no available iPhone simulator device found" >&2
+            xcrun simctl list devices available
+            exit 1
+          fi
+          cleanup_sim() {
+            xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
+            xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
+          }
+          trap cleanup_sim EXIT
+          echo "==> Booting iOS Simulator $UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          echo "==> Installing $APP"
+          xcrun simctl install "$UDID" "$APP"
+          echo "==> Launching $BUNDLE_ID"
+          LAUNCH_OUT="$(xcrun simctl launch "$UDID" "$BUNDLE_ID")"
+          echo "$LAUNCH_OUT"
+          PID="$(printf '%s\n' "$LAUNCH_OUT" | awk '{print $NF}')"
+          test -n "$PID"
+          sleep 6
+          if ! kill -0 "$PID" 2>/dev/null; then
+            echo "error: MyBilibili (pid $PID) exited prematurely on iOS Simulator" >&2
+            ls -la "$HOME/Library/Logs/DiagnosticReports/"*MyBilibili* 2>/dev/null || true
+            head -n 120 "$HOME/Library/Logs/DiagnosticReports/"*MyBilibili* 2>/dev/null || true
+            exit 1
+          fi
+          xcrun simctl io "$UDID" screenshot /tmp/ios-sim-launch.png
+          test -s /tmp/ios-sim-launch.png
+          echo "==> iOS Simulator E2E launch verified (pid $PID still alive)"
+          ls -lh /tmp/ios-sim-launch.png
 
       - name: Build unsigned arm64 IPA for sideloading
         run: |

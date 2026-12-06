@@ -735,7 +735,7 @@ func (a *App) renderMobileSearchPage(c *ui.Context, mp mobilePalette, snap playe
 				a.ClearSearchResults()
 			}
 		}
-		if mobActionPill(c.Key("mob-search-go"), nil, "搜索", mp.Accent, colorWhite, 30).Clicked() {
+		if mobActionPill(c.Key("mob-search-go"), nil, "搜索", mp.Accent, colorWhite, 30).Label("执行搜索").Clicked() {
 			a.RunSearch(a.searchInput)
 		}
 	})
