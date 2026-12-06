@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui/mobile"
 
 	"mybilibili/internal/bilibili"
+	"mybilibili/internal/library"
 	"mybilibili/internal/lyrics"
 	"mybilibili/internal/player"
 )
@@ -221,7 +222,7 @@ func mobChip(c *ui.Context, text string, active bool, mp mobilePalette) ui.Eleme
 }
 
 func (a *App) hasMobileSheetOpen() bool {
-	return a.queueDrawerOpen || a.loginModalOpen || a.lyricModalOpen || (a.addToPlModalOpen && a.addToPlTrack != nil) || a.mobileNewPlSheetOpen
+	return a.queueDrawerOpen || a.loginModalOpen || a.lyricModalOpen || (a.addToPlModalOpen && a.addToPlTrack != nil) || a.mobileNewPlSheetOpen || a.renamePlModalOpen
 }
 
 func mobSegmentedControl(c *ui.Context, keyPrefix string, labels []string, activeIdx int, mp mobilePalette, onSelect func(int)) {
@@ -1044,6 +1045,9 @@ func (a *App) renderMobilePlaylists(c *ui.Context, mp mobilePalette, snap player
 					a.player.PlayQueue(pl.Tracks, 0)
 				}
 			}
+			if mobCircleIconBtn(c.Key("mob-pl-rename"), iconEdit, 15, 34, mp.Text, mp.SurfaceRaised, "重命名歌单").Clicked() {
+				a.openRenamePlaylist(pl)
+			}
 			if mobCircleIconBtn(c.Key("mob-pl-del"), iconTrash, 15, 34, mp.Danger, mp.SurfaceRaised, "删除歌单").Clicked() {
 				_ = a.store.DeletePlaylist(pl.ID)
 				a.selectedPlaylist = ""
@@ -1480,9 +1484,17 @@ func (a *App) renderMobileSettingsPage(c *ui.Context, mp mobilePalette) {
 		{"playback", iconMusic, mp.Accent, "播放与音质", qualSummary},
 	})
 
+	updSummary := nonEmptyStr(a.updaterSvc.Current(), "检查更新")
+	if st := a.snapshotUpdate(); st.readyToRestart {
+		updSummary = "待重启"
+	} else if st.info != nil && st.info.HasUpdate && st.info.LatestVersion != st.ignoredVersion {
+		updSummary = "新版本 " + st.info.LatestVersion
+	}
+
 	renderNavGroup("存储与同步", []settingsNavItem{
 		{"cache", iconDownload, ui.Hex("#3B82F6"), "离线缓存", cacheSummary},
 		{"webdav", iconCloud, ui.Hex("#10B981"), "WebDAV 多端同步", wdSummary},
+		{"update", iconRefresh, ui.Hex("#F59E0B"), "软件更新", updSummary},
 	})
 
 	ui.Row(c).FillWidth().Justify(ui.Center).Padding(16, 0, 4, 0).Children(func() {
@@ -1496,6 +1508,7 @@ func (a *App) renderMobileSettingsSubPage(c *ui.Context, mp mobilePalette) {
 		"playback":   "播放与音质",
 		"cache":      "离线缓存",
 		"webdav":     "WebDAV 多端同步",
+		"update":     "软件更新",
 	}
 	title := titles[a.mobileSettingsSub]
 	if title == "" {
@@ -1532,6 +1545,8 @@ func (a *App) renderMobileSettingsSubPage(c *ui.Context, mp mobilePalette) {
 		a.renderMobileCacheSubPage(c, mp)
 	case "webdav":
 		a.renderMobileWebDAVSubPage(c, mp)
+	case "update":
+		a.renderMobileUpdateSubPage(c, mp)
 	}
 }
 
@@ -3081,6 +3096,45 @@ func (a *App) renderMobileNewPlaylistSheet(c *ui.Context) {
 					a.mobileNewPlSheetOpen = false
 				}
 			}
+		},
+	)
+}
+
+// renderMobileRenamePlaylistSheet 移动端歌单重命名底部抽屉：预填原名，回车或主色按钮保存，支持拖拽与遮罩关闭。
+func (a *App) renderMobileRenamePlaylistSheet(c *ui.Context, pl library.Playlist) {
+	mp := mobilePaletteFor(a.darkMode)
+	a.renderMobileBottomSheet(
+		c,
+		"mob-renamepl",
+		"重命名歌单",
+		"关闭",
+		0.42,
+		mp,
+		func() { a.closeRenamePlaylist() },
+		func() {
+			form := ui.Column(c.Key("mob-renamepl-form")).FillWidth().Gap(14)
+			// 输入框聚焦时窗口级快捷键会让位给文本输入，这里在表单上单独接住 Esc / 返回键关闭
+			if form.Shortcut(0, ui.KeyEscape) || form.Shortcut(0, ui.KeyBack) {
+				a.closeRenamePlaylist()
+			}
+			form.Children(func() {
+				ui.Text(c, fmt.Sprintf("当前名称：%s · 共 %d 首", pl.Name, len(pl.Tracks))).FontSize(13).TextColor(mp.TextSub).SingleLine()
+				ui.Row(c).FillWidth().Height(46).Padding(0, 14).Radius(12).Background(mp.SurfaceRaised).AlignItems(ui.Center).Children(func() {
+					inp := ui.TextInputBase(c.Key("mob-renamepl-inp"), &a.renamePlInput).
+						Placeholder("输入新的歌单名称…").Label("新的歌单名称").FontSize(14).TextColor(mp.Text).
+						Grow(1).MinWidth(0).FocusRing(false).Bind(&a.renamePlFocus)
+					if a.renamePlFocusPending {
+						a.renamePlFocusPending = false
+						a.renamePlFocus.SelectAll(c)
+					}
+					if inp.Submitted() {
+						a.submitRenamePlaylist()
+					}
+				})
+				if mobActionPill(c.Key("mob-renamepl-ok"), nil, "保存名称", mp.Accent, colorWhite, 44).FillWidth().Clicked() {
+					a.submitRenamePlaylist()
+				}
+			})
 		},
 	)
 }

@@ -3,6 +3,10 @@
   "identifier": "com.example.mybilibili",
   "version": "0.0.2",
   "out": "build",
+  "updates": {
+    "publicKey": "U1UAOSwmoAslWW3HzD5dsZV+rP+zV2Y+nrczJgJk7oc=",
+    "github": "Xichun123/MyBilibili"
+  },
   "ios": { "minimumSystemVersion": "17.0" },
   "android": {
     "minSdk": 26,

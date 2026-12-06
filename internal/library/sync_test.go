@@ -265,3 +265,65 @@ func TestMergeHistoryChronologicalOrder(t *testing.T) {
 		t.Fatalf("expected history order [C, B, A], got %+v", merged.History)
 	}
 }
+
+func TestRenamePlaylistSyncsNewerName(t *testing.T) {
+	mac, err := Open(filepath.Join(t.TempDir(), "mac.json"))
+	if err != nil {
+		t.Fatalf("Open mac: %v", err)
+	}
+	phone, err := Open(filepath.Join(t.TempDir(), "phone.json"))
+	if err != nil {
+		t.Fatalf("Open phone: %v", err)
+	}
+	track := bilibili.Track{BVID: "BV1REN", CID: 7, Title: "Listening"}
+	pl, err := mac.CreatePlaylist("听力", []bilibili.Track{track})
+	if err != nil {
+		t.Fatalf("CreatePlaylist: %v", err)
+	}
+	// 手机端先拿到同一份歌单。
+	if err := phone.ApplySyncPayload(mac.ExportSyncPayload()); err != nil {
+		t.Fatalf("ApplySyncPayload: %v", err)
+	}
+	before := mac.ExportSyncPayload()
+	if !SyncPayloadsEqual(before, phone.ExportSyncPayload()) {
+		t.Fatalf("expected both devices to start from equal payloads")
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	if _, err := mac.RenamePlaylist(pl.ID, "英语听力"); err != nil {
+		t.Fatalf("RenamePlaylist mac: %v", err)
+	}
+	after := mac.ExportSyncPayload()
+	if SyncPayloadsEqual(before, after) {
+		t.Fatalf("expected SyncPayloadsEqual to detect the playlist name change")
+	}
+
+	// Mac 改名较新：无论哪端作为本地合并，结果都保留新名称。
+	for _, merged := range []SyncPayload{
+		MergeSyncPayloads(after, phone.ExportSyncPayload()),
+		MergeSyncPayloads(phone.ExportSyncPayload(), after),
+	} {
+		if len(merged.Playlists) != 1 || merged.Playlists[0].Name != "英语听力" {
+			t.Fatalf("expected newer name '英语听力' to win, got %+v", merged.Playlists)
+		}
+		if len(merged.Playlists[0].Tracks) != 1 {
+			t.Fatalf("expected tracks kept after rename merge, got %+v", merged.Playlists[0].Tracks)
+		}
+	}
+
+	// 手机端随后再次改名：更晚的名称应覆盖 Mac 端的名称。
+	time.Sleep(2 * time.Millisecond)
+	if _, err := phone.RenamePlaylist(pl.ID, "雅思听力"); err != nil {
+		t.Fatalf("RenamePlaylist phone: %v", err)
+	}
+	merged, err := mac.MergeAndApplyRemote(phone.ExportSyncPayload())
+	if err != nil {
+		t.Fatalf("MergeAndApplyRemote: %v", err)
+	}
+	if merged.Playlists[0].Name != "雅思听力" || mac.Playlists()[0].Name != "雅思听力" {
+		t.Fatalf("expected later phone rename to win, merged=%+v local=%+v", merged.Playlists, mac.Playlists())
+	}
+	if !SyncPayloadsEqual(mac.ExportSyncPayload(), MergeSyncPayloads(mac.ExportSyncPayload(), phone.ExportSyncPayload())) {
+		t.Fatalf("expected converged payloads to compare equal after merge")
+	}
+}

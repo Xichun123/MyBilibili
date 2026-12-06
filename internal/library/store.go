@@ -83,9 +83,11 @@ type State struct {
 	DeskFontSize       float32              `json:"desk_font_size"`
 	DeskShowTrans      bool                 `json:"desk_show_trans"`
 	CacheMaxMB         int64                `json:"cache_max_mb"`
-	AudioQualityPref   int                  `json:"audio_quality_pref"` // 0 自动最高, 30280 192K, 30232 132K, 30216 64K
-	MVLyricsVisible    bool                 `json:"mv_lyrics_visible"`  // MV 界面默认关闭叠加歌词
-	WebDAV             WebDAVConfig         `json:"webdav"`
+	AudioQualityPref     int                  `json:"audio_quality_pref"` // 0 自动最高, 30280 192K, 30232 132K, 30216 64K
+	MVLyricsVisible      bool                 `json:"mv_lyrics_visible"`  // MV 界面默认关闭叠加歌词
+	AutoCheckUpdate      *bool                `json:"auto_check_update,omitempty"`
+	IgnoredUpdateVersion string               `json:"ignored_update_version,omitempty"`
+	WebDAV               WebDAVConfig         `json:"webdav"`
 }
 
 // Store 负责线程安全地读写本地歌单、历史、偏好与登录凭据。
@@ -444,6 +446,43 @@ func (s *Store) CreatePlaylist(name string, initialTracks []bilibili.Track) (Pla
 	return clonePlaylist(pl), err
 }
 
+// RenamePlaylist 修改本地歌单名称，并刷新名称时间戳以便多端同步保留较新的名称。
+func (s *Store) RenamePlaylist(playlistID, newName string) (Playlist, error) {
+	newName = strings.TrimSpace(newName)
+	if newName == "" {
+		return Playlist{}, fmt.Errorf("歌单名称不能为空")
+	}
+	s.mu.Lock()
+	idx := -1
+	for i := range s.state.Playlists {
+		if s.state.Playlists[i].ID == playlistID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		s.mu.Unlock()
+		return Playlist{}, fmt.Errorf("未找到歌单")
+	}
+	if s.state.Playlists[idx].Name == newName {
+		pl := clonePlaylist(s.state.Playlists[idx])
+		s.mu.Unlock()
+		return pl, nil
+	}
+	now := time.Now().UTC()
+	s.state.Playlists[idx].Name = newName
+	s.state.Playlists[idx].NameUpdatedAt = now
+	s.state.Playlists[idx].UpdatedAt = now
+	s.state.LibraryUpdatedAt = now
+	err := s.saveLocked()
+	pl := clonePlaylist(s.state.Playlists[idx])
+	s.mu.Unlock()
+	if err == nil {
+		s.notifyLibraryChanged()
+	}
+	return pl, err
+}
+
 func (s *Store) AddTrackToPlaylist(playlistID string, track bilibili.Track) error {
 	s.mu.Lock()
 	s.ensureMapsLocked()
@@ -687,5 +726,39 @@ func (s *Store) MarkWebDAVSynced(at time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.state.WebDAV.LastSyncAt = at.UTC()
+	return s.saveLocked()
+}
+
+// AutoCheckUpdate 返回是否开启启动时静默检查更新（默认 true）。
+func (s *Store) AutoCheckUpdate() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.state.AutoCheckUpdate == nil {
+		return true
+	}
+	return *s.state.AutoCheckUpdate
+}
+
+// SetAutoCheckUpdate 保存启动时自动检查更新开关。
+func (s *Store) SetAutoCheckUpdate(on bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := on
+	s.state.AutoCheckUpdate = &v
+	return s.saveLocked()
+}
+
+// IgnoredUpdateVersion 返回用户选择忽略提醒的版本号。
+func (s *Store) IgnoredUpdateVersion() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return strings.TrimSpace(s.state.IgnoredUpdateVersion)
+}
+
+// SetIgnoredUpdateVersion 保存忽略提醒的版本号（传空字符串清除）。
+func (s *Store) SetIgnoredUpdateVersion(ver string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.IgnoredUpdateVersion = strings.TrimSpace(ver)
 	return s.saveLocked()
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"mybilibili/internal/bilibili"
+	"mybilibili/internal/library"
 	"mybilibili/internal/lyrics"
 	"mybilibili/internal/player"
 )
@@ -117,6 +118,18 @@ func (a *App) View(c *ui.Context) {
 		if mobile && a.mobileNewPlSheetOpen {
 			a.renderMobileNewPlaylistSheet(c)
 		}
+		if a.renamePlModalOpen {
+			if pl, ok := a.renamePlaylistTarget(); !ok {
+				a.closeRenamePlaylist()
+			} else if mobile {
+				a.renderMobileRenamePlaylistSheet(c, pl)
+			} else {
+				a.renderRenamePlaylistModal(c, pal, pl)
+			}
+		}
+		if !mobile && a.isUpdateModalOpen() {
+			a.renderDesktopUpdateModal(c, pal)
+		}
 		if toastMsg != "" {
 			a.renderToast(c, pal, toastMsg)
 		}
@@ -155,6 +168,14 @@ func (a *App) handleShortcuts(c *ui.Context, snap player.Snapshot) {
 		}
 		if a.mobileNewPlSheetOpen {
 			a.mobileNewPlSheetOpen = false
+			return
+		}
+		if a.renamePlModalOpen {
+			a.closeRenamePlaylist()
+			return
+		}
+		if a.isUpdateModalOpen() {
+			a.closeUpdateModal()
 			return
 		}
 		if a.lyricModalOpen {
@@ -302,30 +323,7 @@ func (a *App) renderSidebar(c *ui.Context, pal Palette) {
 				})
 
 				for _, pl := range a.store.Playlists() {
-					active := a.page == PagePlaylist && a.selectedPlaylist == pl.ID
-					targetBg := ui.Color{}
-					fg := pal.TextSecondary
-					if active {
-						targetBg = pal.AccentSoft
-						fg = pal.Accent
-					}
-					row := ui.ButtonBase(c.Key("pl-nav-"+pl.ID)).FillWidth().Padding(8, 10).Radius(8).
-						FocusRing(false).Label(pl.Name).Cursor(ui.CursorPointer)
-					if !active && row.Hovered() {
-						targetBg = pal.Hover
-					}
-					row.Background(row.AnimateColor("pl-bg", targetBg, ui.Animation{Duration: 120 * time.Millisecond}))
-					row.Children(func() {
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(9).Children(func() {
-							ui.Icon(c, iconPlaylist).Size(15, 15).TextColor(fg)
-							ui.Text(c, pl.Name).FontSize(13).TextColor(fg).SingleLine().Grow(1)
-							ui.Text(c, fmt.Sprintf("%d", len(pl.Tracks))).FontSize(11).TextColor(pal.TextMuted)
-						})
-					})
-					if row.Clicked() {
-						a.selectedPlaylist = pl.ID
-						a.page = PagePlaylist
-					}
+					a.renderSidebarPlaylistItem(c, pal, pl)
 				}
 			})
 		})
@@ -455,6 +453,8 @@ func (a *App) navItem(c *ui.Context, pal Palette, target PageID, icon *ui.SVG, l
 			}
 			if count > 0 {
 				ui.Text(c, fmt.Sprintf("%d", count)).FontSize(11).FontFeatures("tnum").TextColor(pal.TextMuted)
+			} else if target == PageSettings && a.hasVisibleUpdateBadge() {
+				ui.Box(c).Size(7, 7).Radius(3.5).Background(pal.Accent)
 			}
 		})
 	})
@@ -469,6 +469,68 @@ func (a *App) navItem(c *ui.Context, pal Palette, target PageID, icon *ui.SVG, l
 			}
 		}
 	}
+}
+
+// renderSidebarPlaylistItem 渲染左侧栏单个歌单行：整行点击进入歌单页，右侧预留固定槽位放置重命名按钮。
+// 重命名按钮与整行按钮同为外层容器的子节点（Absolute 兄弟层且排在其后），点击命中只落在重命名按钮上，
+// 不会冒泡触发整行跳转；平时完全透明，悬停该行、键盘聚焦或当前选中时才柔和显现。
+func (a *App) renderSidebarPlaylistItem(c *ui.Context, pal Palette, pl library.Playlist) {
+	const editSlot = float32(24)
+	active := a.page == PagePlaylist && a.selectedPlaylist == pl.ID
+	item := ui.Box(c.Key("pl-item-"+pl.ID)).FillWidth()
+	itemHovered := item.Hovered()
+	item.Children(func() {
+		targetBg := ui.Color{}
+		fg := pal.TextSecondary
+		if active {
+			targetBg = pal.AccentSoft
+			fg = pal.Accent
+		} else if itemHovered {
+			targetBg = pal.Hover
+		}
+		row := ui.ButtonBase(c.Key("pl-nav-"+pl.ID)).FillWidth().Padding(8, 10+editSlot+2, 8, 10).Radius(8).
+			FocusRing(false).Label(pl.Name).Cursor(ui.CursorPointer)
+		row.Background(row.AnimateColor("pl-bg", targetBg, ui.Animation{Duration: 120 * time.Millisecond}))
+		row.Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(9).Children(func() {
+				ui.Icon(c, iconPlaylist).Size(15, 15).TextColor(fg)
+				ui.Text(c, pl.Name).FontSize(13).TextColor(fg).SingleLine().Grow(1).MinWidth(0)
+				ui.Text(c, fmt.Sprintf("%d", len(pl.Tracks))).FontSize(11).FontFeatures("tnum").TextColor(pal.TextMuted).NoWrap()
+			})
+		})
+		if row.Clicked() {
+			a.selectedPlaylist = pl.ID
+			a.page = PagePlaylist
+		}
+
+		ui.Column(c).Absolute().Top(0).Bottom(0).Right(5).Justify(ui.Center).PassThrough().Children(func() {
+			edit := ui.ButtonBase(c.Key("pl-rename-"+pl.ID)).Size(editSlot, editSlot).Radius(6).
+				AlignItems(ui.Center).Justify(ui.Center).FocusRing(false).Cursor(ui.CursorPointer).
+				Label("重命名歌单：" + pl.Name).Tooltip("重命名")
+			editFg := pal.TextMuted
+			editBg := ui.Color{}
+			if edit.Hovered() {
+				editFg = pal.Text
+				editBg = pal.Hover
+				if active {
+					editFg = pal.Accent
+					editBg = pal.Accent.Alpha(0.12)
+				}
+			}
+			shown := float32(0)
+			if itemHovered || active || edit.FocusWithin() {
+				shown = 1
+			}
+			edit.Opacity(edit.AnimateTo("pl-rename-fade", shown, ui.Animation{Duration: 120 * time.Millisecond}))
+			edit.Background(edit.AnimateColor("pl-rename-bg", editBg, ui.Animation{Duration: 110 * time.Millisecond})).TextColor(editFg)
+			edit.Children(func() {
+				ui.Icon(c, iconEdit).Size(13, 13)
+			})
+			if edit.Clicked() {
+				a.openRenamePlaylist(pl)
+			}
+		})
+	})
 }
 
 func (a *App) createPlaylistFromInput() {
@@ -1222,6 +1284,68 @@ func (a *App) renderAddToPlaylistModal(c *ui.Context, pal Palette, track bilibil
 						})
 					})
 				}
+			})
+		})
+	})
+}
+
+// renderRenamePlaylistModal 桌面端歌单重命名居中弹窗：与「添加到歌单」弹窗同一卡片样式与层级结构。
+func (a *App) renderRenamePlaylistModal(c *ui.Context, pal Palette, pl library.Playlist) {
+	winW, _ := c.Size()
+	modalW := float32(380)
+	if winW > 0 && winW-28 < modalW {
+		modalW = max(float32(280), winW-28)
+	}
+	ui.Box(c.Key("desk-renamepl-layer")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Children(func() {
+		scrim := ui.ButtonBase(c.Key("desk-renamepl-scrim")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+			Background(pal.Overlay).FocusRing(false).Label("关闭重命名遮罩")
+		if scrim.Clicked() {
+			a.closeRenamePlaylist()
+		}
+		// 居中容器与遮罩同为 Absolute 兄弟节点，确保弹窗严格绘制并命中在半透明遮罩之上
+		ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).AlignItems(ui.Center).Justify(ui.Center).PassThrough().Children(func() {
+			card := ui.Column(c.Key("desk-renamepl-card")).Width(modalW).Padding(20).Gap(14)
+			deskCardStyle(card, pal, 16)
+			card.Shadow(0, 20, 56, -8, ui.RGBA(0, 0, 0, 0.34))
+			card.Clicked() // 拦截弹窗内空白点击，避免误触背板关闭
+			// 输入框聚焦时窗口级快捷键会让位给文本输入，这里在卡片上单独接住 Esc 关闭
+			if card.Shortcut(0, ui.KeyEscape) {
+				a.closeRenamePlaylist()
+			}
+			if !a.isHeadless {
+				entered := ui.Local(card, "modal-in", func() bool { return false })
+				pose := ui.Pose{}
+				if !*entered {
+					pose, *entered = ui.Pose{Y: 14, Scale: 0.96, Fade: 0.55}, true
+					c.Invalidate()
+				}
+				card.AnimatePose(pose, ui.Animation{Spring: vaulSheetSpring})
+			}
+			card.Children(func() {
+				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "重命名歌单").FontSize(16).FontWeight(700).TextColor(pal.Text)
+					if iconButton(c.Key("renamepl-close"), iconClose, 15, pal.TextSecondary, "关闭").MarginRight(-6).Clicked() {
+						a.closeRenamePlaylist()
+					}
+				})
+				ui.Text(c, fmt.Sprintf("当前名称：%s · 共 %d 首", pl.Name, len(pl.Tracks))).FontSize(12.5).TextColor(pal.TextMuted).SingleLine()
+				inp := ui.TextInput(c.Key("renamepl-input"), &a.renamePlInput).Placeholder("输入新的歌单名称…").
+					Label("新的歌单名称").FillWidth().Bind(&a.renamePlFocus)
+				if a.renamePlFocusPending {
+					a.renamePlFocusPending = false
+					a.renamePlFocus.SelectAll(c)
+				}
+				if inp.Submitted() {
+					a.submitRenamePlaylist()
+				}
+				ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+					if ui.Button(c.Key("renamepl-cancel"), "取消").Clicked() {
+						a.closeRenamePlaylist()
+					}
+					if ui.PrimaryButton(c.Key("renamepl-save"), "保存").Clicked() {
+						a.submitRenamePlaylist()
+					}
+				})
 			})
 		})
 	})

@@ -396,6 +396,15 @@ func (a *App) renderTrackCollectionPage(c *ui.Context, pal Palette, snap player.
 				}
 			}
 			if playlistID != "" {
+				renameBtn := ui.Button(c.Key("rename-pl-"+playlistID), "").Label("重命名").Children(func() {
+					ui.Icon(c, iconEdit).Size(14, 14)
+					ui.Text(c, "重命名").SingleLine()
+				})
+				if renameBtn.Clicked() {
+					if pl, ok := a.playlistByID(playlistID); ok {
+						a.openRenamePlaylist(pl)
+					}
+				}
 				if ui.Button(c.Key("del-pl-"+playlistID), "删除歌单").Clicked() {
 					_ = a.store.DeletePlaylist(playlistID)
 					a.page = PageDiscover
@@ -1139,7 +1148,12 @@ func (a *App) renderSettingsPage(c *ui.Context, pal Palette) {
 		// 6. WebDAV 多端同步卡片
 		a.renderWebDAVSettingsCard(c, pal)
 
-		// 7. 快捷键速查卡（双列键帽徽标，仅桌面端显示）
+		// 7. 软件更新卡片（仅桌面端显示，移动端位于二级设置页）
+		if !a.isMobileLayout(c) {
+			a.renderDesktopUpdateSettingsCard(c, pal)
+		}
+
+		// 8. 快捷键速查卡（双列键帽徽标，仅桌面端显示）
 		if !a.isMobileLayout(c) {
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
 				ui.Text(c, "常用快捷键").FontSize(12.5).FontWeight(700).TextColor(pal.TextMuted).PaddingLeft(4)

@@ -24,6 +24,7 @@ import (
 	"mybilibili/internal/library"
 	"mybilibili/internal/lyrics"
 	"mybilibili/internal/player"
+	"mybilibili/internal/updater"
 	"mybilibili/internal/webdav"
 )
 
@@ -58,9 +59,12 @@ type App struct {
 	store    *library.Store
 	lyrics   *lyrics.Fetcher
 	desk     *deskLyrics
+	// trayPlayer 是迷你播控浮层使用的播放器能力（运行时即 player），便于无头测试注入假实现。
+	trayPlayer trayPlayer
 
 	winMu      sync.RWMutex
 	win        *mygo.Window
+	tray       *trayController // 系统状态栏图标与迷你播控浮层（由 winMu 保护）
 	isHeadless bool
 
 	// 页面导航与交互状态（主线程 UI 读取/修改）
@@ -89,6 +93,12 @@ type App struct {
 	newPlaylistName  string
 	addToPlModalOpen bool
 	addToPlTrack     *bilibili.Track
+	// 本地歌单重命名弹窗（桌面端居中弹窗 / 移动端底部抽屉共用）
+	renamePlModalOpen    bool
+	renamePlID           string
+	renamePlInput        string
+	renamePlFocus        ui.Handle
+	renamePlFocusPending bool
 	darkMode         bool
 	themePref        string // "dark" | "light" | "system"
 	deskCfg          library.DeskSettings
@@ -112,6 +122,8 @@ type App struct {
 	// MySpotify 风格进度条、歌词自动居中滚动与视频控件自动隐藏状态
 	barScrub          scrubState
 	npScrub           scrubState
+	trayScrub         scrubState
+	traySubPanel      int // 迷你播控浮层展开区：traySubNone / traySubQuality / traySubQueue
 	lyricScroll       ui.ScrollState
 	lastScrolledKey   string
 	lastScrolledLine  int
@@ -163,6 +175,26 @@ type App struct {
 	lyricCandidates  []lyrics.Candidate
 	lyricSearching   bool
 
+	// 应用内检查更新状态（由 dataMu 保护，支持桌面原生自动更新与 GitHub Releases 双轨）
+	updaterSvc           *updater.Service
+	updateChecking       bool
+	updateInstalling     bool
+	updateReadyToRestart bool
+	updateProgress       float64
+	updateDownloaded     int64
+	updateTotal          int64
+	updateInfo           *updater.ReleaseInfo
+	updateLastChecked    time.Time
+	updateStatusText     string
+	updateStatusErr      bool
+	updateModalOpen      bool
+	autoCheckUpdate      bool
+	ignoredUpdateVer     string
+	updateCancel         context.CancelFunc
+	startupUpdateTimer   *time.Timer
+	openExternalFn       func(string) error
+	relaunchFn           func()
+
 	// 封面位图缓存（使用 B 站缩略图参数限制内存占用）
 	coverMu      sync.RWMutex
 	covers       map[string]*cachedCover
@@ -174,6 +206,7 @@ type App struct {
 type Options struct {
 	StatePath       string
 	CacheDir        string
+	AppVersion      string
 	Headless        bool
 	SkipAutoRefresh bool
 }
@@ -216,6 +249,7 @@ func New(opts Options) (*App, error) {
 		hls:               hlsSrv,
 		cacheMgr:          cacheMgr,
 		player:            ctrl,
+		trayPlayer:        ctrl,
 		store:             store,
 		lyrics:            lyrics.NewFetcher(bili),
 		isHeadless:        opts.Headless,
@@ -229,6 +263,11 @@ func New(opts Options) (*App, error) {
 		webdavPassword:    wdCfg.Password,
 		webdavRemoteDir:   wdCfg.RemoteDir,
 		webdavAutoSync:    wdCfg.AutoSync,
+		updaterSvc:        updater.NewService(opts.AppVersion),
+		autoCheckUpdate:   store.AutoCheckUpdate(),
+		ignoredUpdateVer:  store.IgnoredUpdateVersion(),
+		openExternalFn:    mygo.Shell.OpenExternal,
+		relaunchFn:        func() { mygo.App.Relaunch() },
 		lastScrolledLine:  -2,
 		mvLastPointerMove: time.Now(),
 		downloading:       make(map[string]int),
@@ -283,14 +322,30 @@ func (a *App) HandleResume() {
 	a.invalidate()
 }
 
-// Close 释放播放器、桌面悬浮歌词、自动同步定时器和本地代理资源。
+// Close 释放状态栏图标与迷你播控浮层、播放器、桌面悬浮歌词、自动同步定时器和本地代理资源。
 func (a *App) Close() {
+	a.winMu.RLock()
+	tray := a.tray
+	a.winMu.RUnlock()
+	tray.Destroy()
+
 	a.autoSyncMu.Lock()
 	if a.autoSyncTimer != nil {
 		a.autoSyncTimer.Stop()
 		a.autoSyncTimer = nil
 	}
 	a.autoSyncMu.Unlock()
+	a.dataMu.Lock()
+	if a.startupUpdateTimer != nil {
+		a.startupUpdateTimer.Stop()
+		a.startupUpdateTimer = nil
+	}
+	updCancel := a.updateCancel
+	a.updateCancel = nil
+	a.dataMu.Unlock()
+	if updCancel != nil {
+		updCancel()
+	}
 	if a.loginCancel != nil {
 		a.loginCancel()
 	}
@@ -308,13 +363,16 @@ func (a *App) Close() {
 func (a *App) invalidate() {
 	a.winMu.RLock()
 	w := a.win
+	tray := a.tray
 	a.winMu.RUnlock()
 	if w != nil {
-		w.Update(func() {})
+		// 借主窗口的主线程刷新顺带同步托盘悬停提示（tray 为空时 sync 直接返回）。
+		w.Update(func() { tray.sync() })
 	}
 	if a.desk != nil {
 		a.desk.Invalidate()
 	}
+	tray.invalidatePanel()
 }
 
 func (a *App) showToast(msg string) {
@@ -323,6 +381,45 @@ func (a *App) showToast(msg string) {
 	a.toastUntil = time.Now().Add(2500 * time.Millisecond)
 	a.dataMu.Unlock()
 	a.invalidate()
+}
+
+// openRenamePlaylist 打开歌单重命名弹窗（移动端为底部抽屉），并预填当前名称。
+func (a *App) openRenamePlaylist(pl library.Playlist) {
+	a.renamePlID = pl.ID
+	a.renamePlInput = pl.Name
+	a.renamePlModalOpen = true
+	a.renamePlFocusPending = true
+}
+
+func (a *App) closeRenamePlaylist() {
+	a.renamePlModalOpen = false
+	a.renamePlFocusPending = false
+}
+
+// submitRenamePlaylist 保存重命名：空名或保存失败时提示错误并保留弹窗，成功后关闭弹窗。
+func (a *App) submitRenamePlaylist() bool {
+	if _, err := a.store.RenamePlaylist(a.renamePlID, a.renamePlInput); err != nil {
+		a.showToast(err.Error())
+		a.renamePlFocusPending = true // 焦点回到输入框，方便直接重新输入
+		return false
+	}
+	a.closeRenamePlaylist()
+	a.showToast("已重命名歌单")
+	return true
+}
+
+// renamePlaylistTarget 返回当前正在重命名的歌单；歌单已不存在（如被其他设备同步删除）时返回 false。
+func (a *App) renamePlaylistTarget() (library.Playlist, bool) {
+	return a.playlistByID(a.renamePlID)
+}
+
+func (a *App) playlistByID(id string) (library.Playlist, bool) {
+	for _, pl := range a.store.Playlists() {
+		if pl.ID == id {
+			return pl, true
+		}
+	}
+	return library.Playlist{}, false
 }
 
 // SetDeskEnabled 开启或关闭桌面悬浮歌词窗。
@@ -702,6 +799,13 @@ func (a *App) bootstrapAsync() {
 	}
 	if wd := a.store.WebDAVConfig(); wd.Configured() && wd.AutoSync {
 		go a.RunWebDAVSync("sync", true)
+	}
+	if a.store.AutoCheckUpdate() {
+		a.dataMu.Lock()
+		a.startupUpdateTimer = time.AfterFunc(4*time.Second, func() {
+			a.CheckForUpdates(true)
+		})
+		a.dataMu.Unlock()
 	}
 }
 

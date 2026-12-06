@@ -139,9 +139,46 @@ jobs:
       - name: Build release packages
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
           MYGO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           MYGO_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: go tool mygo build -platform "${{ matrix.platform }}" -version "$VERSION"
+        run: |
+          if [ "${{ matrix.name }}" != "Android" ] && [ -z "$MYGO_UPDATER_PRIVATE_KEY" ]; then
+            echo "::error::Missing MYGO_UPDATER_PRIVATE_KEY secret; refusing to publish unsigned desktop update manifests"
+            exit 1
+          fi
+          go tool mygo build -platform "${{ matrix.platform }}" -version "$VERSION"
+
+      - name: Verify desktop update manifests and signatures
+        if: matrix.name != 'Android'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PLATFORMS: ${{ matrix.platform }}
+        run: |
+          PUB_KEY="$(jq -r '.updates.publicKey // empty' mygo.json)"
+          if [ -z "$PUB_KEY" ]; then
+            echo "::error::Missing updates.publicKey in mygo.json"
+            exit 1
+          fi
+          IFS=',' read -ra targets <<< "$PLATFORMS"
+          for target in "${targets[@]}"; do
+            dir="build/${target/\//-}"
+            manifest="${dir}/update-${target/\//-}.json"
+            if [ ! -f "$manifest" ]; then
+              echo "::error::Expected signed update manifest not found: $manifest"
+              ls -la "$dir" || true
+              exit 1
+            fi
+            m_ver="$(jq -r '.version // empty' "$manifest")"
+            m_sig="$(jq -r '.signature // empty' "$manifest")"
+            m_url="$(jq -r '.url // empty' "$manifest")"
+            if [ "$m_ver" != "$VERSION" ] || [ -z "$m_sig" ] || [ -z "$m_url" ]; then
+              echo "::error::Invalid update manifest $manifest (version=$m_ver url=$m_url sig_len=${#m_sig})"
+              exit 1
+            fi
+            echo "Verified manifest $manifest: version=$m_ver url=$m_url pubkey=${PUB_KEY:0:12}..."
+          done
 
       - name: Verify Android release signature
         if: matrix.name == 'Android'
@@ -172,15 +209,19 @@ jobs:
         run: |
           shopt -s nullglob
           files=()
+          manifests=()
           case "${{ matrix.name }}" in
             macOS)
-              files=(build/darwin-*/*.dmg)
+              files=(build/darwin-*/*.dmg build/darwin-*/*.tar.gz build/darwin-*/*.delta)
+              manifests=(build/darwin-*/update-*.json)
               ;;
             Windows)
-              files=(build/windows-*/*-setup-*.exe)
+              files=(build/windows-*/*-setup-*.exe build/windows-*/*.tar.gz build/windows-*/*.delta)
+              manifests=(build/windows-*/update-*.json)
               ;;
             Linux)
-              files=(build/linux-*/*.tar.gz build/linux-*/*.deb build/linux-*/*.rpm)
+              files=(build/linux-*/*.tar.gz build/linux-*/*.deb build/linux-*/*.rpm build/linux-*/*.delta)
+              manifests=(build/linux-*/update-*.json)
               ;;
             Android)
               cp "build/android/mybilibili-${VERSION}.apk" "build/android/mybilibili-${VERSION}-android-arm64.apk"
@@ -193,6 +234,9 @@ jobs:
             exit 1
           fi
           gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          if [ "${#manifests[@]}" -gt 0 ]; then
+            gh release upload "$TAG" "${manifests[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          fi
 
   publish:
     needs: [prepare, build]

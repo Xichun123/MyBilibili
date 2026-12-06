@@ -2,6 +2,7 @@ package main
 
 import (
 	_ "embed"
+	"encoding/json"
 	"log"
 	"os"
 	"runtime"
@@ -15,8 +16,21 @@ import (
 //go:embed resources/tray_icon.png
 var trayIcon []byte
 
+//go:embed mygo.json
+var mygoManifest []byte
+
+func embeddedAppVersion() string {
+	var cfg struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(mygoManifest, &cfg); err == nil {
+		return cfg.Version
+	}
+	return ""
+}
+
 func main() {
-	application, err := app.New(app.Options{})
+	application, err := app.New(app.Options{AppVersion: embeddedAppVersion()})
 	if err != nil {
 		log.Fatalf("init MyBilibili: %v", err)
 	}
@@ -82,33 +96,30 @@ func main() {
 			}
 		})
 
-		// 注册系统托盘菜单（macOS 菜单栏 / Windows 托盘 / Linux 通知区）
-		trayMenu := mygo.NewMenu([]*mygo.MenuItem{
-			{
-				Label: "显示 MyBilibili",
-				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-					if mainWin != nil {
-						mainWin.Show()
-						mainWin.Focus()
-					}
-				},
+		// 系统状态栏（macOS 菜单栏 / Windows 托盘 / Linux 通知区）：左键迷你播控浮层，右键快捷菜单。
+		if err := application.AttachTray(app.TrayOptions{
+			Icon: trayIcon,
+			MainVisible: func() bool {
+				return mainWin != nil && mainWin.IsVisible() && !mainWin.IsMinimized()
 			},
-			mygo.Separator(),
-			{
-				Label: "退出 MyBilibili",
-				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-					quitting = true
-					mygo.App.Quit()
-				},
+			ShowMain: func() {
+				if mainWin != nil {
+					mainWin.Show()
+					mainWin.Focus()
+				}
 			},
-		})
-		_, _ = mygo.NewTray(mygo.TrayOptions{
-			ID:             "mybilibili-tray",
-			Icon:           trayIcon,
-			IconIsTemplate: true,
-			ToolTip:        "MyBilibili",
-			Menu:           trayMenu,
-		})
+			HideMain: func() {
+				if mainWin != nil {
+					mainWin.Hide()
+				}
+			},
+			Quit: func() {
+				quitting = true
+				mygo.App.Quit()
+			},
+		}); err != nil {
+			log.Printf("create tray: %v", err)
+		}
 
 		// 方便自动化实机冒烟验证：设置 MYBILI_SMOKE_EXIT=1 时渲染首帧后干净退出。
 		if os.Getenv("MYBILI_SMOKE_EXIT") == "1" {
