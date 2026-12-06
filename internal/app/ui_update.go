@@ -684,8 +684,11 @@ func (a *App) renderMobileUpdateSubPage(c *ui.Context, mp mobilePalette) {
 				})
 
 				dlLbl := "下载安装包"
-				if runtime.GOOS == "android" || strings.HasSuffix(strings.ToLower(info.AssetName), ".apk") {
+				lowAsset := strings.ToLower(info.AssetName)
+				if runtime.GOOS == "android" || strings.HasSuffix(lowAsset, ".apk") {
 					dlLbl = "下载安装包 (APK)"
+				} else if runtime.GOOS == "ios" || strings.HasSuffix(lowAsset, ".ipa") {
+					dlLbl = "下载安装包 (IPA)"
 				}
 				if mobActionPill(c.Key("mob-upd-dl"), iconDownload, dlLbl, mp.Accent, colorWhite, 42).FillWidth().Clicked() {
 					a.OpenUpdateDownload()

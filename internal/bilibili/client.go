@@ -991,9 +991,9 @@ func videoQualityLabel(qn int) string {
 	}
 }
 
-// allowHEAACFallback 控制在硬件解码支持 HE-AAC 的平台（Android Media3 ExoPlayer）下，
+// allowHEAACFallback 控制在硬件解码支持 HE-AAC 的平台（Android Media3 / iOS AVFoundation）下，
 // 当某条视频全部音轨均为 HE-AAC（mp4a.40.5/40.29）时允许兜底播放。
-var allowHEAACFallback = runtime.GOOS == "android"
+var allowHEAACFallback = runtime.GOOS == "android" || runtime.GOOS == "ios"
 
 func isHEAACCodec(codec string) bool {
 	lower := strings.ToLower(strings.TrimSpace(codec))

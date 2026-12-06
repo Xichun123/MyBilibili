@@ -2664,8 +2664,13 @@ func (a *App) renderMobileVideoFullScreen(c *ui.Context, pal Palette, snap playe
 		c.After(300 * time.Millisecond)
 	}
 
-	stage := ui.Box(c.Key("mob-video-stage")).Fill().Background(ui.Hex("#050608"))
-	if stage.Clicked() {
+	safeTop, safeRight, safeBottom, safeLeft := c.SafeArea()
+	padL := max(float32(18), safeLeft+12)
+	padR := max(float32(18), safeRight+12)
+	padT := max(float32(12), safeTop+8)
+	padB := max(float32(14), safeBottom+8)
+
+	toggleControls := func() {
 		if controlsVisible && snap.Playing {
 			a.mvLastPointerMove = time.Time{}
 		} else {
@@ -2673,15 +2678,21 @@ func (a *App) renderMobileVideoFullScreen(c *ui.Context, pal Palette, snap playe
 		}
 	}
 
-	safeTop, safeRight, safeBottom, safeLeft := c.SafeArea()
-	padL := max(float32(18), safeLeft+12)
-	padR := max(float32(18), safeRight+12)
-	padT := max(float32(12), safeTop+8)
-	padB := max(float32(14), safeBottom+8)
+	// 四向负偏移铺满物理屏（覆盖 iPhone 横屏灵动岛与底部手势条），播控栏通过 safeArea 内缩避让。
+	stage := ui.Box(c.Key("mob-video-stage")).Absolute().Top(-safeTop).Left(-safeLeft).Right(-safeRight).Bottom(-safeBottom).Background(ui.Hex("#050608"))
+	if stage.Clicked() {
+		toggleControls()
+	}
 
 	stage.Children(func() {
 		if vp != nil {
 			vp.Render(c.Key("stage-video"))
+		}
+
+		// 透明点击承接层位于 NativeView 之上、播控栏之下，确保 iOS AVPlayerLayer 区域点击也能稳定切换播控显示。
+		tapLayer := ui.Box(c.Key("mob-video-tap")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+		if tapLayer.Clicked() {
+			toggleControls()
 		}
 
 		if vp == nil || !snap.VideoReady {

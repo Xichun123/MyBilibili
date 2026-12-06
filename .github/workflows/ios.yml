@@ -1,0 +1,96 @@
+name: iOS Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main", "ios*"]
+    paths:
+      - "mygo.json"
+      - "main.go"
+      - "internal/iosmedia/**"
+      - "internal/player/**"
+      - "internal/dashhls/**"
+      - "internal/app/**"
+      - "internal/updater/**"
+      - "internal/bilibili/**"
+      - "scripts/build-ios-unsigned.sh"
+      - ".github/workflows/ios.yml"
+  pull_request:
+    paths:
+      - "mygo.json"
+      - "main.go"
+      - "internal/iosmedia/**"
+      - "internal/player/**"
+      - "internal/dashhls/**"
+      - "internal/app/**"
+      - "internal/updater/**"
+      - "internal/bilibili/**"
+      - "scripts/build-ios-unsigned.sh"
+      - ".github/workflows/ios.yml"
+
+jobs:
+  ios:
+    name: Build & Verify iOS (Simulator + Unsigned IPA)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Locate Go caches
+        id: go-env
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ${{ steps.go-env.outputs.build }}
+            ${{ steps.go-env.outputs.mod }}
+          key: go-ios-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: go-ios-
+
+      - name: Check native module and unit tests
+        run: |
+          go tool mygo native check internal/iosmedia
+          go vet ./...
+          go test -race -count=1 ./internal/dashhls ./internal/player ./internal/updater ./internal/bilibili ./internal/app
+
+      - name: Build iOS Simulator app via MyGo
+        run: go tool mygo build -platform ios/simulator
+
+      - name: Build unsigned arm64 IPA for sideloading
+        run: |
+          chmod +x scripts/build-ios-unsigned.sh
+          ./scripts/build-ios-unsigned.sh
+
+      - name: Verify iOS IPA bundle contents
+        run: |
+          VERSION="$(jq -r .version mygo.json)"
+          IPA="build/ios-arm64/mybilibili-${VERSION}-ios-arm64-unsigned.ipa"
+          test -f "$IPA"
+          WORK="$(mktemp -d)"
+          unzip -q "$IPA" -d "$WORK"
+          APP="$WORK/Payload/MyBilibili.app"
+          test -f "$APP/MyBilibili"
+          test -f "$APP/Frameworks/Iosmedia.framework/Iosmedia"
+          test -f "$APP/Info.plist"
+          test -f "$APP/PrivacyInfo.xcprivacy"
+          plutil -lint "$APP/Info.plist"
+          BG="$(/usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes:0' "$APP/Info.plist")"
+          ATS="$(/usr/libexec/PlistBuddy -c 'Print :NSAppTransportSecurity:NSAllowsLocalNetworking' "$APP/Info.plist")"
+          echo "Verified IPA: UIBackgroundModes[0]=$BG NSAllowsLocalNetworking=$ATS"
+          test "$BG" = "audio"
+          test "$ATS" = "true"
+          rm -rf "$WORK"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mybilibili-ios-arm64-unsigned-ipa
+          path: build/ios-arm64/*-ios-arm64-unsigned.ipa
+          retention-days: 30

@@ -143,6 +143,154 @@ func TestAudioRangeEndpoint(t *testing.T) {
 	}
 }
 
+func buildSyntheticFMP4Audio(seg0, seg1 []byte) (full []byte, initBytes []byte) {
+	ftyp := make([]byte, 24)
+	binary.BigEndian.PutUint32(ftyp[0:4], uint32(len(ftyp)))
+	copy(ftyp[4:8], "ftyp")
+	copy(ftyp[8:12], "iso5")
+
+	moov := make([]byte, 32)
+	binary.BigEndian.PutUint32(moov[0:4], uint32(len(moov)))
+	copy(moov[4:8], "moov")
+	for i := 8; i < len(moov); i++ {
+		moov[i] = byte(i)
+	}
+
+	sidx := make([]byte, 32+24)
+	binary.BigEndian.PutUint32(sidx[0:4], uint32(len(sidx)))
+	copy(sidx[4:8], "sidx")
+	sidx[8] = 0                                   // version 0
+	binary.BigEndian.PutUint32(sidx[12:16], 1)    // reference_ID
+	binary.BigEndian.PutUint32(sidx[16:20], 1000) // timescale = 1000
+	binary.BigEndian.PutUint32(sidx[20:24], 0)    // earliest_presentation_time
+	binary.BigEndian.PutUint32(sidx[24:28], 0)    // first_offset = 0
+	binary.BigEndian.PutUint16(sidx[30:32], 2)    // reference_count = 2
+	binary.BigEndian.PutUint32(sidx[32:36], uint32(len(seg0)))
+	binary.BigEndian.PutUint32(sidx[36:40], 4200) // 4.2s
+	binary.BigEndian.PutUint32(sidx[44:48], uint32(len(seg1)))
+	binary.BigEndian.PutUint32(sidx[48:52], 5800) // 5.8s
+
+	initBytes = append(append([]byte(nil), ftyp...), moov...)
+	full = append(append([]byte(nil), initBytes...), sidx...)
+	full = append(full, seg0...)
+	full = append(full, seg1...)
+	return full, initBytes
+}
+
+func TestAudioHLSEndpointForIOS(t *testing.T) {
+	srv, err := NewServer(nil)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	seg0 := bytes.Repeat([]byte("A"), 512)
+	seg1 := bytes.Repeat([]byte("B"), 768)
+	full, wantInit := buildSyntheticFMP4Audio(seg0, seg1)
+
+	id, hlsURL, err := srv.RegisterAudioHLS(bytes.NewReader(full), "audio/mp4")
+	if err != nil {
+		t.Fatalf("RegisterAudioHLS: %v", err)
+	}
+	if !strings.HasSuffix(hlsURL, "/index.m3u8") {
+		t.Fatalf("expected virtual HLS index.m3u8 URL, got %q", hlsURL)
+	}
+
+	// 1. 拉取虚拟 HLS 播放列表，应包含 EXT-X-MAP 与 2 个分片。
+	resp, err := http.Get(hlsURL)
+	if err != nil {
+		t.Fatalf("GET index.m3u8: %v", err)
+	}
+	playlistBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	playlist := string(playlistBytes)
+	if resp.StatusCode != http.StatusOK ||
+		!strings.Contains(playlist, `#EXT-X-MAP:URI="init.mp4"`) ||
+		!strings.Contains(playlist, "#EXTINF:4.200000,") ||
+		!strings.Contains(playlist, "#EXTINF:5.800000,") ||
+		!strings.Contains(playlist, "#EXT-X-TARGETDURATION:6") ||
+		!strings.Contains(playlist, "#EXT-X-ENDLIST") {
+		t.Fatalf("unexpected audio HLS playlist (status=%d):\n%s", resp.StatusCode, playlist)
+	}
+
+	base := strings.TrimSuffix(hlsURL, "index.m3u8")
+
+	// 2. 拉取 init.mp4（含 Range 206 请求）。
+	initResp, err := http.Get(base + "init.mp4")
+	if err != nil {
+		t.Fatalf("GET init.mp4: %v", err)
+	}
+	gotInit, _ := io.ReadAll(initResp.Body)
+	initResp.Body.Close()
+	if initResp.StatusCode != http.StatusOK || !bytes.Equal(gotInit, wantInit) {
+		t.Fatalf("init.mp4 mismatch: status=%d got=%d want=%d", initResp.StatusCode, len(gotInit), len(wantInit))
+	}
+
+	// 3. 解析播放列表中的两个 seg.m4s URL 并校验精确字节与 Range 206。
+	var segURIs []string
+	for _, line := range strings.Split(playlist, "\n") {
+		if strings.HasPrefix(line, "seg.m4s?") {
+			segURIs = append(segURIs, line)
+		}
+	}
+	if len(segURIs) != 2 {
+		t.Fatalf("expected 2 segment URIs, got %v", segURIs)
+	}
+	for i, want := range [][]byte{seg0, seg1} {
+		r, err := http.Get(base + segURIs[i])
+		if err != nil {
+			t.Fatalf("GET seg %d: %v", i, err)
+		}
+		got, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if r.StatusCode != http.StatusOK || !bytes.Equal(got, want) {
+			t.Fatalf("seg %d mismatch: status=%d len=%d want=%d", i, r.StatusCode, len(got), len(want))
+		}
+	}
+	rangeReq, _ := http.NewRequest(http.MethodGet, base+segURIs[1], nil)
+	rangeReq.Header.Set("Range", "bytes=10-109")
+	rangeResp, err := http.DefaultClient.Do(rangeReq)
+	if err != nil {
+		t.Fatalf("Range GET seg 1: %v", err)
+	}
+	rangeBody, _ := io.ReadAll(rangeResp.Body)
+	rangeResp.Body.Close()
+	if rangeResp.StatusCode != http.StatusPartialContent || !bytes.Equal(rangeBody, seg1[10:110]) {
+		t.Fatalf("expected 206 partial segment, status=%d len=%d", rangeResp.StatusCode, len(rangeBody))
+	}
+
+	// 4. 非 fMP4（如裸 FLAC 或无 sidx M4A）应平滑回退到直连 Range 端点。
+	rawFlac := append([]byte("fLaC"), bytes.Repeat([]byte{0x42}, 256)...)
+	flacID, flacURL, err := srv.RegisterAudioHLS(bytes.NewReader(rawFlac), "audio/mp4")
+	if err != nil {
+		t.Fatalf("RegisterAudioHLS raw flac: %v", err)
+	}
+	if !strings.HasSuffix(flacURL, ".flac") {
+		t.Fatalf("expected .flac fallback URL, got %q", flacURL)
+	}
+	fResp, err := http.Get(flacURL)
+	if err != nil {
+		t.Fatalf("GET raw flac: %v", err)
+	}
+	fBody, _ := io.ReadAll(fResp.Body)
+	fResp.Body.Close()
+	if fResp.StatusCode != http.StatusOK || !bytes.Equal(fBody, rawFlac) || fResp.Header.Get("Content-Type") != "audio/flac" {
+		t.Fatalf("unexpected raw flac fallback: status=%d ct=%q len=%d", fResp.StatusCode, fResp.Header.Get("Content-Type"), len(fBody))
+	}
+	srv.RemoveAudio(flacID)
+
+	// 5. 注销后 index.m3u8 与 seg 均应返回 404。
+	srv.RemoveAudio(id)
+	after, err := http.Get(hlsURL)
+	if err != nil {
+		t.Fatalf("GET after remove: %v", err)
+	}
+	after.Body.Close()
+	if after.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 after RemoveAudio, got %d", after.StatusCode)
+	}
+}
+
 func TestLiveDashHLSProxy(t *testing.T) {
 	if os.Getenv("MYBILI_LIVE") != "1" {
 		t.Skip("set MYBILI_LIVE=1 to test live Bilibili DASH->HLS proxy")

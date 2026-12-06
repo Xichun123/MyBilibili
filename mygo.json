@@ -7,7 +7,18 @@
     "publicKey": "U1UAOSwmoAslWW3HzD5dsZV+rP+zV2Y+nrczJgJk7oc=",
     "github": "Xichun123/MyBilibili"
   },
-  "ios": { "minimumSystemVersion": "17.0" },
+  "ios": {
+    "minimumSystemVersion": "17.0",
+    "backgroundModes": ["audio"],
+    "launchScreen": {
+      "background": "#0E0F12"
+    },
+    "infoPlist": {
+      "NSAppTransportSecurity": {
+        "NSAllowsLocalNetworking": true
+      }
+    }
+  },
   "android": {
     "minSdk": 26,
     "splash": "#0E0F12",

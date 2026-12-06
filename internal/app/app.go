@@ -344,7 +344,7 @@ func (a *App) AttachWindow(w *mygo.Window) {
 }
 
 // HandleSuspend 在移动端切入后台或锁屏时暂停静音原视频画轨解码，
-// 同时保持 MediaSessionService 纯音频后台继续播放，降低电量消耗。
+// 同时保持后台音频（Android MediaSessionService / iOS AVAudioSession）持续播放，降低电量消耗。
 func (a *App) HandleSuspend() {
 	if a.player == nil {
 		return
@@ -368,6 +368,37 @@ func (a *App) HandleResume() {
 	}
 	a.player.SetVideoMode(mode)
 	a.invalidate()
+}
+
+// HandleMemoryWarning 在移动端（尤其 iOS 后台保活期间）收到系统低内存警告时，
+// 立即释放非当前曲目的封面与评论头像位图缓存，避免被系统 Jetsam 终止。
+func (a *App) HandleMemoryWarning() {
+	keepCoverURL := ""
+	if a.player != nil {
+		if snap := a.player.Snapshot(); snap.Track != nil {
+			keepCoverURL = snap.Track.CoverURL
+		}
+	}
+
+	a.coverMu.Lock()
+	if keepCoverURL != "" {
+		if kept, ok := a.covers[keepCoverURL]; ok {
+			a.covers = map[string]*cachedCover{keepCoverURL: kept}
+			a.coverOrder = []string{keepCoverURL}
+		} else {
+			a.covers = make(map[string]*cachedCover)
+			a.coverOrder = nil
+		}
+	} else {
+		a.covers = make(map[string]*cachedCover)
+		a.coverOrder = nil
+	}
+	a.coverMu.Unlock()
+
+	a.avatarMu.Lock()
+	a.avatars = make(map[string]*ui.Bitmap)
+	a.avatarOrder = nil
+	a.avatarMu.Unlock()
 }
 
 // Close 释放状态栏图标与迷你播控浮层、播放器、桌面悬浮歌词、自动同步定时器和本地代理资源。
