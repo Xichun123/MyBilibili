@@ -1,6 +1,6 @@
 {
   "name": "MyBilibili",
-  "identifier": "com.example.mybilibili",
+  "identifier": "com.mybilibili",
   "version": "0.0.4",
   "out": "build",
   "updates": {

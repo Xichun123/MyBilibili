@@ -21,7 +21,7 @@ export default {
         videoTouches: false,
       }),
       app: {
-        bundleId: 'com.example.mybilibili',
+        bundleId: 'com.mybilibili',
         appPath: '../build/android/mybilibili-0.0.4.apk',
       },
     },
