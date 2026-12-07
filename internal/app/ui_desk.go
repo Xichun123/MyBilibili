@@ -176,6 +176,8 @@ type deskLines struct {
 
 func (d *deskLyrics) view() {
 	c := ui.Current()
+	d.a.registerUIContext(c)
+	c.Root().Style(s.Background(s.Transparent))
 	tick := ui.NewSignal(0)
 
 	// 播放中按 120ms 驱动当前句刷新，即使主窗口隐藏也保持桌面歌词实时滚动。

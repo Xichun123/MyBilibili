@@ -675,3 +675,95 @@ func TestTrayFlyoutOptionsNonActivating(t *testing.T) {
 		t.Fatalf("Placement=%q Gap=%d, want bottom with positive gap", opts.Placement, opts.Gap)
 	}
 }
+
+
+func TestTrayQuickChipsFitWithinCard(t *testing.T) {
+	// 卡片内边距：外框左右各 14px + quickCard 左右各 10px = 24px。
+	const cardInnerLeft = float32(24)
+	const cardInnerRight = float32(trayPanelWidth - 24)
+
+	cases := []struct {
+		name      string
+		quality   string
+		queueSize int
+	}{
+		{name: "192K_100", quality: "192K 高品质", queueSize: 100},
+		{name: "HiRes_999", quality: "Hi-Res 无损", queueSize: 999},
+		{name: "Dolby_100", quality: "杜比全景声", queueSize: 100},
+		{name: "OfflineHiRes_1000", quality: "离线 · Hi-Res 无损", queueSize: 1000},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTrayHarness(t)
+			h.a.darkMode.Set(false)
+			h.a.themePref.Set("light")
+
+			queue := make([]bilibili.Track, tc.queueSize)
+			for i := range queue {
+				queue[i] = bilibili.Track{
+					BVID:     "BV1aa411c7m1",
+					CID:      int64(i + 1),
+					Title:    "011. 张靓颖 - 如果爱下去",
+					Artist:   "发狂的音乐细胞 · 华语女声 | 温暖治愈",
+					Duration: 242,
+				}
+			}
+			h.fp.set(func(s *player.Snapshot) {
+				s.Queue = queue
+				s.QueueIndex = 0
+				tr := queue[0]
+				s.Track = &tr
+				s.Playing = true
+				s.Position = 114 * time.Second
+				s.Duration = 242 * time.Second
+				s.Volume = 0.8
+				s.AudioQuality = tc.quality
+				s.AudioQualityID = bilibili.AudioQuality192K
+			})
+			h.tt.Frame()
+
+			qualR, ok := h.tt.Find("切换音质")
+			if !ok {
+				t.Fatalf("quality chip not found")
+			}
+			queueR, ok := h.tt.Find("待播队列")
+			if !ok {
+				t.Fatalf("queue chip not found")
+			}
+
+			if deskSupported {
+				deskR, ok := h.tt.Find("桌面歌词")
+				if !ok {
+					t.Fatalf("desk chip not found")
+				}
+				lockR, ok := h.tt.Find("锁定桌面歌词")
+				if !ok {
+					t.Fatalf("lock chip not found")
+				}
+				if deskR.X < cardInnerLeft-0.5 {
+					t.Fatalf("desk chip overflows left edge: desk=%+v minX=%.1f", deskR, cardInnerLeft)
+				}
+				if deskR.X+deskR.W > lockR.X+0.5 {
+					t.Fatalf("desk chip overlaps lock chip: desk=%+v lock=%+v", deskR, lockR)
+				}
+				if lockR.X+lockR.W > qualR.X+0.5 {
+					t.Fatalf("lock chip overlaps quality chip: lock=%+v quality=%+v", lockR, qualR)
+				}
+				if diff := deskR.Y - queueR.Y; diff < -1 || diff > 1 {
+					t.Fatalf("chips misaligned vertically: desk=%+v queue=%+v", deskR, queueR)
+				}
+			}
+			if qualR.W < 40 {
+				t.Fatalf("quality chip collapsed too narrow: %+v", qualR)
+			}
+			if qualR.X+qualR.W > queueR.X+0.5 {
+				t.Fatalf("quality chip overlaps queue chip: quality=%+v queue=%+v", qualR, queueR)
+			}
+			if queueR.X+queueR.W > cardInnerRight+0.5 {
+				t.Fatalf("queue chip overflows right edge of quick card: queue=%+v maxX=%.1f", queueR, cardInnerRight)
+			}
+			assertCleanReactivity(t, h.tt)
+		})
+	}
+}

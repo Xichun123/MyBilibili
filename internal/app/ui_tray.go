@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	trayPanelWidth     = 336
+	trayPanelWidth     = 356
 	trayPanelMaxHeight = 540
 	trayQueueRowH      = 40
 	trayQueueVisible   = 4
@@ -480,7 +480,7 @@ func trayStyleFor(dark, vibrancy bool) trayStyle {
 	return st
 }
 
-// renderTrayPopover 渲染状态栏迷你播控卡片（宽 336，随内容自适应高度）。
+// renderTrayPopover 渲染状态栏迷你播控卡片（宽 356，随内容自适应高度）。
 // onOpen 唤出主窗口并跳到指定位置，onQuit 退出应用；两者都会关闭浮层。
 func (a *App) renderTrayPopover(onOpen func(trayOpenTarget), onQuit func()) {
 	c := ui.Current()
@@ -852,36 +852,43 @@ func (a *App) trayQuickCard(getStyle func() (trayStyle, bool)) {
 				subPanel = traySubNone
 			}
 
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+			rowJustify := style.SpaceBetween
+			if !deskSupported {
+				rowJustify = style.End
+			}
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(rowJustify), style.Gap(6)).Children(func() {
 				if deskSupported {
-					trayChip(st, iconDesk, "桌面歌词", "桌面歌词", cfg.Enabled, false, nil).Key("tray-desk").OnClick(func() {
-						a.SetDeskEnabled(!a.deskCfg.Peek().Enabled)
-					})
-					lockIcon, lockLabel := iconUnlock, "锁定桌面歌词"
-					if cfg.Locked {
-						lockIcon, lockLabel = iconLock, "解锁桌面歌词"
-					}
-					lock := trayChip(st, lockIcon, "", lockLabel, cfg.Locked, false, nil).Key("tray-desk-lock")
-					if !cfg.Enabled {
-						lock.Style(style.BorderWidth(1), style.BorderColor(pal.Text.Alpha(0.12)))
-					}
-					lock.Disabled(!cfg.Enabled).OnClick(func() {
-						a.SetDeskLocked(!a.deskCfg.Peek().Locked)
-					})
-				}
-				ui.Spacer()
-				if hasQuality {
-					open := subPanel == traySubQuality
-					trayChip(st, nil, snap.AudioQuality, "切换音质", false, open, &open).Key("tray-quality").OnClick(func() {
-						a.toggleTraySubPanel(traySubQuality)
-						if a.traySubPanel.Peek() == traySubQuality && len(a.trayPlayer.Snapshot().AvailableQualities) == 0 {
-							a.trayPlayer.EnsureStreamOptions()
+					ui.Row().Style(style.Align(style.Center), style.Gap(5), style.NoShrink(true)).Children(func() {
+						trayChip(st, iconDesk, "桌面歌词", "桌面歌词", cfg.Enabled, false, nil, false).Key("tray-desk").OnClick(func() {
+							a.SetDeskEnabled(!a.deskCfg.Peek().Enabled)
+						})
+						lockIcon, lockLabel := iconUnlock, "锁定桌面歌词"
+						if cfg.Locked {
+							lockIcon, lockLabel = iconLock, "解锁桌面歌词"
 						}
+						lock := trayChip(st, lockIcon, "", lockLabel, cfg.Locked, false, nil, false).Key("tray-desk-lock")
+						if !cfg.Enabled {
+							lock.Style(style.BorderWidth(1), style.BorderColor(pal.Text.Alpha(0.12)))
+						}
+						lock.Disabled(!cfg.Enabled).OnClick(func() {
+							a.SetDeskLocked(!a.deskCfg.Peek().Locked)
+						})
 					})
 				}
-				open := subPanel == traySubQueue
-				trayChip(st, iconQueue, fmt.Sprintf("%d", len(snap.Queue)), "待播队列", false, open, &open).Key("tray-queue").OnClick(func() {
-					a.toggleTraySubPanel(traySubQueue)
+				ui.Row().Style(style.Align(style.Center), style.Gap(5), style.MinWidth(0)).Children(func() {
+					if hasQuality {
+						open := subPanel == traySubQuality
+						trayChip(st, nil, snap.AudioQuality, "切换音质", false, open, &open, true).Key("tray-quality").Tooltip("切换音质：" + snap.AudioQuality).OnClick(func() {
+							a.toggleTraySubPanel(traySubQuality)
+							if a.traySubPanel.Peek() == traySubQuality && len(a.trayPlayer.Snapshot().AvailableQualities) == 0 {
+								a.trayPlayer.EnsureStreamOptions()
+							}
+						})
+					}
+					open := subPanel == traySubQueue
+					trayChip(st, iconQueue, fmt.Sprintf("%d", len(snap.Queue)), "待播队列", false, open, &open, false).Key("tray-queue").OnClick(func() {
+						a.toggleTraySubPanel(traySubQueue)
+					})
 				})
 			})
 
@@ -1170,22 +1177,27 @@ func trayPlayButton(getStyle func() (trayStyle, bool), playing, enabled func() b
 }
 
 // trayChip 紧凑胶囊开关：可带图标、文字与展开箭头；on 为开启高亮，expanded 非空时显示展开箭头。
-func trayChip(st trayStyle, icon *ui.SVG, text, label string, on, open bool, expanded *bool) ui.Element {
+// shrinkable 为 true 时允许在超长文案下优先收缩省略自身文字，避免把右侧控件挤出卡片。
+func trayChip(st trayStyle, icon *ui.SVG, text, label string, on, open bool, expanded *bool, shrinkable bool) ui.Element {
 	pal := st.pal
 	b := ui.ButtonBase().Style(
 		style.Height(28),
 		style.Radius(14),
 		style.Align(style.Center),
 		style.Justify(style.Center),
-		style.NoShrink(true),
 		style.Cursor(style.CursorPointer),
 		style.Pressed(style.Scale(0.95)),
 		ui.Animate(&ui.Transition{Animation: ui.Snappy, Colors: true, Pose: true}),
 	).FocusRing(false).Label(label).Tooltip(label).Checked(on || open)
+	if shrinkable {
+		b.Style(style.MinWidth(0), style.Overflow(style.Clip))
+	} else {
+		b.Style(style.NoShrink(true))
+	}
 	if text == "" {
 		b.Style(style.Width(28))
 	} else {
-		b.Style(style.Padding(0, 10))
+		b.Style(style.Padding(0, 8))
 	}
 	switch {
 	case on:
@@ -1204,19 +1216,28 @@ func trayChip(st trayStyle, icon *ui.SVG, text, label string, on, open bool, exp
 		)
 	}
 	b.Children(func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(4)).Children(func() {
+		row := ui.Row().Style(style.Align(style.Center), style.Gap(4))
+		if shrinkable {
+			row.Style(style.MinWidth(0), style.MaxWidth(style.Fill))
+		}
+		row.Children(func() {
 			if icon != nil {
-				ui.Icon(icon).Style(style.Width(14), style.Height(14))
+				ui.Icon(icon).Style(style.Width(14), style.Height(14), style.NoShrink(true))
 			}
 			if text != "" {
-				ui.Text(text).Style(style.FontSize(11.5), style.FontWeight(600), style.FontFeatures("tnum"), style.NoWrap(true))
+				t := ui.Text(text).Style(style.FontSize(11.5), style.FontWeight(600), style.FontFeatures("tnum"))
+				if shrinkable {
+					t.Style(style.SingleLine(true), style.MinWidth(0))
+				} else {
+					t.Style(style.NoWrap(true))
+				}
 			}
 			if expanded != nil {
 				chev := iconDown
 				if *expanded {
 					chev = iconTrayUp
 				}
-				ui.Icon(chev).Style(style.Width(11), style.Height(11), style.Opacity(0.75))
+				ui.Icon(chev).Style(style.Width(11), style.Height(11), style.Opacity(0.75), style.NoShrink(true))
 			}
 		})
 	})
