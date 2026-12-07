@@ -58,6 +58,7 @@ jobs:
           - { name: Windows, os: ubuntu-latest, platform: "windows/amd64,windows/arm64" }
           - { name: Linux, os: ubuntu-latest, platform: "linux/amd64,linux/arm64" }
           - { name: Android, os: ubuntu-latest, platform: "android/arm64" }
+          - { name: iOS, os: macos-latest, platform: "ios" }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -136,6 +137,41 @@ jobs:
             '.android.keystore = $ks | .android.keyAlias = $alias' mygo.json > mygo.json.tmp
           mv mygo.json.tmp mygo.json
 
+      - name: Configure iOS release signing (optional)
+        id: ios-sign
+        if: matrix.name == 'iOS'
+        env:
+          CERT_B64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
+          CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          PROF_B64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          IOS_DIST: ${{ secrets.IOS_DISTRIBUTION }}
+        run: |
+          if [ -z "$CERT_B64" ] || [ -z "$PROF_B64" ]; then
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "iOS signing secrets not configured; will build unsigned sideload IPA"
+            exit 0
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/mybilibili-ios.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          printf '%s' "$CERT_B64" | base64 --decode > "$RUNNER_TEMP/ios-cert.p12"
+          security import "$RUNNER_TEMP/ios-cert.p12" -P "$CERT_PASS" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          printf '%s' "$PROF_B64" | base64 --decode > "$RUNNER_TEMP/release.mobileprovision"
+          PROF_UUID="$(/usr/libexec/PlistBuddy -c 'Print UUID' /dev/stdin <<< "$(security cms -D -i "$RUNNER_TEMP/release.mobileprovision")")"
+          cp "$RUNNER_TEMP/release.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROF_UUID}.mobileprovision"
+          DIST="${IOS_DIST:-ad-hoc}"
+          jq --arg team "$TEAM_ID" --arg dist "$DIST" --arg prof "$PROF_UUID" \
+            '.ios.distribution = $dist | .ios.provisioningProfile = $prof | (if $team != "" then .ios.team = $team else . end)' \
+            mygo.json > mygo.json.tmp
+          mv mygo.json.tmp mygo.json
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
       - name: Build release packages
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -144,14 +180,24 @@ jobs:
           MYGO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           MYGO_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ "${{ matrix.name }}" != "Android" ] && [ -z "$MYGO_UPDATER_PRIVATE_KEY" ]; then
-            echo "::error::Missing MYGO_UPDATER_PRIVATE_KEY secret; refusing to publish unsigned desktop update manifests"
-            exit 1
+          if [ "${{ matrix.name }}" = "iOS" ]; then
+            if [ "${{ steps.ios-sign.outputs.signed }}" = "true" ]; then
+              go tool mygo build -platform ios -version "$VERSION"
+            else
+              go tool mygo build -platform ios/simulator -version "$VERSION"
+              chmod +x scripts/build-ios-unsigned.sh
+              ./scripts/build-ios-unsigned.sh "$VERSION"
+            fi
+          else
+            if [ "${{ matrix.name }}" != "Android" ] && [ -z "$MYGO_UPDATER_PRIVATE_KEY" ]; then
+              echo "::error::Missing MYGO_UPDATER_PRIVATE_KEY secret; refusing to publish unsigned desktop update manifests"
+              exit 1
+            fi
+            go tool mygo build -platform "${{ matrix.platform }}" -version "$VERSION"
           fi
-          go tool mygo build -platform "${{ matrix.platform }}" -version "$VERSION"
 
       - name: Verify desktop update manifests and signatures
-        if: matrix.name != 'Android'
+        if: matrix.name != 'Android' && matrix.name != 'iOS'
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           PLATFORMS: ${{ matrix.platform }}
@@ -201,6 +247,12 @@ jobs:
         if: always() && matrix.name == 'Android'
         run: rm -f .mygo-release.jks
 
+      - name: Cleanup iOS signing keychain
+        if: always() && matrix.name == 'iOS' && steps.ios-sign.outputs.signed == 'true'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/mybilibili-ios.keychain-db" || true
+          rm -f "$RUNNER_TEMP/ios-cert.p12" "$RUNNER_TEMP/release.mobileprovision"
+
       - name: Upload release assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -226,6 +278,14 @@ jobs:
             Android)
               cp "build/android/mybilibili-${VERSION}.apk" "build/android/mybilibili-${VERSION}-android-arm64.apk"
               files=("build/android/mybilibili-${VERSION}-android-arm64.apk")
+              ;;
+            iOS)
+              if [ -f "build/ios-arm64/mybilibili-${VERSION}.ipa" ]; then
+                cp "build/ios-arm64/mybilibili-${VERSION}.ipa" "build/ios-arm64/mybilibili-${VERSION}-ios-arm64.ipa"
+                files=("build/ios-arm64/mybilibili-${VERSION}-ios-arm64.ipa")
+              else
+                files=(build/ios-arm64/mybilibili-*-ios-arm64-unsigned.ipa)
+              fi
               ;;
           esac
           if [ "${#files[@]}" -eq 0 ]; then

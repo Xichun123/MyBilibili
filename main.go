@@ -60,6 +60,9 @@ func main() {
 			mygo.Power.OnResume(func() {
 				application.HandleResume()
 			})
+			mygo.App.OnMemoryWarning(func() {
+				application.HandleMemoryWarning()
+			})
 			return
 		}
 

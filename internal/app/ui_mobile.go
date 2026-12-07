@@ -587,7 +587,7 @@ func (a *App) renderMobileDiscoverPage(c *ui.Context, mp mobilePalette, snap pla
 	bar.Children(func() {
 		ui.Icon(c, iconSearch).Size(15, 15).TextColor(mp.TextMuted)
 		inp := ui.TextInputBase(c.Key("mob-direct-bv"), &a.directLinkInput).
-			Placeholder("粘贴 BV 号或搜歌名…").FontSize(13.5).TextColor(mp.Text).
+			Placeholder("搜歌名、UP主或粘贴 BV / b23.tv 链接…").FontSize(13.5).TextColor(mp.Text).
 			Grow(1).MinWidth(0).FocusRing(false)
 		if inp.Submitted() && strings.TrimSpace(a.directLinkInput) != "" {
 			q := a.directLinkInput
@@ -692,10 +692,25 @@ func (a *App) renderMobileTrackCard(c *ui.Context, mp mobilePalette, snap player
 // 搜索页（一体化搜索胶囊 + 出结果自动收起热词 + 宽标题单曲行）
 // ---------------------------------------------------------------------------
 
+func formatSearchCountLabel(loaded, total int) string {
+	if total >= 1000 && total > loaded {
+		return fmt.Sprintf("搜索结果 · 已加载 %d / 1000+", loaded)
+	}
+	if total > loaded {
+		return fmt.Sprintf("搜索结果 · 已加载 %d / %d", loaded, total)
+	}
+	return fmt.Sprintf("搜索结果 · 共 %d 条", loaded)
+}
+
 func (a *App) renderMobileSearchPage(c *ui.Context, mp mobilePalette, snap player.Snapshot) {
 	a.dataMu.RLock()
 	results := append([]bilibili.Track(nil), a.searchResults...)
+	activeKeyword := a.searchKeyword
+	order := a.searchOrder
+	total := a.searchTotal
+	hasMore := a.searchHasMore
 	loading := a.searchLoading
+	loadingMore := a.searchLoadingMore
 	errMsg := a.searchErr
 	a.dataMu.RUnlock()
 
@@ -710,24 +725,31 @@ func (a *App) renderMobileSearchPage(c *ui.Context, mp mobilePalette, snap playe
 	bar.Children(func() {
 		ui.Icon(c, iconSearch).Size(16, 16).TextColor(mp.TextMuted)
 		inp := ui.TextInputBase(c.Key("mob-search"), &a.searchInput).
-			Placeholder("搜歌名、歌手、Live 或粘贴 BV 号…").FontSize(14).TextColor(mp.Text).
+			Placeholder("搜歌名、UP主、BV号或 b23.tv 链接…").FontSize(14).TextColor(mp.Text).
 			Grow(1).MinWidth(0).FocusRing(false)
 		if inp.Submitted() {
 			a.RunSearch(a.searchInput)
 		}
 		if a.searchInput != "" {
 			if mobCircleIconBtn(c.Key("mob-search-clr"), iconClose, 12, 26, mp.Text, mp.TextMuted.Alpha(0.24), "清空搜索").Clicked() {
-				a.searchInput = ""
-				a.dataMu.Lock()
-				a.searchResults = nil
-				a.searchErr = ""
-				a.dataMu.Unlock()
+				a.ClearSearchResults()
 			}
 		}
-		if mobActionPill(c.Key("mob-search-go"), nil, "搜索", mp.Accent, colorWhite, 30).Clicked() {
+		if mobActionPill(c.Key("mob-search-go"), nil, "搜索", mp.Accent, colorWhite, 30).Label("执行搜索").Clicked() {
 			a.RunSearch(a.searchInput)
 		}
 	})
+
+	// 排序胶囊条（已有搜索词或结果时展示，与 B 站官网排序维度一致）
+	if activeKeyword != "" || len(results) > 0 || loading {
+		ui.ScrollHorizontal(c.Key("mob-search-orders")).FillWidth().Gap(8).Children(func() {
+			for _, opt := range searchOrderOptions {
+				if mobChip(c.Key("mob-sord-"+string(opt.order)), opt.label, order == opt.order, mp).Clicked() {
+					a.SetSearchOrder(opt.order)
+				}
+			}
+		})
+	}
 
 	// 仅在未展示结果且存在本地搜索记录时显示「最近搜索」
 	if len(results) == 0 && !loading {
@@ -765,28 +787,40 @@ func (a *App) renderMobileSearchPage(c *ui.Context, mp mobilePalette, snap playe
 		return
 	}
 	if len(results) == 0 {
-		mobEmptyState(c, iconSearch, "发现想听的音乐", "输入歌名、歌手，或粘贴 B 站视频链接", "", "", nil, mp)
+		mobEmptyState(c, iconSearch, "发现想听的音乐", "输入歌名、UP主，或粘贴 BV / b23.tv 链接", "", "", nil, mp)
 		return
 	}
 
-	// 结果头部栏（显示条数 + 轻量级清除按钮）
+	// 结果头部栏（显示已加载条数 + 轻量级清除按钮）
 	ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Padding(0, 2).Children(func() {
-		ui.Text(c, fmt.Sprintf("搜索结果 · %d 首", len(results))).FontSize(12.5).FontWeight(600).TextColor(mp.TextSub)
+		ui.Text(c, formatSearchCountLabel(len(results), total)).FontSize(12.5).FontWeight(600).TextColor(mp.TextSub)
 		clr := ui.ButtonBase(c.Key("mob-search-reset")).Height(28).Padding(0, 8).Radius(14).
 			AlignItems(ui.Center).Justify(ui.Center).FocusRing(false).Label("清除结果").Cursor(ui.CursorPointer)
 		clr.Children(func() {
 			ui.Text(c, "清除结果").FontSize(12).FontWeight(500).TextColor(mp.TextSub).NoWrap()
 		})
 		if clr.Clicked() {
-			a.searchInput = ""
-			a.dataMu.Lock()
-			a.searchResults = nil
-			a.searchErr = ""
-			a.dataMu.Unlock()
+			a.ClearSearchResults()
 		}
 	})
 
 	a.renderMobileTrackList(c, mp, snap, results, "")
+
+	if hasMore {
+		ui.Row(c).FillWidth().Justify(ui.Center).PaddingTop(8).Children(func() {
+			lbl := "加载更多"
+			if loadingMore {
+				lbl = "正在加载…"
+			}
+			if mobActionPill(c.Key("mob-search-more"), nil, lbl, mp.SurfaceRaised, mp.Text, 38).Clicked() {
+				a.LoadMoreSearch()
+			}
+		})
+	} else {
+		ui.Row(c).FillWidth().Justify(ui.Center).PaddingTop(8).Children(func() {
+			ui.Text(c, "已显示全部搜索结果").FontSize(11.5).TextColor(mp.TextMuted)
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -2664,8 +2698,13 @@ func (a *App) renderMobileVideoFullScreen(c *ui.Context, pal Palette, snap playe
 		c.After(300 * time.Millisecond)
 	}
 
-	stage := ui.Box(c.Key("mob-video-stage")).Fill().Background(ui.Hex("#050608"))
-	if stage.Clicked() {
+	safeTop, safeRight, safeBottom, safeLeft := c.SafeArea()
+	padL := max(float32(18), safeLeft+12)
+	padR := max(float32(18), safeRight+12)
+	padT := max(float32(12), safeTop+8)
+	padB := max(float32(14), safeBottom+8)
+
+	toggleControls := func() {
 		if controlsVisible && snap.Playing {
 			a.mvLastPointerMove = time.Time{}
 		} else {
@@ -2673,15 +2712,21 @@ func (a *App) renderMobileVideoFullScreen(c *ui.Context, pal Palette, snap playe
 		}
 	}
 
-	safeTop, safeRight, safeBottom, safeLeft := c.SafeArea()
-	padL := max(float32(18), safeLeft+12)
-	padR := max(float32(18), safeRight+12)
-	padT := max(float32(12), safeTop+8)
-	padB := max(float32(14), safeBottom+8)
+	// 四向负偏移铺满物理屏（覆盖 iPhone 横屏灵动岛与底部手势条），播控栏通过 safeArea 内缩避让。
+	stage := ui.Box(c.Key("mob-video-stage")).Absolute().Top(-safeTop).Left(-safeLeft).Right(-safeRight).Bottom(-safeBottom).Background(ui.Hex("#050608"))
+	if stage.Clicked() {
+		toggleControls()
+	}
 
 	stage.Children(func() {
 		if vp != nil {
 			vp.Render(c.Key("stage-video"))
+		}
+
+		// 透明点击承接层位于 NativeView 之上、播控栏之下，确保 iOS AVPlayerLayer 区域点击也能稳定切换播控显示。
+		tapLayer := ui.Box(c.Key("mob-video-tap")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+		if tapLayer.Clicked() {
+			toggleControls()
 		}
 
 		if vp == nil || !snap.VideoReady {

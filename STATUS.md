@@ -72,8 +72,15 @@
   - macOS 真窗口 E2E 与视觉巡检：`CI=1 E2E_TELEMETRY_DISABLED=1 npm run test:mac` 全部真窗口用例通过（2/2，18.7s），并完成桌面端深浅双主题 9 组真窗口两轮像素级视觉复检（发现并修复 Sonner 提示遮挡、侧边栏红条错位、队列抽屉顶白与遮罩断层、WebDAV 成功文案误红及搜索栏双层套框，复检 0 项必改项）
   - Android 编译、产物与真机实测：`go tool mygo native check internal/androidmedia`、`go tool mygo vet .`、`go test -race -count=1 ./...` 全部通过；`go tool mygo build -platform android/arm64` 成功产出 APK/AAB 并经 `aapt2` 核验 Manifest 与 `127.0.0.1` 明文安全策略；在 Android 16 物理真机（`PKJ110`，`1440×3168`）安装实测发现并修复仅提供 HE-AAC（`mp4a.40.5`）视频的 Android 硬解兜底、发现页直达输入框窄屏占位提示及亮色视频下控制按钮底色，随后沿同路径复测确认真实起播、原视频零中断同步（`42.3s -> 48.3s`）、退后台 `PlaybackService` 前台保活（`isForeground=true`）以及 `MEDIA_PAUSE` / `MEDIA_PLAY` / `MEDIA_NEXT` 后台切歌全部通过。
 
-  - GitHub Actions 正式签名发布：已完成 macOS（arm64/amd64，含增量更新包与 Ed25519 签名清单）、Windows（amd64/arm64）、Linux（amd64/arm64）及正式签名 Android（arm64 APK）全平台构建校验与正式上线；移动端更新方式当前保持浏览器下载完整 APK，暂不投入自建增量补丁或应用内安装器。
+  - GitHub Actions 正式签名发布：已完成 macOS（arm64/amd64，含增量更新包与 Ed25519 签名清单）、Windows（amd64/arm64）、Linux（amd64/arm64）及正式签名 Android（arm64 APK）全平台构建校验与正式上线；移动端更新方式当前保持浏览器下载完整 APK/IPA，暂不投入自建增量补丁或应用内安装器。
+- [x] iOS 端适配（`internal/iosmedia` + `internal/dashhls` 音频虚拟 HLS + `internal/player/backend_ios.go` + `internal/player/ios_bridge.go` + `scripts/build-ios-unsigned.sh` + `.github/workflows/ios.yml`）：
+  - 新增 `internal/iosmedia` Swift 原生模块（`Package.swift` 仅声明 `.iOS(.v17)`，零侵入 macOS/Linux/Windows/Android 构建）：基于 `AVAudioSession`（`.playback` 类别、电话中断暂停与按需续播、拔耳机/断开 AirPods 自动暂停、`mediaServicesWereReset` 自愈）、`AVPlayer`（支持变速保调与切歌防竞态）与 `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter` 提供后台保活、锁屏、控制中心与蓝牙耳机播控。
+  - 新增基于 `UIView` + `AVPlayerLayer` 的静音硬件解码原视频画轨视图（`ui.NativeView`），全程静音且不干扰主音频会话，延续「纯音频常驻主时钟 + 静音视频画轨自动对齐」架构实现零中断纯音频 ↔ 原视频切换；横屏全屏视频适配 iPhone 灵动岛/刘海全屏铺满与透明点击承接层。
+  - `internal/dashhls` 新增 `RegisterAudioHLS` 音频零重封装虚拟 HLS v7 VOD 端点（自动扫描 `ftyp`/`moov`/`sidx` 生成 `/a/<id>/index.m3u8` + `init.mp4` + `seg.m4s`，并兼容非 fMP4/裸 FLAC 降级），彻底解决 iOS `AVPlayer` 播放 B 站 DASH fMP4 在线分片及 `.m4s` 离线文件时的时长识别、精准 Seek 与 Hi-Res FLAC 硬解难题；同时在音质无缝切换前冻结旧实例实时进度，避免切音质回跳至 `0:00`。
+  - 桌面端解码器收敛至 `!android && !ios` 构建标签（iOS 包体不再链接 `tphakala/go-aac`）；开启 iOS HE-AAC 硬件解码兜底；接入 `mygo.App.OnMemoryWarning` 在系统内存紧张时自动释放非当前封面与评论头像缓存；更新 `mygo.json` 补齐 `backgroundModes: ["audio"]`、`launchScreen` 与 `NSAppTransportSecurity.NSAllowsLocalNetworking: true`；补齐 iOS 更新包 `.ipa` 识别与移动端下载按钮文案。
+  - 新增 `scripts/build-ios-unsigned.sh` 与 `.github/workflows/ios.yml`（并在 `release.yml` 接入 iOS 矩阵），支持在 macOS / GitHub Actions 上直接产出可侧载的未签名 arm64 IPA（兼容 AltStore / SideStore / Sideloadly / Impactor / TrollStore）及配置证书后的正式签名 IPA；已在 GitHub Actions `macos-latest` 跑通模拟器构建、iOS Simulator 实机拉起冒烟 E2E、arm64 IPA 打包校验，并在实体 iPhone（iOS 26.6）通过 Impactor 侧载成功运行。
+  - 搜索体验与短链直达升级（桌面端 + 移动端同步）：`internal/bilibili` 升级为官网同款 WBI 搜索（每页 36 条，第 1 页综合排序并发合并 `search/all/v2` 的匹配 UP 主最新投稿与额外视频召回），支持 5 维排序（综合 / 最多播放 / 最新发布 / 最多收藏 / 最多弹幕）、无重复翻页（最多 50 页）以及 `b23.tv` / `bili2233.cn` 分享短链与 `av` 号自动解析直达；补齐移动端搜索与短链端到端交互 E2E（离线 mock + `MYBILI_LIVE=1` 真接口实测），并修复异步链接跳转时的主线程状态更新竞态。
 
 ## 下一步候选
 
-- 按实际日常听歌反馈持续打磨 Android 端细节（如横屏全屏手势快进、WebDAV 与桌面端跨端双向同步实测），按需扩展 iOS 端
+- 在实体 iPhone 上继续完成锁屏播控、后台切歌、AirPods 断开自动暂停、Hi-Res FLAC 与横屏全屏 MV 零中断切换的长时体验回归

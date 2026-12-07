@@ -339,6 +339,26 @@ type FolderPage struct {
 	HasMore bool    `json:"has_more"`
 }
 
+// SearchOrder 描述 B 站视频搜索排序方式。
+type SearchOrder string
+
+const (
+	SearchOrderDefault SearchOrder = ""        // 综合排序（totalrank）
+	SearchOrderClick   SearchOrder = "click"   // 最多播放
+	SearchOrderPubdate SearchOrder = "pubdate" // 最新发布
+	SearchOrderStow    SearchOrder = "stow"    // 最多收藏
+	SearchOrderDM      SearchOrder = "dm"      // 最多弹幕
+)
+
+// SearchPage 表示一次搜索分页返回的视频结果与分页信息。
+type SearchPage struct {
+	Tracks     []Track `json:"tracks"`
+	Page       int     `json:"page"`
+	NumPages   int     `json:"num_pages"`
+	NumResults int     `json:"num_results"`
+	HasMore    bool    `json:"has_more"`
+}
+
 // SubtitleTrack 描述 B 站自带的一条字幕轨。
 type SubtitleTrack struct {
 	Lang    string `json:"lang"`

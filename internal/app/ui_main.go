@@ -17,6 +17,7 @@ import (
 
 // View 构建每一帧的 MySpotify 风格原生界面。
 func (a *App) View(c *ui.Context) {
+	a.drainPendingUIActions()
 	if a.themePref == "system" && !a.isHeadless {
 		a.darkMode = mygo.Theme.IsDark()
 	}

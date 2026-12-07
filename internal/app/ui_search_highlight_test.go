@@ -251,4 +251,30 @@ func TestSearchListHighlightsPlayingTrack(t *testing.T) {
 			t.Fatalf("expected only P2 highlighted: P1=%+v P2=%+v", pxP1, pxP2)
 		}
 	})
+
+	t.Run("MobileSearchSortAndPaginationControls", func(t *testing.T) {
+		a, _, _ := setup(t)
+		a.dataMu.Lock()
+		a.searchKeyword = "周杰伦"
+		a.searchTotal = 1000
+		a.searchHasMore = true
+		a.dataMu.Unlock()
+
+		tt := ui.NewTester(a.View, 390, 844)
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+
+		for _, label := range []string{"综合", "最多播放", "最新发布", "加载更多"} {
+			if _, ok := tt.Find(label); !ok {
+				t.Fatalf("expected mobile search control %q, texts=%q", label, tt.Texts())
+			}
+		}
+		if got := formatSearchCountLabel(36, 1000); got != "搜索结果 · 已加载 36 / 1000+" {
+			t.Fatalf("unexpected count label: %q", got)
+		}
+		if got := formatSearchCountLabel(18, 18); got != "搜索结果 · 共 18 条" {
+			t.Fatalf("unexpected exact count label: %q", got)
+		}
+	})
 }

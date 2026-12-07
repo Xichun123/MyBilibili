@@ -481,6 +481,22 @@ func scoreAsset(name, goos, goarch string) int {
 			return 100
 		}
 		return 70
+	case "ios":
+		if !strings.HasSuffix(low, ".ipa") {
+			return 0
+		}
+		// 正式签名 IPA 优先级略高于未签名侧载包，均匹配当前架构。
+		base := 80
+		if !strings.Contains(low, "unsigned") {
+			base = 90
+		}
+		if archMatch {
+			return base + 10
+		}
+		if !hasExplicitOtherArch(low, goarch) {
+			return base - 10
+		}
+		return 0
 	case "darwin":
 		if strings.HasSuffix(low, ".dmg") {
 			if archMatch {
@@ -512,7 +528,7 @@ func scoreAsset(name, goos, goarch string) int {
 			return 0
 		}
 	case "linux":
-		if strings.Contains(low, "darwin") || strings.Contains(low, "windows") || strings.Contains(low, "android") {
+		if strings.Contains(low, "darwin") || strings.Contains(low, "windows") || strings.Contains(low, "android") || strings.Contains(low, "ios") {
 			return 0
 		}
 		switch {

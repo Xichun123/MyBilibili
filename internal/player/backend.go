@@ -13,7 +13,8 @@ import (
 )
 
 // AudioInstance 是底层纯音频播放器实例抽象。
-// 桌面端由 mygo/audio 实现；Android 端由 Media3 ExoPlayer + MediaSessionService 实现。
+// 桌面端由 mygo/audio 实现；Android 端由 Media3 ExoPlayer + MediaSessionService 实现；
+// iOS 端由 AVFoundation (AVPlayer + AVAudioSession) 实现。
 type AudioInstance interface {
 	Play()
 	Pause()
@@ -35,7 +36,8 @@ type AudioBackend interface {
 }
 
 // VideoInstance 抽象跨平台硬件解码视频实例。
-// 桌面端封装 mygo/ui/video，Android 端封装 Media3 ExoPlayer + TextureView 原生视图。
+// 桌面端封装 mygo/ui/video，Android 端封装 Media3 ExoPlayer + TextureView，
+// iOS 端封装 AVPlayer + AVPlayerLayer 原生视图。
 type VideoInstance interface {
 	Render(c *ui.Context) ui.Element
 	Play()
@@ -60,7 +62,8 @@ type VideoOpener interface {
 }
 
 // SystemMedia 抽象系统媒体控制中心与硬件媒体键。
-// 桌面端由 mygo.NowPlaying 实现；Android 端由 MediaSessionService 原生模块实现。
+// 桌面端由 mygo.NowPlaying 实现；Android 端由 MediaSessionService 原生模块实现；
+// iOS 端由 MPNowPlayingInfoCenter + MPRemoteCommandCenter 原生模块实现。
 type SystemMedia interface {
 	Update(title, artist, album string, artwork []byte, duration, position time.Duration, rate float64, playing bool)
 	UpdatePlayback(playing bool, position time.Duration)

@@ -136,10 +136,17 @@ type App struct {
 	discoverTracks   []bilibili.Track
 	discoverLoading  bool
 	discoverErr      string
-	searchResults    []bilibili.Track
-	searchSeq        uint64
-	searchLoading    bool
-	searchErr        string
+	searchResults     []bilibili.Track
+	searchKeyword     string
+	searchOrder       bilibili.SearchOrder
+	searchPage        int
+	searchTotal       int
+	searchHasMore     bool
+	searchLoadingMore bool
+	searchSeq         uint64
+	searchLoading     bool
+	searchErr         string
+	pendingUIActions  []func()
 	detail           *bilibili.VideoDetail
 	detailLoading    bool
 	detailErr        string
@@ -344,7 +351,7 @@ func (a *App) AttachWindow(w *mygo.Window) {
 }
 
 // HandleSuspend 在移动端切入后台或锁屏时暂停静音原视频画轨解码，
-// 同时保持 MediaSessionService 纯音频后台继续播放，降低电量消耗。
+// 同时保持后台音频（Android MediaSessionService / iOS AVAudioSession）持续播放，降低电量消耗。
 func (a *App) HandleSuspend() {
 	if a.player == nil {
 		return
@@ -368,6 +375,37 @@ func (a *App) HandleResume() {
 	}
 	a.player.SetVideoMode(mode)
 	a.invalidate()
+}
+
+// HandleMemoryWarning 在移动端（尤其 iOS 后台保活期间）收到系统低内存警告时，
+// 立即释放非当前曲目的封面与评论头像位图缓存，避免被系统 Jetsam 终止。
+func (a *App) HandleMemoryWarning() {
+	keepCoverURL := ""
+	if a.player != nil {
+		if snap := a.player.Snapshot(); snap.Track != nil {
+			keepCoverURL = snap.Track.CoverURL
+		}
+	}
+
+	a.coverMu.Lock()
+	if keepCoverURL != "" {
+		if kept, ok := a.covers[keepCoverURL]; ok {
+			a.covers = map[string]*cachedCover{keepCoverURL: kept}
+			a.coverOrder = []string{keepCoverURL}
+		} else {
+			a.covers = make(map[string]*cachedCover)
+			a.coverOrder = nil
+		}
+	} else {
+		a.covers = make(map[string]*cachedCover)
+		a.coverOrder = nil
+	}
+	a.coverMu.Unlock()
+
+	a.avatarMu.Lock()
+	a.avatars = make(map[string]*ui.Bitmap)
+	a.avatarOrder = nil
+	a.avatarMu.Unlock()
 }
 
 // Close 释放状态栏图标与迷你播控浮层、播放器、桌面悬浮歌词、自动同步定时器和本地代理资源。
@@ -888,7 +926,81 @@ func (a *App) LoadDiscover() {
 	a.invalidate()
 }
 
-// RunSearch 执行 B 站搜索。
+type searchOrderOption struct {
+	order bilibili.SearchOrder
+	label string
+}
+
+var searchOrderOptions = []searchOrderOption{
+	{order: bilibili.SearchOrderDefault, label: "综合"},
+	{order: bilibili.SearchOrderClick, label: "最多播放"},
+	{order: bilibili.SearchOrderPubdate, label: "最新发布"},
+	{order: bilibili.SearchOrderStow, label: "最多收藏"},
+	{order: bilibili.SearchOrderDM, label: "最多弹幕"},
+}
+
+func (a *App) runOnUI(fn func()) {
+	if fn == nil {
+		return
+	}
+	a.dataMu.Lock()
+	a.pendingUIActions = append(a.pendingUIActions, fn)
+	a.dataMu.Unlock()
+	a.invalidate()
+}
+
+func (a *App) drainPendingUIActions() {
+	a.dataMu.Lock()
+	if len(a.pendingUIActions) == 0 {
+		a.dataMu.Unlock()
+		return
+	}
+	actions := a.pendingUIActions
+	a.pendingUIActions = nil
+	a.dataMu.Unlock()
+	for _, fn := range actions {
+		fn()
+	}
+}
+
+// ClearSearchResults 清空当前搜索结果并作废在途搜索请求。
+func (a *App) ClearSearchResults() {
+	a.searchInput = ""
+	a.dataMu.Lock()
+	a.searchSeq++
+	a.searchKeyword = ""
+	a.searchResults = nil
+	a.searchPage = 0
+	a.searchTotal = 0
+	a.searchHasMore = false
+	a.searchLoading = false
+	a.searchLoadingMore = false
+	a.searchErr = ""
+	a.dataMu.Unlock()
+	a.invalidate()
+}
+
+// SetSearchOrder 切换 B 站搜索排序方式并在已有关键词时自动重新拉取第 1 页。
+func (a *App) SetSearchOrder(order bilibili.SearchOrder) {
+	a.dataMu.Lock()
+	changed := a.searchOrder != order
+	a.searchOrder = order
+	kw := a.searchKeyword
+	a.dataMu.Unlock()
+	if !changed {
+		return
+	}
+	if kw == "" {
+		kw = strings.TrimSpace(a.searchInput)
+	}
+	if kw != "" {
+		a.runSearchQuery(kw, order)
+		return
+	}
+	a.invalidate()
+}
+
+// RunSearch 执行 B 站搜索，支持 BV 号、b23.tv 短链与 av 号自动直达视频详情。
 func (a *App) RunSearch(keyword string) {
 	keyword = strings.TrimSpace(keyword)
 	if keyword == "" {
@@ -899,6 +1011,70 @@ func (a *App) RunSearch(keyword string) {
 		return
 	}
 
+	a.dataMu.RLock()
+	order := a.searchOrder
+	a.dataMu.RUnlock()
+
+	if bilibili.HasResolvableVideoLink(keyword) {
+		a.searchInput = keyword
+		a.page = PageSearch
+		a.dataMu.Lock()
+		a.searchSeq++
+		seq := a.searchSeq
+		a.searchKeyword = ""
+		a.searchResults = nil
+		a.searchPage = 0
+		a.searchTotal = 0
+		a.searchHasMore = false
+		a.searchLoadingMore = false
+		a.searchLoading = true
+		a.searchErr = ""
+		a.dataMu.Unlock()
+		a.invalidate()
+
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			bv, err := a.bili.ResolveBVID(ctx, keyword)
+			a.dataMu.Lock()
+			if a.searchSeq != seq {
+				a.dataMu.Unlock()
+				return
+			}
+			a.searchLoading = false
+			a.dataMu.Unlock()
+
+			if err == nil && bv != "" {
+				a.runOnUI(func() {
+					a.OpenVideoDetail(bv)
+				})
+				return
+			}
+			// 若短链未指向有效视频，清理链接后用残留标题兜底搜索。
+			if fallback := bilibili.CleanShareFallbackKeyword(keyword); fallback != "" {
+				a.runOnUI(func() {
+					a.runSearchQuery(fallback, order)
+				})
+				return
+			}
+			a.dataMu.Lock()
+			if a.searchSeq == seq {
+				a.searchErr = fmt.Sprintf("链接解析失败：%v", err)
+			}
+			a.dataMu.Unlock()
+			a.invalidate()
+		}()
+		return
+	}
+
+	a.runSearchQuery(keyword, order)
+}
+
+func (a *App) runSearchQuery(keyword string, order bilibili.SearchOrder) {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return
+	}
 	_ = a.store.RecordSearchHistory(keyword)
 
 	a.searchInput = keyword
@@ -906,15 +1082,21 @@ func (a *App) RunSearch(keyword string) {
 	a.dataMu.Lock()
 	a.searchSeq++
 	seq := a.searchSeq
+	a.searchKeyword = keyword
+	a.searchOrder = order
+	a.searchPage = 0
+	a.searchTotal = 0
+	a.searchHasMore = false
+	a.searchLoadingMore = false
 	a.searchLoading = true
 	a.searchErr = ""
 	a.dataMu.Unlock()
 	a.invalidate()
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
 		defer cancel()
-		tracks, err := a.bili.SearchVideos(ctx, keyword, 1)
+		res, err := a.bili.SearchVideosPage(ctx, keyword, 1, order)
 		a.dataMu.Lock()
 		if a.searchSeq != seq {
 			a.dataMu.Unlock()
@@ -924,13 +1106,82 @@ func (a *App) RunSearch(keyword string) {
 		if err != nil {
 			a.searchErr = fmt.Sprintf("搜索失败：%v", err)
 		} else {
-			a.searchResults = tracks
+			a.searchResults = res.Tracks
+			a.searchPage = res.Page
+			a.searchTotal = res.NumResults
+			a.searchHasMore = res.HasMore
 		}
 		a.dataMu.Unlock()
 		a.invalidate()
 
-		if err == nil && len(tracks) > 0 {
-			a.enrichSearchPageCounts(seq, tracks)
+		if err == nil && len(res.Tracks) > 0 {
+			a.enrichSearchPageCounts(seq, 0, res.Tracks)
+		}
+	}()
+}
+
+// LoadMoreSearch 加载当前搜索词的下一页结果并按 BVID 去重追加。
+func (a *App) LoadMoreSearch() {
+	a.dataMu.Lock()
+	if a.searchLoading || a.searchLoadingMore || !a.searchHasMore || a.searchKeyword == "" {
+		a.dataMu.Unlock()
+		return
+	}
+	seq := a.searchSeq
+	keyword := a.searchKeyword
+	order := a.searchOrder
+	nextPage := a.searchPage + 1
+	if nextPage < 2 {
+		nextPage = 2
+	}
+	a.searchLoadingMore = true
+	a.dataMu.Unlock()
+	a.invalidate()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+		defer cancel()
+		res, err := a.bili.SearchVideosPage(ctx, keyword, nextPage, order)
+		a.dataMu.Lock()
+		if a.searchSeq != seq {
+			a.dataMu.Unlock()
+			return
+		}
+		a.searchLoadingMore = false
+		if err != nil {
+			a.dataMu.Unlock()
+			a.showToast(fmt.Sprintf("加载更多失败：%v", err))
+			a.invalidate()
+			return
+		}
+
+		seen := make(map[string]struct{}, len(a.searchResults))
+		for _, tr := range a.searchResults {
+			seen[tr.BVID] = struct{}{}
+		}
+		startIdx := len(a.searchResults)
+		added := make([]bilibili.Track, 0, len(res.Tracks))
+		for _, tr := range res.Tracks {
+			if tr.BVID == "" {
+				continue
+			}
+			if _, ok := seen[tr.BVID]; ok {
+				continue
+			}
+			seen[tr.BVID] = struct{}{}
+			added = append(added, tr)
+		}
+		a.searchResults = append(a.searchResults, added...)
+		a.searchPage = res.Page
+		if res.NumResults > a.searchTotal {
+			a.searchTotal = res.NumResults
+		}
+		a.searchHasMore = res.HasMore && len(added) > 0
+		a.dataMu.Unlock()
+		a.invalidate()
+
+		if len(added) > 0 {
+			a.enrichSearchPageCounts(seq, startIdx, added)
 		}
 	}()
 }
@@ -953,7 +1204,7 @@ func shouldProbeMultiP(tr bilibili.Track) bool {
 }
 
 // enrichSearchPageCounts 并发补齐搜索结果中长视频/疑似合集的精确分 P 数，使搜索页与收藏夹一样显示 100P/200P 展开按钮。
-func (a *App) enrichSearchPageCounts(seq uint64, tracks []bilibili.Track) {
+func (a *App) enrichSearchPageCounts(seq uint64, startIdx int, tracks []bilibili.Track) {
 	type job struct {
 		idx  int
 		bvid string
@@ -961,7 +1212,7 @@ func (a *App) enrichSearchPageCounts(seq uint64, tracks []bilibili.Track) {
 	jobs := make([]job, 0, len(tracks))
 	for i, tr := range tracks {
 		if shouldProbeMultiP(tr) {
-			jobs = append(jobs, job{idx: i, bvid: tr.BVID})
+			jobs = append(jobs, job{idx: startIdx + i, bvid: tr.BVID})
 		}
 	}
 	if len(jobs) == 0 {

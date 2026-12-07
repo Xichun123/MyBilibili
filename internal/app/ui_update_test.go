@@ -77,6 +77,11 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 					"browser_download_url": "https://dl.example/mybilibili-0.0.3-android-arm64.apk",
 					"size":                 24117248,
 				},
+				{
+					"name":                 "mybilibili-0.0.3-ios-arm64.ipa",
+					"browser_download_url": "https://dl.example/mybilibili-0.0.3-ios-arm64.ipa",
+					"size":                 18874368,
+				},
 			},
 		})
 	}))
@@ -247,6 +252,35 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 		}
 		if openedURL != "https://dl.example/mybilibili-0.0.3-android-arm64.apk" {
 			t.Fatalf("unexpected android download URL: %q", openedURL)
+		}
+	})
+
+	t.Run("MobileUpdateSubPageIPADownload", func(t *testing.T) {
+		a := newTestApp(t, "ios")
+		a.page = PageSettings
+		a.mobileSettingsSub = "update"
+		var openedURL string
+		a.openExternalFn = func(u string) error {
+			openedURL = u
+			return nil
+		}
+
+		a.CheckForUpdates(true)
+		waitCondition(t, 2*time.Second, func() bool {
+			st := a.snapshotUpdate()
+			return !st.checking && st.info != nil && st.info.HasUpdate
+		})
+
+		tt := ui.NewTester(a.View, 390, 844)
+		tt.Frame()
+		if !tt.HasText("下载安装包 (IPA)") {
+			t.Fatalf("expected mobile IPA download button, texts=%q", tt.Texts())
+		}
+		if err := tt.Click("下载安装包 (IPA)"); err != nil {
+			t.Fatalf("click mobile IPA download: %v", err)
+		}
+		if openedURL != "https://dl.example/mybilibili-0.0.3-ios-arm64.ipa" {
+			t.Fatalf("unexpected ios download URL: %q", openedURL)
 		}
 	})
 

@@ -45,6 +45,8 @@ func TestSelectAsset(t *testing.T) {
 		{Name: "mybilibili-0.0.3-linux-amd64.deb", DownloadURL: "https://example/linux-amd64.deb"},
 		{Name: "mybilibili-0.0.3-linux-arm64.tar.gz", DownloadURL: "https://example/linux-arm64.tar.gz"},
 		{Name: "mybilibili-0.0.3-android-arm64.apk", DownloadURL: "https://example/android-arm64.apk"},
+		{Name: "mybilibili-0.0.3-ios-arm64-unsigned.ipa", DownloadURL: "https://example/ios-arm64-unsigned.ipa"},
+		{Name: "mybilibili-0.0.3-ios-arm64.ipa", DownloadURL: "https://example/ios-arm64.ipa"},
 	}
 
 	tests := []struct {
@@ -58,6 +60,7 @@ func TestSelectAsset(t *testing.T) {
 		{"linux", "amd64", "https://example/linux-amd64.deb"},
 		{"linux", "arm64", "https://example/linux-arm64.tar.gz"},
 		{"android", "arm64", "https://example/android-arm64.apk"},
+		{"ios", "arm64", "https://example/ios-arm64.ipa"},
 	}
 	for _, tc := range tests {
 		got := SelectAsset(assets, tc.goos, tc.goarch)
