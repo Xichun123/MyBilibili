@@ -101,9 +101,9 @@ func TestSearchListHighlightsPlayingTrack(t *testing.T) {
 		}
 		t.Cleanup(a.Close)
 
-		a.darkMode = false
-		a.themePref = "light"
-		a.page = PageSearch
+		a.darkMode.Set(false)
+		a.themePref.Set("light")
+		a.page.Set(PageSearch)
 
 		// 搜索接口（SearchVideos）不返回 CID，因此搜索列表项的 CID 恒为 0
 		other := bilibili.Track{
@@ -128,6 +128,7 @@ func TestSearchListHighlightsPlayingTrack(t *testing.T) {
 		a.dataMu.Lock()
 		a.searchResults = []bilibili.Track{other, playingSearchRow}
 		a.dataMu.Unlock()
+		bumpSig(a.searchVer)
 
 		// 播放器开播后经 VideoDetail 解析拿到真实 CID，此时 snap.Track.Key() 为 "BVID:CID"，
 		// 与搜索列表项的 Key()（纯 "BVID"）不再相等。
@@ -137,6 +138,7 @@ func TestSearchListHighlightsPlayingTrack(t *testing.T) {
 		resolvedPlaying.PartTitle = "上篇"
 		a.player.SetCallbacks(nil, nil)
 		a.player.PlayQueue([]bilibili.Track{resolvedPlaying}, 0)
+		bumpSig(a.playerVer)
 
 		return a, other, playingSearchRow
 	}
@@ -178,6 +180,7 @@ func TestSearchListHighlightsPlayingTrack(t *testing.T) {
 			t.Fatalf("expected active search row to have AccentSoft highlight background: other=%+v (R-B=%d) playing=%+v (R-B=%d)",
 				pxOther, otherRedDelta, pxPlay, playRedDelta)
 		}
+		assertCleanReactivity(t, tt)
 	})
 
 	t.Run("MobileSearchRowHighlighted", func(t *testing.T) {
@@ -212,11 +215,12 @@ func TestSearchListHighlightsPlayingTrack(t *testing.T) {
 			t.Fatalf("expected active mobile search row to have AccentSoft highlight background: other=%+v (R-B=%d) playing=%+v (R-B=%d)",
 				pxOther, otherRedDelta, pxPlay, playRedDelta)
 		}
+		assertCleanReactivity(t, mt)
 	})
 
 	t.Run("DesktopMultiPDetailHighlightsOnlyActivePart", func(t *testing.T) {
 		a, _, _ := setup(t)
-		a.page = PageVideoDetail
+		a.page.Set(PageVideoDetail)
 		a.dataMu.Lock()
 		a.detail = &bilibili.VideoDetail{
 			BVID:   "BV1MULTIP001",
@@ -229,9 +233,11 @@ func TestSearchListHighlightsPlayingTrack(t *testing.T) {
 			},
 		}
 		a.dataMu.Unlock()
+		bumpSig(a.detailVer)
 
 		tracks := a.detail.ToTracks()
 		a.player.PlayQueue(tracks, 1) // 播放 P2
+		bumpSig(a.playerVer)
 
 		tt := ui.NewTester(a.View, 1220, 780)
 		tt.Frame()

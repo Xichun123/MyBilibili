@@ -28,11 +28,11 @@ func seedCommentsTestApp(t *testing.T, dark bool) (*App, bilibili.Track) {
 	}
 	t.Cleanup(a.Close)
 
-	a.darkMode = dark
+	a.darkMode.Set(dark)
 	if dark {
-		a.themePref = "dark"
+		a.themePref.Set("dark")
 	} else {
-		a.themePref = "light"
+		a.themePref.Set("light")
 	}
 
 	track := bilibili.Track{
@@ -47,8 +47,9 @@ func seedCommentsTestApp(t *testing.T, dark bool) (*App, bilibili.Track) {
 	}
 	a.player.SetCallbacks(nil, nil)
 	a.player.PlayQueue([]bilibili.Track{track}, 0)
-	a.nowPlayingOpen = true
-	a.nowPlayingTab = 1
+	bumpSig(a.playerVer)
+	a.nowPlayingOpen.Set(true)
+	a.nowPlayingTab.Set(1)
 
 	longStory := strings.Join([]string{
 		"高中晚自习下课的时候，走廊里总是飘着一阵微风，MP3 里循环的就是这首晴天。",
@@ -143,6 +144,7 @@ func seedCommentsTestApp(t *testing.T, dark bool) (*App, bilibili.Track) {
 		},
 	}
 	a.dataMu.Unlock()
+	bumpSig(a.commentsVer)
 	return a, track
 }
 
@@ -189,6 +191,7 @@ func seedBiliComments(a *App, track bilibili.Track) {
 		},
 	}
 	a.dataMu.Unlock()
+	bumpSig(a.commentsVer)
 }
 
 func saveTestPNG(t *testing.T, tt *ui.Tester, path string) {
@@ -259,12 +262,13 @@ func TestDesktopAndMobileCommentsUI(t *testing.T) {
 			t.Fatalf("click rebind: %v", err)
 		}
 		tt.Frame()
-		if !a.lyricModalOpen || !a.lyricModalNetEaseOnly || !tt.HasText("搜索并绑定网易云歌曲") {
-			t.Fatalf("expected NetEase rebind modal open, modal=%v neOnly=%v", a.lyricModalOpen, a.lyricModalNetEaseOnly)
+		if !a.lyricModalOpen.Peek() || !a.lyricModalNetEaseOnly.Peek() || !tt.HasText("搜索并绑定网易云歌曲") {
+			t.Fatalf("expected NetEase rebind modal open, modal=%v neOnly=%v", a.lyricModalOpen.Peek(), a.lyricModalNetEaseOnly.Peek())
 		}
 		if shotDir != "" {
 			saveTestPNG(t, tt, filepath.Join(shotDir, "05-desk-rebind-modal.png"))
 		}
+		assertCleanReactivity(t, tt)
 	})
 
 	t.Run("DesktopLightUnmatchedAndBilibiliComments", func(t *testing.T) {
@@ -277,6 +281,7 @@ func TestDesktopAndMobileCommentsUI(t *testing.T) {
 		a.commentTotal = 0
 		a.commentHasMore = false
 		a.dataMu.Unlock()
+		bumpSig(a.commentsVer)
 
 		tt := ui.NewTester(a.View, 1220, 820)
 		tt.Frame()
@@ -288,8 +293,8 @@ func TestDesktopAndMobileCommentsUI(t *testing.T) {
 		}
 
 		// Bilibili dual-source view with pinned reply, timestamp pills, multi-P notice, and guest banner
-		a.darkMode = true
-		a.themePref = "dark"
+		a.darkMode.Set(true)
+		a.themePref.Set("dark")
 		seedBiliComments(a, track)
 		tt.Frame()
 		for _, want := range []string{"UP主置顶", "空降 02:15", "空降 03:40", "未登录 B 站仅展示前 3 条热评", "登录 B 站", "该视频共 12P"} {
@@ -300,12 +305,13 @@ func TestDesktopAndMobileCommentsUI(t *testing.T) {
 		if shotDir != "" {
 			saveTestPNG(t, tt, filepath.Join(shotDir, "04-desk-dark-bili-comments.png"))
 		}
+		assertCleanReactivity(t, tt)
 	})
 
 	t.Run("MobileCommentsBottomSheetAndFloorSubView", func(t *testing.T) {
 		a, track := seedCommentsTestApp(t, true)
-		a.nowPlayingTab = 0
-		a.commentSheetOpen = false
+		a.nowPlayingTab.Set(0)
+		a.commentSheetOpen.Set(false)
 
 		mt := ui.NewTester(a.View, 390, 844)
 		mt.Frame()
@@ -317,7 +323,7 @@ func TestDesktopAndMobileCommentsUI(t *testing.T) {
 			t.Fatalf("click mobile comment button: %v", err)
 		}
 		mt.Frame()
-		if !a.commentSheetOpen {
+		if !a.commentSheetOpen.Peek() {
 			t.Fatalf("expected mobile commentSheetOpen=true")
 		}
 		for _, want := range []string{"网易云热评", "B站评论", "自动匹配：《晴天》 - 周杰伦", "换一首", "查看 14 条回复"} {
@@ -334,8 +340,8 @@ func TestDesktopAndMobileCommentsUI(t *testing.T) {
 			t.Fatalf("click mobile floor button: %v", err)
 		}
 		mt.Frame()
-		if a.commentMobileFloorID != "1001" || !mt.HasText("回复详情") || !mt.HasText("返回全部评论") || !mt.HasText("橘子汽水") {
-			t.Fatalf("expected mobile floor sub-view, floorID=%q texts=%q", a.commentMobileFloorID, mt.Texts())
+		if a.commentMobileFloorID.Peek() != "1001" || !mt.HasText("回复详情") || !mt.HasText("返回全部评论") || !mt.HasText("橘子汽水") {
+			t.Fatalf("expected mobile floor sub-view, floorID=%q texts=%q", a.commentMobileFloorID.Peek(), mt.Texts())
 		}
 		if shotDir != "" {
 			saveTestPNG(t, mt, filepath.Join(shotDir, "09-mobile-sheet-floor.png"))
@@ -356,6 +362,7 @@ func TestDesktopAndMobileCommentsUI(t *testing.T) {
 		if shotDir != "" {
 			saveTestPNG(t, mt, filepath.Join(shotDir, "08-mobile-sheet-bili.png"))
 		}
+		assertCleanReactivity(t, mt)
 	})
 }
 

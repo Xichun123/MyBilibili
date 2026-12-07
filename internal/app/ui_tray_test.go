@@ -16,12 +16,19 @@ import (
 
 // fakeTrayPlayer 按真实播放器的语义维护一份快照，并记录浮层发出的每个播控调用。
 type fakeTrayPlayer struct {
-	mu    sync.Mutex
-	snap  player.Snapshot
-	calls []string
-	seeks []time.Duration
-	plays []int
-	quals []int
+	mu       sync.Mutex
+	snap     player.Snapshot
+	calls    []string
+	seeks    []time.Duration
+	plays    []int
+	quals    []int
+	onChange func()
+}
+
+func (f *fakeTrayPlayer) notify() {
+	if f.onChange != nil {
+		f.onChange()
+	}
 }
 
 func (f *fakeTrayPlayer) record(name string) { f.calls = append(f.calls, name) }
@@ -43,6 +50,7 @@ func (f *fakeTrayPlayer) set(fn func(s *player.Snapshot)) {
 	f.mu.Lock()
 	fn(&f.snap)
 	f.mu.Unlock()
+	f.notify()
 }
 
 func (f *fakeTrayPlayer) jump(idx int) {
@@ -57,80 +65,87 @@ func (f *fakeTrayPlayer) jump(idx int) {
 
 func (f *fakeTrayPlayer) TogglePlayPause() {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.record("toggle")
 	if f.snap.Track != nil {
 		f.snap.Playing = !f.snap.Playing
 	}
+	f.mu.Unlock()
+	f.notify()
 }
 
 func (f *fakeTrayPlayer) Previous() {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.record("prev")
 	if n := len(f.snap.Queue); n > 0 {
 		f.jump((f.snap.QueueIndex - 1 + n) % n)
 	}
+	f.mu.Unlock()
+	f.notify()
 }
 
 func (f *fakeTrayPlayer) Next() {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.record("next")
 	if n := len(f.snap.Queue); n > 0 {
 		f.jump((f.snap.QueueIndex + 1) % n)
 	}
+	f.mu.Unlock()
+	f.notify()
 }
 
 func (f *fakeTrayPlayer) Seek(d time.Duration) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.record("seek")
 	f.seeks = append(f.seeks, d)
 	f.snap.Position = d
+	f.mu.Unlock()
+	f.notify()
 }
 
 func (f *fakeTrayPlayer) SetVolume(v float64) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.record("volume")
 	f.snap.Volume = v
 	if v > 0 {
 		f.snap.Muted = false
 	}
+	f.mu.Unlock()
+	f.notify()
 }
 
 func (f *fakeTrayPlayer) ToggleMute() {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.record("mute")
 	f.snap.Muted = !f.snap.Muted
+	f.mu.Unlock()
+	f.notify()
 }
 
 func (f *fakeTrayPlayer) CycleLoopMode() {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.record("loop")
 	f.snap.LoopMode = (f.snap.LoopMode + 1) % 3
+	f.mu.Unlock()
+	f.notify()
 }
 
 func (f *fakeTrayPlayer) PlayAt(i int) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.record("playAt")
 	f.plays = append(f.plays, i)
 	f.jump(i)
+	f.mu.Unlock()
+	f.notify()
 }
 
 func (f *fakeTrayPlayer) EnsureStreamOptions() {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.record("ensureOptions")
+	f.mu.Unlock()
 }
 
 func (f *fakeTrayPlayer) SelectAudioQuality(id int) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.record("quality")
 	f.quals = append(f.quals, id)
 	for _, o := range f.snap.AvailableQualities {
@@ -138,6 +153,8 @@ func (f *fakeTrayPlayer) SelectAudioQuality(id int) {
 			f.snap.AudioQualityID, f.snap.AudioQuality = id, o.Label
 		}
 	}
+	f.mu.Unlock()
+	f.notify()
 }
 
 func (f *fakeTrayPlayer) count(name string) int {
@@ -173,11 +190,15 @@ func newTrayHarness(t *testing.T) *trayHarness {
 		t.Fatalf("app.New: %v", err)
 	}
 	t.Cleanup(func() { a.Close() })
-	h := &trayHarness{a: a, fp: &fakeTrayPlayer{snap: player.Snapshot{QueueIndex: -1, Volume: 0.6, Speed: 1}}}
+	h := &trayHarness{a: a, fp: &fakeTrayPlayer{
+		snap:     player.Snapshot{QueueIndex: -1, Volume: 0.6, Speed: 1},
+		onChange: func() { bumpSig(a.playerVer) },
+	}}
 	a.trayPlayer = h.fp
-	a.darkMode, a.themePref = true, "dark"
-	h.tt = ui.NewTester(func(c *ui.Context) {
-		a.renderTrayPopover(c,
+	a.darkMode.Set(true)
+	a.themePref.Set("dark")
+	h.tt = ui.NewTester(func() {
+		a.renderTrayPopover(
 			func(target trayOpenTarget) { h.targets = append(h.targets, target) },
 			func() { h.quits++ })
 	}, trayPanelWidth, trayPanelMaxHeight)
@@ -313,7 +334,7 @@ func TestTrayPopoverIdleAndPlayingControls(t *testing.T) {
 
 	// 音量条：点在轨道约 1/4 处，音量随之下调并保存
 	if r, ok := tt.Find("音量"); ok {
-		tt.ClickAt(r.X+7+(r.W-14)*0.25, r.Y+r.H/2)
+		tt.ClickAt(ui.Point{X: r.X + 7 + (r.W-14)*0.25, Y: r.Y + r.H/2})
 		v := fp.Snapshot().Volume
 		if v < 0.2 || v > 0.3 || fp.count("volume") == 0 {
 			t.Fatalf("volume slider click at 25%% should set ~0.25, got %.3f", v)
@@ -327,7 +348,7 @@ func TestTrayPopoverIdleAndPlayingControls(t *testing.T) {
 
 	// 进度条：点在中点附近应跳转到约一半时长
 	if r, ok := tt.Find("播放进度"); ok {
-		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		if fp.count("seek") == 0 {
 			t.Fatalf("clicking the scrubber should seek")
 		}
@@ -341,23 +362,23 @@ func TestTrayPopoverIdleAndPlayingControls(t *testing.T) {
 	// 桌面歌词与锁定（锁定在桌面歌词关闭时禁用）
 	if deskSupported {
 		h.click(t, "锁定桌面歌词")
-		if a.deskCfg.Locked {
+		if a.deskCfg.Peek().Locked {
 			t.Fatalf("lock chip must be disabled while desktop lyrics are off")
 		}
 		h.click(t, "桌面歌词")
-		if !a.deskCfg.Enabled || !a.store.DeskSettings().Enabled {
+		if !a.deskCfg.Peek().Enabled || !a.store.DeskSettings().Enabled {
 			t.Fatalf("desk chip should enable and persist desktop lyrics")
 		}
 		h.click(t, "锁定桌面歌词")
-		if !a.deskCfg.Locked {
+		if !a.deskCfg.Peek().Locked {
 			t.Fatalf("lock chip should lock desktop lyrics once they are on")
 		}
 		h.click(t, "解锁桌面歌词")
-		if a.deskCfg.Locked {
+		if a.deskCfg.Peek().Locked {
 			t.Fatalf("lock chip should unlock desktop lyrics")
 		}
 		h.click(t, "桌面歌词")
-		if a.deskCfg.Enabled {
+		if a.deskCfg.Peek().Enabled {
 			t.Fatalf("desk chip should turn desktop lyrics off")
 		}
 	}
@@ -371,6 +392,7 @@ func TestTrayPopoverIdleAndPlayingControls(t *testing.T) {
 	if got := h.lastTarget(t); got != trayOpenMV {
 		t.Fatalf("MV button should open the theater video, got %v", got)
 	}
+	assertCleanReactivity(t, tt)
 	h.click(t, "打开主窗口")
 	if got := h.lastTarget(t); got != trayOpenMain {
 		t.Fatalf("footer button should open the main window, got %v", got)
@@ -384,7 +406,8 @@ func TestTrayPopoverIdleAndPlayingControls(t *testing.T) {
 func TestTrayPopoverInlinePanels(t *testing.T) {
 	h := newTrayHarness(t)
 	a, fp, tt := h.a, h.fp, h.tt
-	a.darkMode, a.themePref = false, "light"
+	a.darkMode.Set(false)
+	a.themePref.Set("light")
 
 	queue := trayTestQueue()
 	for i := range 7 {
@@ -394,8 +417,8 @@ func TestTrayPopoverInlinePanels(t *testing.T) {
 
 	// 尚无可选档位时展开音质会请求在线档位
 	h.click(t, "切换音质")
-	if a.traySubPanel != traySubQuality || !tt.HasText("暂无可切换的其他音质") || fp.count("ensureOptions") != 1 {
-		t.Fatalf("expected quality panel with empty hint and option fetch, sub=%d calls=%v", a.traySubPanel, fp.calls)
+	if a.traySubPanel.Peek() != traySubQuality || !tt.HasText("暂无可切换的其他音质") || fp.count("ensureOptions") != 1 {
+		t.Fatalf("expected quality panel with empty hint and option fetch, sub=%d calls=%v", a.traySubPanel.Peek(), fp.calls)
 	}
 	fp.set(func(s *player.Snapshot) {
 		s.AvailableQualities = []player.AudioQualityOption{
@@ -412,8 +435,8 @@ func TestTrayPopoverInlinePanels(t *testing.T) {
 
 	// 与待播队列互斥展开
 	h.click(t, "待播队列")
-	if a.traySubPanel != traySubQueue || tt.HasText("Hi-Res 无损") {
-		t.Fatalf("queue panel should replace the quality panel, sub=%d texts=%q", a.traySubPanel, tt.Texts())
+	if a.traySubPanel.Peek() != traySubQueue || tt.HasText("Hi-Res 无损") {
+		t.Fatalf("queue panel should replace the quality panel, sub=%d texts=%q", a.traySubPanel.Peek(), tt.Texts())
 	}
 	if !tt.HasText("接下来播放") || !tt.HasText("共 9 首") || !tt.HasText("夜曲") {
 		t.Fatalf("expected upcoming list with 9 tracks, texts=%q", tt.Texts())
@@ -433,7 +456,7 @@ func TestTrayPopoverInlinePanels(t *testing.T) {
 
 	// 再次点击收起；切到音质并选择 Hi-Res
 	h.click(t, "待播队列")
-	if a.traySubPanel != traySubNone || tt.HasText("接下来播放") {
+	if a.traySubPanel.Peek() != traySubNone || tt.HasText("接下来播放") {
 		t.Fatalf("clicking the queue chip again should collapse it")
 	}
 	h.click(t, "切换音质")
@@ -441,13 +464,13 @@ func TestTrayPopoverInlinePanels(t *testing.T) {
 	if len(fp.quals) != 1 || fp.quals[0] != bilibili.AudioQualityHiRes {
 		t.Fatalf("selecting Hi-Res should switch quality, quals=%v", fp.quals)
 	}
-	if a.traySubPanel != traySubNone || !tt.HasText("Hi-Res 无损") {
-		t.Fatalf("quality panel should collapse and the chip show the new quality, sub=%d texts=%q", a.traySubPanel, tt.Texts())
+	if a.traySubPanel.Peek() != traySubNone || !tt.HasText("Hi-Res 无损") {
+		t.Fatalf("quality panel should collapse and the chip show the new quality, sub=%d texts=%q", a.traySubPanel.Peek(), tt.Texts())
 	}
 	// 选择当前档位只收起，不重复切流
 	h.click(t, "切换音质")
 	h.click(t, "Hi-Res 无损")
-	if len(fp.quals) != 1 || a.traySubPanel != traySubNone {
+	if len(fp.quals) != 1 || a.traySubPanel.Peek() != traySubNone {
 		t.Fatalf("choosing the active quality should only collapse, quals=%v", fp.quals)
 	}
 
@@ -455,7 +478,7 @@ func TestTrayPopoverInlinePanels(t *testing.T) {
 	h.click(t, "待播队列")
 	a.resetTrayPanelState()
 	tt.Frame()
-	if a.traySubPanel != traySubNone || tt.HasText("接下来播放") {
+	if a.traySubPanel.Peek() != traySubNone || tt.HasText("接下来播放") {
 		t.Fatalf("closing the popover should reset the inline panel")
 	}
 
@@ -534,7 +557,7 @@ func TestTrayContextMenuItems(t *testing.T) {
 			t.Fatalf("desk off: want unchecked desk and disabled unchecked lock, got desk=%+v lock=%+v", *desk, *lock)
 		}
 		click(desk)
-		if !a.deskCfg.Enabled {
+		if !a.deskCfg.Peek().Enabled {
 			t.Fatalf("desk item should enable desktop lyrics")
 		}
 		items = tc.menuItems()
@@ -543,11 +566,11 @@ func TestTrayContextMenuItems(t *testing.T) {
 			t.Fatalf("desk on: want checked desk and enabled lock, got desk=%v lock disabled=%v checked=%v", desk.Checked, lock.Disabled, lock.Checked)
 		}
 		click(lock)
-		if !a.deskCfg.Locked || !menuItemByID(t, tc.menuItems(), "tray-desk-lock").Checked {
+		if !a.deskCfg.Peek().Locked || !menuItemByID(t, tc.menuItems(), "tray-desk-lock").Checked {
 			t.Fatalf("lock item should lock desktop lyrics and show checked")
 		}
 		click(menuItemByID(t, tc.menuItems(), "tray-desk"))
-		if a.deskCfg.Enabled || !menuItemByID(t, tc.menuItems(), "tray-desk-lock").Disabled {
+		if a.deskCfg.Peek().Enabled || !menuItemByID(t, tc.menuItems(), "tray-desk-lock").Disabled {
 			t.Fatalf("turning desktop lyrics off should disable the lock item")
 		}
 	}
@@ -557,7 +580,7 @@ func TestTrayContextMenuItems(t *testing.T) {
 	if !syncItem.Disabled || syncItem.Subtitle == "" {
 		t.Fatalf("sync item should be disabled with a hint while WebDAV is not configured, got %+v", *syncItem)
 	}
-	a.webdavEndpoint = "http://127.0.0.1:1/dav"
+	a.webdavEndpoint.Set("http://127.0.0.1:1/dav")
 	syncItem = menuItemByID(t, tc.menuItems(), "tray-sync")
 	if syncItem.Disabled || syncItem.Subtitle != "" || syncItem.Label != "立即同步曲库" {
 		t.Fatalf("sync item should be enabled once WebDAV is configured, got %+v", *syncItem)
@@ -628,14 +651,11 @@ func TestTrayToolTipAndHeadlessAttach(t *testing.T) {
 		t.Fatalf("headless AttachTray should be a no-op, err=%v tray=%v", err, h.a.tray)
 	}
 	// 无托盘时刷新与关闭都安全
-	h.a.invalidate()
 	var nilTray *trayController
 	nilTray.Destroy()
 	nilTray.ClosePanel()
-	nilTray.invalidatePanel()
 	nilTray.sync()
 }
-
 
 func TestTrayFlyoutOptionsNonActivating(t *testing.T) {
 	opts := trayFlyoutOptions(nil, nil)

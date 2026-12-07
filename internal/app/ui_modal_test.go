@@ -47,10 +47,11 @@ func TestDesktopModalsNotBlockedByScrim(t *testing.T) {
 			Duration:   3600,
 			TotalPages: 120,
 		}
-		a.page = PageSearch
+		a.page.Set(PageSearch)
 		a.dataMu.Lock()
 		a.searchResults = []bilibili.Track{track}
 		a.dataMu.Unlock()
+		bumpSig(a.searchVer)
 
 		tt := ui.NewTester(a.View, 1220, 780)
 		return a, tt, pl, track
@@ -58,14 +59,14 @@ func TestDesktopModalsNotBlockedByScrim(t *testing.T) {
 
 	t.Run("AddToPlaylistModal", func(t *testing.T) {
 		a, tt, pl, track := newTestApp(t)
-		a.darkMode = false
-		a.themePref = "light"
+		a.darkMode.Set(false)
+		a.themePref.Set("light")
 		tt.Frame()
 		if err := tt.Click("添加到歌单"); err != nil {
 			t.Fatalf("open add-to-playlist modal: %v", err)
 		}
-		if !a.addToPlModalOpen || !tt.HasText("0 首") {
-			t.Fatalf("expected add-to-playlist modal open, open=%v texts=%q", a.addToPlModalOpen, tt.Texts())
+		if !a.addToPlModalOpen.Peek() || !tt.HasText("0 首") {
+			t.Fatalf("expected add-to-playlist modal open, open=%v texts=%q", a.addToPlModalOpen.Peek(), tt.Texts())
 		}
 
 		// 像素级校验：浅色模式下弹窗卡片底色应保持纯白（未被半透明遮罩覆盖变灰），而弹窗外区域应被遮罩压暗
@@ -88,7 +89,7 @@ func TestDesktopModalsNotBlockedByScrim(t *testing.T) {
 		if err := tt.Click("0 首"); err != nil {
 			t.Fatalf("click playlist row in add-to-playlist modal failed: %v", err)
 		}
-		if a.addToPlModalOpen {
+		if a.addToPlModalOpen.Peek() {
 			t.Fatalf("expected add-to-playlist modal to close after adding track")
 		}
 		gotPl := findPlaylist(a.store.Playlists(), pl.ID)
@@ -101,39 +102,39 @@ func TestDesktopModalsNotBlockedByScrim(t *testing.T) {
 			t.Fatalf("re-open add-to-playlist modal: %v", err)
 		}
 		if r, ok := tt.Find("1 首"); ok {
-			tt.ClickAt(r.X-24, r.Y-48) // 弹窗卡片内空白区
+			tt.ClickAt(ui.Point{X: r.X - 24, Y: r.Y - 48}) // 弹窗卡片内空白区
 		} else {
 			t.Fatalf("expected updated playlist count '1 首' in reopened modal")
 		}
-		if !a.addToPlModalOpen {
+		if !a.addToPlModalOpen.Peek() {
 			t.Fatalf("clicking inside modal card should not trigger scrim close")
 		}
-		tt.ClickAt(20, 20)
-		if a.addToPlModalOpen {
+		tt.ClickAt(ui.Point{X: 20, Y: 20})
+		if a.addToPlModalOpen.Peek() {
 			t.Fatalf("clicking outside modal card on scrim should close add-to-playlist modal")
 		}
 	})
 
 	t.Run("LoginModal", func(t *testing.T) {
 		a, tt, _, _ := newTestApp(t)
-		a.loginModalOpen = true
-		a.loginTab = 0
+		a.loginModalOpen.Set(true)
+		a.loginTab.Set(0)
 		tt.Frame()
 		if err := tt.Click("粘贴 Cookie"); err != nil {
 			t.Fatalf("click '粘贴 Cookie' in desktop login modal failed: %v", err)
 		}
-		if !a.loginModalOpen || a.loginTab != 1 || !tt.HasText("验证并登录") {
-			t.Fatalf("expected desktop login modal switched to cookie tab, open=%v tab=%d", a.loginModalOpen, a.loginTab)
+		if !a.loginModalOpen.Peek() || a.loginTab.Peek() != 1 || !tt.HasText("验证并登录") {
+			t.Fatalf("expected desktop login modal switched to cookie tab, open=%v tab=%d", a.loginModalOpen.Peek(), a.loginTab.Peek())
 		}
-		tt.ClickAt(20, 20)
-		if a.loginModalOpen {
+		tt.ClickAt(ui.Point{X: 20, Y: 20})
+		if a.loginModalOpen.Peek() {
 			t.Fatalf("clicking outside login modal on scrim should close login modal")
 		}
 	})
 
 	t.Run("LyricSearchModal", func(t *testing.T) {
 		a, tt, _, _ := newTestApp(t)
-		a.lyricModalOpen = true
+		a.lyricModalOpen.Set(true)
 		a.dataMu.Lock()
 		a.lyricCandidates = []lyrics.Candidate{
 			{
@@ -145,23 +146,24 @@ func TestDesktopModalsNotBlockedByScrim(t *testing.T) {
 			},
 		}
 		a.dataMu.Unlock()
+		bumpSig(a.lyricsVer)
 		tt.Frame()
 		if err := tt.Click("Slow English Podcast"); err != nil {
 			t.Fatalf("click candidate row in desktop lyric modal failed: %v", err)
 		}
-		if a.lyricModalOpen {
+		if a.lyricModalOpen.Peek() {
 			t.Fatalf("expected lyric modal to close after applying candidate")
 		}
-		a.lyricModalOpen = true
+		a.lyricModalOpen.Set(true)
 		tt.Frame()
-		tt.ClickAt(20, 20)
-		if a.lyricModalOpen {
+		tt.ClickAt(ui.Point{X: 20, Y: 20})
+		if a.lyricModalOpen.Peek() {
 			t.Fatalf("clicking outside lyric modal on scrim should close lyric modal")
 		}
 	})
 }
 
-func newRenameTestApp(t *testing.T, w, h int) (*App, *ui.Tester, library.Playlist) {
+func newRenameTestApp(t *testing.T, w, h float32) (*App, *ui.Tester, library.Playlist) {
 	t.Helper()
 	tmp := t.TempDir()
 	a, err := New(Options{
@@ -178,8 +180,8 @@ func newRenameTestApp(t *testing.T, w, h int) (*App, *ui.Tester, library.Playlis
 	if err != nil {
 		t.Fatalf("CreatePlaylist: %v", err)
 	}
-	a.darkMode = false
-	a.themePref = "light"
+	a.darkMode.Set(false)
+	a.themePref.Set("light")
 	return a, ui.NewTester(a.View, w, h), pl
 }
 
@@ -197,8 +199,8 @@ func clearAndType(t *testing.T, a *App, tt *ui.Tester, text string) {
 	t.Helper()
 	tt.Key(0, ui.KeyBackspace)
 	tt.Frame()
-	if a.renamePlInput != "" {
-		t.Fatalf("expected prefilled name fully selected and cleared by Backspace, got %q", a.renamePlInput)
+	if a.renamePlInput.Peek() != "" {
+		t.Fatalf("expected prefilled name fully selected and cleared by Backspace, got %q", a.renamePlInput.Peek())
 	}
 	if text != "" {
 		tt.Type(text)
@@ -208,7 +210,7 @@ func clearAndType(t *testing.T, a *App, tt *ui.Tester, text string) {
 
 func TestDesktopRenamePlaylistFromSidebar(t *testing.T) {
 	a, tt, pl := newRenameTestApp(t, 1220, 780)
-	a.page = PageSearch
+	a.page.Set(PageSearch)
 	tt.Frame()
 
 	editLabel := "重命名歌单：" + pl.Name
@@ -217,16 +219,16 @@ func TestDesktopRenamePlaylistFromSidebar(t *testing.T) {
 		t.Fatalf("expected sidebar rename button for playlist, texts=%q", tt.Texts())
 	}
 	// 悬停歌单行后点击重命名按钮：只打开弹窗，不触发整行跳转到歌单页
-	tt.Move(r.X-60, r.Y+r.H/2)
+	tt.MoveTo(ui.Point{X: r.X - 60, Y: r.Y + r.H/2})
 	tt.Frame()
 	if err := tt.Click(editLabel); err != nil {
 		t.Fatalf("click sidebar rename button: %v", err)
 	}
-	if !a.renamePlModalOpen || a.renamePlID != pl.ID || a.renamePlInput != "听力" {
-		t.Fatalf("expected rename modal open with prefilled name, open=%v id=%q input=%q", a.renamePlModalOpen, a.renamePlID, a.renamePlInput)
+	if !a.renamePlModalOpen.Peek() || a.renamePlID.Peek() != pl.ID || a.renamePlInput.Peek() != "听力" {
+		t.Fatalf("expected rename modal open with prefilled name, open=%v id=%q input=%q", a.renamePlModalOpen.Peek(), a.renamePlID.Peek(), a.renamePlInput.Peek())
 	}
-	if a.page != PageSearch {
-		t.Fatalf("clicking rename button must not trigger sidebar row navigation, page=%q", a.page)
+	if a.page.Peek() != PageSearch {
+		t.Fatalf("clicking rename button must not trigger sidebar row navigation, page=%q", a.page.Peek())
 	}
 
 	// 像素级校验：浅色模式下弹窗卡片保持纯白（未被遮罩压灰），弹窗外区域被遮罩压暗
@@ -248,8 +250,8 @@ func TestDesktopRenamePlaylistFromSidebar(t *testing.T) {
 	if err := tt.Click("保存"); err != nil {
 		t.Fatalf("click save with empty name: %v", err)
 	}
-	if !a.renamePlModalOpen || !tt.HasText("歌单名称不能为空") {
-		t.Fatalf("expected empty-name error toast with modal kept open, open=%v texts=%q", a.renamePlModalOpen, tt.Texts())
+	if !a.renamePlModalOpen.Peek() || !tt.HasText("歌单名称不能为空") {
+		t.Fatalf("expected empty-name error toast with modal kept open, open=%v texts=%q", a.renamePlModalOpen.Peek(), tt.Texts())
 	}
 	if got := storedPlaylistName(t, a, pl.ID); got != "听力" {
 		t.Fatalf("empty name must not change playlist, got %q", got)
@@ -260,7 +262,7 @@ func TestDesktopRenamePlaylistFromSidebar(t *testing.T) {
 	tt.Frame()
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if a.renamePlModalOpen {
+	if a.renamePlModalOpen.Peek() {
 		t.Fatalf("expected rename modal closed after Enter submit")
 	}
 	if got := storedPlaylistName(t, a, pl.ID); got != "英语听力" {
@@ -277,20 +279,20 @@ func TestDesktopRenamePlaylistFromSidebar(t *testing.T) {
 	if err := tt.Click("英语听力"); err != nil {
 		t.Fatalf("click sidebar playlist row: %v", err)
 	}
-	if a.page != PagePlaylist || a.selectedPlaylist != pl.ID || a.renamePlModalOpen {
-		t.Fatalf("expected row click to open playlist page only, page=%q sel=%q modal=%v", a.page, a.selectedPlaylist, a.renamePlModalOpen)
+	if a.page.Peek() != PagePlaylist || a.selectedPlaylist.Peek() != pl.ID || a.renamePlModalOpen.Peek() {
+		t.Fatalf("expected row click to open playlist page only, page=%q sel=%q modal=%v", a.page.Peek(), a.selectedPlaylist.Peek(), a.renamePlModalOpen.Peek())
 	}
 
 	// 输入框聚焦时按 Esc 关闭弹窗
 	if err := tt.Click("重命名歌单：英语听力"); err != nil {
 		t.Fatalf("re-open rename modal: %v", err)
 	}
-	if !a.renamePlModalOpen {
+	if !a.renamePlModalOpen.Peek() {
 		t.Fatalf("expected rename modal re-opened")
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if a.renamePlModalOpen {
+	if a.renamePlModalOpen.Peek() {
 		t.Fatalf("expected Esc to close rename modal while its input has focus")
 	}
 
@@ -298,24 +300,25 @@ func TestDesktopRenamePlaylistFromSidebar(t *testing.T) {
 	if err := tt.Click("重命名歌单：英语听力"); err != nil {
 		t.Fatalf("re-open rename modal: %v", err)
 	}
-	tt.ClickAt(float32(cx), float32(cy))
-	if !a.renamePlModalOpen {
+	tt.ClickAt(ui.Point{X: float32(cx), Y: float32(cy)})
+	if !a.renamePlModalOpen.Peek() {
 		t.Fatalf("clicking inside rename card should not close it")
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if a.renamePlModalOpen {
+	if a.renamePlModalOpen.Peek() {
 		t.Fatalf("expected Esc to close rename modal after focus left its input")
 	}
 	if got := storedPlaylistName(t, a, pl.ID); got != "英语听力" {
 		t.Fatalf("Esc must not change playlist name, got %q", got)
 	}
+	assertCleanReactivity(t, tt)
 }
 
 func TestDesktopRenamePlaylistFromDetailPage(t *testing.T) {
 	a, tt, pl := newRenameTestApp(t, 1220, 780)
-	a.page = PagePlaylist
-	a.selectedPlaylist = pl.ID
+	a.page.Set(PagePlaylist)
+	a.selectedPlaylist.Set(pl.ID)
 	tt.Frame()
 
 	open := func() {
@@ -323,15 +326,15 @@ func TestDesktopRenamePlaylistFromDetailPage(t *testing.T) {
 		if err := tt.Click("重命名"); err != nil {
 			t.Fatalf("click detail page rename button: %v", err)
 		}
-		if !a.renamePlModalOpen || a.renamePlID != pl.ID {
-			t.Fatalf("expected rename modal opened from detail page, open=%v id=%q", a.renamePlModalOpen, a.renamePlID)
+		if !a.renamePlModalOpen.Peek() || a.renamePlID.Peek() != pl.ID {
+			t.Fatalf("expected rename modal opened from detail page, open=%v id=%q", a.renamePlModalOpen.Peek(), a.renamePlID.Peek())
 		}
 	}
 
 	// 点击遮罩关闭
 	open()
-	tt.ClickAt(20, 20)
-	if a.renamePlModalOpen {
+	tt.ClickAt(ui.Point{X: 20, Y: 20})
+	if a.renamePlModalOpen.Peek() {
 		t.Fatalf("clicking scrim should close rename modal")
 	}
 	// 点击取消关闭
@@ -339,7 +342,7 @@ func TestDesktopRenamePlaylistFromDetailPage(t *testing.T) {
 	if err := tt.Click("取消"); err != nil {
 		t.Fatalf("click cancel: %v", err)
 	}
-	if a.renamePlModalOpen {
+	if a.renamePlModalOpen.Peek() {
 		t.Fatalf("cancel should close rename modal")
 	}
 	if got := storedPlaylistName(t, a, pl.ID); got != "听力" {
@@ -352,14 +355,14 @@ func TestDesktopRenamePlaylistFromDetailPage(t *testing.T) {
 	if err := tt.Click("保存"); err != nil {
 		t.Fatalf("click save: %v", err)
 	}
-	if a.renamePlModalOpen {
+	if a.renamePlModalOpen.Peek() {
 		t.Fatalf("expected rename modal closed after save")
 	}
 	if got := storedPlaylistName(t, a, pl.ID); got != "通勤歌单" {
 		t.Fatalf("expected trimmed store name '通勤歌单', got %q", got)
 	}
-	if a.page != PagePlaylist || !tt.HasText("本地自建歌单 · 共 0 首") {
-		t.Fatalf("expected to stay on playlist detail page, page=%q", a.page)
+	if a.page.Peek() != PagePlaylist || !tt.HasText("本地自建歌单 · 共 0 首") {
+		t.Fatalf("expected to stay on playlist detail page, page=%q", a.page.Peek())
 	}
 	n := 0
 	for _, s := range tt.Texts() {
@@ -374,19 +377,19 @@ func TestDesktopRenamePlaylistFromDetailPage(t *testing.T) {
 
 func TestMobileRenamePlaylistSheet(t *testing.T) {
 	a, tt, pl := newRenameTestApp(t, 390, 844)
-	a.page = PagePlaylist
-	a.selectedPlaylist = pl.ID
+	a.page.Set(PagePlaylist)
+	a.selectedPlaylist.Set(pl.ID)
 	tt.Frame()
 
 	if err := tt.Click("重命名歌单"); err != nil {
 		t.Fatalf("click mobile rename button: %v, texts=%q", err, tt.Texts())
 	}
-	if !a.renamePlModalOpen || !tt.HasText("保存名称") || a.renamePlInput != "听力" {
-		t.Fatalf("expected mobile rename sheet open with prefilled name, open=%v input=%q texts=%q", a.renamePlModalOpen, a.renamePlInput, tt.Texts())
+	if !a.renamePlModalOpen.Peek() || !tt.HasText("保存名称") || a.renamePlInput.Peek() != "听力" {
+		t.Fatalf("expected mobile rename sheet open with prefilled name, open=%v input=%q texts=%q", a.renamePlModalOpen.Peek(), a.renamePlInput.Peek(), tt.Texts())
 	}
 	// 点击抽屉外遮罩关闭
-	tt.ClickAt(195, 60)
-	if a.renamePlModalOpen {
+	tt.ClickAt(ui.Point{X: 195, Y: 60})
+	if a.renamePlModalOpen.Peek() {
 		t.Fatalf("clicking backdrop should close mobile rename sheet")
 	}
 
@@ -398,15 +401,15 @@ func TestMobileRenamePlaylistSheet(t *testing.T) {
 	if err := tt.Click("保存名称"); err != nil {
 		t.Fatalf("click save with empty name: %v", err)
 	}
-	if !a.renamePlModalOpen || !tt.HasText("歌单名称不能为空") {
-		t.Fatalf("expected empty-name error with sheet kept open, open=%v", a.renamePlModalOpen)
+	if !a.renamePlModalOpen.Peek() || !tt.HasText("歌单名称不能为空") {
+		t.Fatalf("expected empty-name error with sheet kept open, open=%v", a.renamePlModalOpen.Peek())
 	}
 	tt.Type("睡前")
 	tt.Frame()
 	if err := tt.Click("保存名称"); err != nil {
 		t.Fatalf("click save: %v", err)
 	}
-	if a.renamePlModalOpen {
+	if a.renamePlModalOpen.Peek() {
 		t.Fatalf("expected mobile rename sheet closed after save")
 	}
 	if got := storedPlaylistName(t, a, pl.ID); got != "睡前" {
@@ -414,5 +417,19 @@ func TestMobileRenamePlaylistSheet(t *testing.T) {
 	}
 	if !tt.HasText("睡前 (0)") || !tt.HasText("已重命名歌单") {
 		t.Fatalf("expected playlist chip and success toast to reflect new name, texts=%q", tt.Texts())
+	}
+	assertCleanReactivity(t, tt)
+}
+
+func assertCleanReactivity(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Errorf("unexpected untracked signal reads:\n%v", got)
+	}
+	if got := tt.StaticEffects(); len(got) > 0 {
+		t.Errorf("unexpected static effects:\n%v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Errorf("unexpected owned writes:\n%v", got)
 	}
 }

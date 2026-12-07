@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"mybilibili/internal/androidmedia"
@@ -258,8 +259,8 @@ func (androidVideoOpener) OpenURL(rawURL string) (VideoInstance, error) {
 	return &androidVideoInstance{view: v}, nil
 }
 
-func (v *androidVideoInstance) Render(c *ui.Context) ui.Element {
-	return ui.NativeView(c, v.view).Fill()
+func (v *androidVideoInstance) Render() ui.Element {
+	return ui.NativeView(v.view).Style(style.Width(style.Fill), style.Height(style.Fill))
 }
 func (v *androidVideoInstance) Play()                  { v.view.Play() }
 func (v *androidVideoInstance) Pause()                 { v.view.Pause() }

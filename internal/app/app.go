@@ -9,11 +9,13 @@ import (
 	_ "image/png"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	qrcode "github.com/skip2/go-qrcode"
 	_ "golang.org/x/image/webp"
@@ -47,16 +49,16 @@ const (
 type cachedCover struct {
 	bmp      *ui.Bitmap
 	backdrop *ui.Bitmap
-	accent   ui.Color
+	accent   s.Color
 	raw      []byte
 }
 
-// App 持有 MyBilibili 桌面端全部运行时状态与 UI 视图构建入口。
+// App 持有 MyBilibili 全部运行时状态与 MyGo 1.0 响应式视图构建入口。
 type App struct {
-	bili     *bilibili.Client
-	hls      *dashhls.Server
-	cacheMgr *cache.Manager
-	player   *player.Controller
+	bili        *bilibili.Client
+	hls         *dashhls.Server
+	cacheMgr    *cache.Manager
+	player      *player.Controller
 	store       *library.Store
 	lyrics      *lyrics.Fetcher
 	commentsSvc *comments.Service
@@ -66,70 +68,82 @@ type App struct {
 
 	winMu      sync.RWMutex
 	win        *mygo.Window
+	uiCtxs     []*ui.Context
 	tray       *trayController // 系统状态栏图标与迷你播控浮层（由 winMu 保护）
 	isHeadless bool
 
-	// 页面导航与交互状态（主线程 UI 读取/修改）
-	page             PageID
-	prevPage         PageID
-	selectedPlaylist string
-	nowPlayingOpen   bool
-	nowPlayingTab    int // 0 歌词, 1 评论, 2 待播队列
-	mobileLibTab         int    // 0 喜欢, 1 B站收藏, 2 歌单, 3 离线, 4 历史
-	mobileSettingsSub    string // "" 概览 | "appearance" | "playback" | "cache" | "webdav"
-	mobileNPLyrics       bool
-	mobileNewPlSheetOpen bool
+	// 响应式页面导航与交互状态信号（仅在 UI 主线程读写）
+	page                 *ui.Signal[PageID]
+	prevPage             PageID
+	selectedPlaylist     *ui.Signal[string]
+	nowPlayingOpen       *ui.Signal[bool]
+	nowPlayingTab        *ui.Signal[int]    // 0 歌词, 1 评论, 2 待播队列
+	mobileLibTab         *ui.Signal[int]    // 0 喜欢, 1 B站收藏, 2 歌单, 3 离线, 4 历史
+	mobileSettingsSub    *ui.Signal[string] // "" 概览 | "appearance" | "playback" | "cache" | "webdav" | "update"
+	mobileNPLyrics       *ui.Signal[bool]
+	mobileNewPlSheetOpen *ui.Signal[bool]
 	lastBarStyle         mygo.BarStyle
-	discoverRefresh      ui.RefreshState
-	// Vaul 风格跟手拖拽抽屉与全屏播放页下拉手势状态
-	mobSheetDrag vaulDragState
-	mobNPDrag    vaulDragState
-	queueDrawerOpen  bool
-	volumeOpen       bool
-	audioQualityOpen bool
-	npQualityOpen    bool
-	accountMenuOpen  bool
-	mvLyricsVisible  bool
-	searchInput      string
-	directLinkInput  string
-	newPlaylistName  string
-	addToPlModalOpen bool
-	addToPlTrack     *bilibili.Track
-	// 本地歌单重命名弹窗（桌面端居中弹窗 / 移动端底部抽屉共用）
-	renamePlModalOpen    bool
-	renamePlID           string
-	renamePlInput        string
-	renamePlFocus        ui.Handle
-	renamePlFocusPending bool
-	darkMode         bool
-	themePref        string // "dark" | "light" | "system"
-	deskCfg          library.DeskSettings
-	toastMsg         string
-	toastUntil       time.Time
-	bgVideoMode      player.VideoMode
+	discoverRefreshing   *ui.Signal[bool]
+	mobSheetDepth        *ui.Signal[float32] // 0..1 底部抽屉可见进度，用于驱动 Vaul 背景微缩景深
+	mobNPDepth           *ui.Signal[float32] // 0..1 移动端全屏播放页可见进度
+	queueDrawerOpen      *ui.Signal[bool]
+	volumeOpen           *ui.Signal[bool]
+	audioQualityOpen     *ui.Signal[bool]
+	npQualityOpen        *ui.Signal[bool]
+	accountMenuOpen      *ui.Signal[bool]
+	mvLyricsVisible      *ui.Signal[bool]
+	mvControlsVisible    *ui.Signal[bool]
+	searchInput          *ui.Signal[string]
+	directLinkInput      *ui.Signal[string]
+	newPlaylistName      *ui.Signal[string]
+	addToPlModalOpen     *ui.Signal[bool]
+	addToPlTrack         *ui.Signal[*bilibili.Track]
+	renamePlModalOpen    *ui.Signal[bool]
+	renamePlID           *ui.Signal[string]
+	renamePlInput        *ui.Signal[string]
+	renamePlInputEl      *ui.TextInputElement
+	darkMode             *ui.Signal[bool]
+	themePref            *ui.Signal[string] // "dark" | "light" | "system"
+	deskCfg              *ui.Signal[library.DeskSettings]
+	toastMsg             *ui.Signal[string]
+	toastSeq             *ui.Signal[int]
+	bgVideoMode          player.VideoMode
 
-	// WebDAV 多端同步表单与运行状态
-	webdavEndpoint  string
-	webdavUsername  string
-	webdavPassword  string
-	webdavRemoteDir string
-	webdavAutoSync    bool
+	// WebDAV 多端同步表单信号与运行状态
+	webdavEndpoint    *ui.Signal[string]
+	webdavUsername    *ui.Signal[string]
+	webdavPassword    *ui.Signal[string]
+	webdavRemoteDir   *ui.Signal[string]
+	webdavAutoSync    *ui.Signal[bool]
 	webdavBusy        bool
 	webdavPendingSync bool
 	webdavStatus      string
 	webdavStatusErr   bool
-	autoSyncMu      sync.Mutex
-	autoSyncTimer   *time.Timer
+	autoSyncMu        sync.Mutex
+	autoSyncTimer     *time.Timer
 
-	// MySpotify 风格进度条、歌词自动居中滚动与视频控件自动隐藏状态
-	barScrub          scrubState
-	npScrub           scrubState
-	trayScrub         scrubState
-	traySubPanel      int // 迷你播控浮层展开区：traySubNone / traySubQuality / traySubQueue
-	lyricScroll       ui.ScrollState
-	lastScrolledKey   string
-	lastScrolledLine  int
-	mvLastPointerMove time.Time
+	// 托盘面板折叠区与歌词滚动状态
+	traySubPanel     *ui.Signal[int] // traySubNone / traySubQuality / traySubQueue
+	lyricScroll      *ui.ScrollState
+	lastScrolledKey  string
+	lastScrolledLine int
+
+	// 细粒度数据版本信号（后台写入 dataMu 后通过 postMain 递增，精确驱动对应局部视图更新）
+	playerVer   *ui.Signal[int]
+	playTick    *ui.Signal[int]
+	libraryVer  *ui.Signal[int]
+	cacheVer    *ui.Signal[int]
+	coverVer    *ui.Signal[int]
+	avatarVer   *ui.Signal[int]
+	discoverVer    *ui.Signal[int]
+	searchVer      *ui.Signal[int]
+	searchPagesVer *ui.Signal[int]
+	detailVer      *ui.Signal[int]
+	accountVer  *ui.Signal[int]
+	lyricsVer   *ui.Signal[int]
+	commentsVer *ui.Signal[int]
+	updateVer   *ui.Signal[int]
+	webdavVer   *ui.Signal[int]
 
 	// 异步数据状态（由 dataMu 保护）
 	dataMu           sync.RWMutex
@@ -137,6 +151,7 @@ type App struct {
 	discoverLoading  bool
 	discoverErr      string
 	searchResults    []bilibili.Track
+	searchPageCounts map[string]int
 	searchSeq        uint64
 	searchLoading    bool
 	searchErr        string
@@ -157,32 +172,32 @@ type App struct {
 	downloading      map[string]int // trackKey -> 进度 0..100
 
 	// 登录弹窗状态（支持扫码登录与移动端粘贴 Cookie 快捷登录）
-	loginModalOpen bool
-	loginTab       int // 0 扫码, 1 粘贴 Cookie
+	loginModalOpen *ui.Signal[bool]
+	loginTab       *ui.Signal[int] // 0 扫码, 1 粘贴 Cookie
+	cookieInput    *ui.Signal[string]
 	loginQRBmp     *ui.Bitmap
 	loginQRURL     string
 	loginStatus    string
 	cookieStatus   string
 	loginCancel    context.CancelFunc
-	cookieInput    string
 	cookieBusy     bool
 
 	// 歌词与手动搜词弹窗状态
-	lyricTrackKey    string
-	lyricDoc         *lyrics.Document
-	lyricLoading     bool
-	lyricOffset      float64
-	lyricModalOpen        bool
-	lyricModalNetEaseOnly bool
-	lyricSearchInput      string
+	lyricTrackKey         string
+	lyricDoc              *lyrics.Document
+	lyricLoading          bool
+	lyricOffset           float64
+	lyricModalOpen        *ui.Signal[bool]
+	lyricModalNetEaseOnly *ui.Signal[bool]
+	lyricSearchInput      *ui.Signal[string]
 	lyricCandidates       []lyrics.Candidate
 	lyricSearching        bool
 
-	// 双源评论界面与异步状态（UI 展开态由主线程读写，异步拉取态由 dataMu 保护）
-	commentSheetOpen     bool
+	// 双源评论界面与异步状态
+	commentSheetOpen     *ui.Signal[bool]
+	commentMobileFloorID *ui.Signal[string]
 	commentExpanded      map[string]bool
 	commentFloorOpen     map[string]bool
-	commentMobileFloorID string
 	commentVisible       bool
 	commentTrackKey      string
 	commentSource        comments.Source
@@ -284,52 +299,177 @@ func New(opts Options) (*App, error) {
 	wdCfg := store.WebDAVConfig()
 
 	a := &App{
-		bili:              bili,
-		hls:               hlsSrv,
-		cacheMgr:          cacheMgr,
-		player:            ctrl,
-		trayPlayer:        ctrl,
-		store:             store,
-		lyrics:            lyrics.NewFetcher(bili),
-		commentsSvc:       comments.NewService(bili),
-		commentSource:     comments.SourceNetEase,
-		commentSort:       comments.SortHot,
-		commentExpanded:   make(map[string]bool),
-		commentFloorOpen:  make(map[string]bool),
-		commentFloors:     make(map[string]*commentFloorState),
-		isHeadless:        opts.Headless,
-		page:              PageDiscover,
-		darkMode:          dark,
-		themePref:         themePref,
-		mvLyricsVisible:   store.MVLyricsVisible(),
-		deskCfg:           store.DeskSettings(),
-		webdavEndpoint:    wdCfg.Endpoint,
-		webdavUsername:    wdCfg.Username,
-		webdavPassword:    wdCfg.Password,
-		webdavRemoteDir:   wdCfg.RemoteDir,
-		webdavAutoSync:    wdCfg.AutoSync,
-		updaterSvc:        updater.NewService(opts.AppVersion),
-		autoCheckUpdate:   store.AutoCheckUpdate(),
-		ignoredUpdateVer:  store.IgnoredUpdateVersion(),
-		openExternalFn:    mygo.Shell.OpenExternal,
-		relaunchFn:        func() { mygo.App.Relaunch() },
-		lastScrolledLine:  -2,
-		mvLastPointerMove: time.Now(),
-		downloading:       make(map[string]int),
-		covers:            make(map[string]*cachedCover),
-		coverLoading:      make(map[string]bool),
-		avatars:           make(map[string]*ui.Bitmap),
-		avatarLoading:     make(map[string]bool),
-		avatarSem:         make(chan struct{}, 4),
+		bili:                  bili,
+		hls:                   hlsSrv,
+		cacheMgr:              cacheMgr,
+		player:                ctrl,
+		trayPlayer:            ctrl,
+		store:                 store,
+		lyrics:                lyrics.NewFetcher(bili),
+		commentsSvc:           comments.NewService(bili),
+		commentSource:         comments.SourceNetEase,
+		commentSort:           comments.SortHot,
+		commentExpanded:       make(map[string]bool),
+		commentFloorOpen:      make(map[string]bool),
+		commentFloors:         make(map[string]*commentFloorState),
+		isHeadless:            opts.Headless,
+		page:                  ui.NewSignal(PageDiscover),
+		selectedPlaylist:      ui.NewSignal(""),
+		nowPlayingOpen:        ui.NewSignal(false),
+		nowPlayingTab:         ui.NewSignal(0),
+		mobileLibTab:          ui.NewSignal(0),
+		mobileSettingsSub:     ui.NewSignal(""),
+		mobileNPLyrics:        ui.NewSignal(false),
+		mobileNewPlSheetOpen:  ui.NewSignal(false),
+		discoverRefreshing:    ui.NewSignal(false),
+		mobSheetDepth:         ui.NewSignal(float32(0)),
+		mobNPDepth:            ui.NewSignal(float32(0)),
+		queueDrawerOpen:       ui.NewSignal(false),
+		volumeOpen:            ui.NewSignal(false),
+		audioQualityOpen:      ui.NewSignal(false),
+		npQualityOpen:         ui.NewSignal(false),
+		accountMenuOpen:       ui.NewSignal(false),
+		mvLyricsVisible:       ui.NewSignal(store.MVLyricsVisible()),
+		mvControlsVisible:     ui.NewSignal(true),
+		searchInput:           ui.NewSignal(""),
+		directLinkInput:       ui.NewSignal(""),
+		newPlaylistName:       ui.NewSignal(""),
+		addToPlModalOpen:      ui.NewSignal(false),
+		addToPlTrack:          ui.NewSignalFunc[*bilibili.Track](nil, nil),
+		renamePlModalOpen:     ui.NewSignal(false),
+		renamePlID:            ui.NewSignal(""),
+		renamePlInput:         ui.NewSignal(""),
+		darkMode:              ui.NewSignal(dark),
+		themePref:             ui.NewSignal(themePref),
+		deskCfg:               ui.NewSignal(store.DeskSettings()),
+		toastMsg:              ui.NewSignal(""),
+		toastSeq:              ui.NewSignal(0),
+		webdavEndpoint:        ui.NewSignal(wdCfg.Endpoint),
+		webdavUsername:        ui.NewSignal(wdCfg.Username),
+		webdavPassword:        ui.NewSignal(wdCfg.Password),
+		webdavRemoteDir:       ui.NewSignal(wdCfg.RemoteDir),
+		webdavAutoSync:        ui.NewSignal(wdCfg.AutoSync),
+		traySubPanel:          ui.NewSignal(traySubNone),
+		lyricScroll:           ui.NewScrollState(),
+		lastScrolledLine:      -2,
+		playerVer:             ui.NewSignal(0),
+		playTick:              ui.NewSignal(0),
+		libraryVer:            ui.NewSignal(0),
+		cacheVer:              ui.NewSignal(0),
+		coverVer:              ui.NewSignal(0),
+		avatarVer:             ui.NewSignal(0),
+		discoverVer:           ui.NewSignal(0),
+		searchVer:             ui.NewSignal(0),
+		searchPagesVer:        ui.NewSignal(0),
+		detailVer:             ui.NewSignal(0),
+		accountVer:            ui.NewSignal(0),
+		lyricsVer:             ui.NewSignal(0),
+		commentsVer:           ui.NewSignal(0),
+		updateVer:             ui.NewSignal(0),
+		webdavVer:             ui.NewSignal(0),
+		loginModalOpen:        ui.NewSignal(false),
+		loginTab:              ui.NewSignal(0),
+		cookieInput:           ui.NewSignal(""),
+		lyricModalOpen:        ui.NewSignal(false),
+		lyricModalNetEaseOnly: ui.NewSignal(false),
+		lyricSearchInput:      ui.NewSignal(""),
+		commentSheetOpen:      ui.NewSignal(false),
+		commentMobileFloorID:  ui.NewSignal(""),
+		updaterSvc:            updater.NewService(opts.AppVersion),
+		autoCheckUpdate:       store.AutoCheckUpdate(),
+		ignoredUpdateVer:      store.IgnoredUpdateVersion(),
+		openExternalFn:        mygo.Shell.OpenExternal,
+		relaunchFn:            func() { mygo.App.Relaunch() },
+		downloading:           make(map[string]int),
+		searchPageCounts:      make(map[string]int),
+		covers:                make(map[string]*cachedCover),
+		coverLoading:          make(map[string]bool),
+		avatars:               make(map[string]*ui.Bitmap),
+		avatarLoading:         make(map[string]bool),
+		avatarSem:             make(chan struct{}, 4),
 	}
 
-	store.SetOnLibraryChange(a.scheduleAutoSync)
-	ctrl.SetCallbacks(a.invalidate, a.onTrackStarted)
+	store.SetOnLibraryChange(a.onStoreLibraryChanged)
+	ctrl.SetCallbacks(a.onPlayerChanged, a.onTrackStarted)
 
 	if !opts.SkipAutoRefresh {
 		go a.bootstrapAsync()
 	}
 	return a, nil
+}
+
+// registerUIContext 在视图挂载时登记当前窗口/Tester 的 Context，以便后台协程安全投递信号更新。
+func (a *App) registerUIContext(c *ui.Context) {
+	a.winMu.Lock()
+	if !slices.Contains(a.uiCtxs, c) {
+		a.uiCtxs = append(a.uiCtxs, c)
+	}
+	a.winMu.Unlock()
+	ui.OnCleanup(func() {
+		a.winMu.Lock()
+		a.uiCtxs = slices.DeleteFunc(a.uiCtxs, func(x *ui.Context) bool { return x == c })
+		a.winMu.Unlock()
+	})
+}
+
+// postMain 在 UI 主线程（或无头 Tester 下一帧前）安全执行 fn。
+func (a *App) postMain(fn func()) {
+	a.winMu.RLock()
+	w := a.win
+	var ctx *ui.Context
+	if n := len(a.uiCtxs); n > 0 {
+		ctx = a.uiCtxs[n-1]
+	}
+	a.winMu.RUnlock()
+	if w != nil {
+		w.Update(fn)
+		return
+	}
+	if ctx != nil {
+		ctx.Post(fn)
+		return
+	}
+}
+
+func bumpSig(sig *ui.Signal[int]) {
+	sig.Set(sig.Peek() + 1)
+}
+
+func (a *App) postBump(sigs ...*ui.Signal[int]) {
+	a.postMain(func() {
+		for _, sig := range sigs {
+			bumpSig(sig)
+		}
+	})
+}
+
+func (a *App) syncTray() {
+	a.winMu.RLock()
+	tray := a.tray
+	a.winMu.RUnlock()
+	tray.sync()
+}
+
+func (a *App) onPlayerChanged() {
+	a.postMain(func() {
+		bumpSig(a.playerVer)
+		a.syncTray()
+	})
+}
+
+func (a *App) onStoreLibraryChanged() {
+	a.postBump(a.libraryVer)
+	a.scheduleAutoSync()
+}
+
+// palette 返回响应式调色板（订阅 darkMode 信号）。
+func (a *App) palette() Palette {
+	return paletteFor(a.darkMode.Get())
+}
+
+// peekPalette 无追踪读取当前调色板（供 Draw 与事件处理器使用）。
+func (a *App) peekPalette() Palette {
+	return paletteFor(a.darkMode.Peek())
 }
 
 // AttachWindow 绑定主窗口实例并初始化桌面悬浮歌词窗口。
@@ -367,7 +507,7 @@ func (a *App) HandleResume() {
 		mode = player.VideoTheater
 	}
 	a.player.SetVideoMode(mode)
-	a.invalidate()
+	a.postBump(a.playerVer)
 }
 
 // Close 释放状态栏图标与迷你播控浮层、播放器、桌面悬浮歌词、自动同步定时器和本地代理资源。
@@ -394,12 +534,14 @@ func (a *App) Close() {
 	}
 	updCancel := a.updateCancel
 	a.updateCancel = nil
+	loginCancel := a.loginCancel
+	a.loginCancel = nil
 	a.dataMu.Unlock()
 	if updCancel != nil {
 		updCancel()
 	}
-	if a.loginCancel != nil {
-		a.loginCancel()
+	if loginCancel != nil {
+		loginCancel()
 	}
 	if a.desk != nil {
 		a.desk.Close()
@@ -412,49 +554,34 @@ func (a *App) Close() {
 	}
 }
 
-func (a *App) invalidate() {
-	a.winMu.RLock()
-	w := a.win
-	tray := a.tray
-	a.winMu.RUnlock()
-	if w != nil {
-		// 借主窗口的主线程刷新顺带同步托盘悬停提示（tray 为空时 sync 直接返回）。
-		w.Update(func() { tray.sync() })
-	}
-	if a.desk != nil {
-		a.desk.Invalidate()
-	}
-	tray.invalidatePanel()
-}
-
 func (a *App) showToast(msg string) {
-	a.dataMu.Lock()
-	a.toastMsg = msg
-	a.toastUntil = time.Now().Add(2500 * time.Millisecond)
-	a.dataMu.Unlock()
-	a.invalidate()
+	a.postMain(func() {
+		a.toastMsg.Set(msg)
+		bumpSig(a.toastSeq)
+	})
 }
 
 // openRenamePlaylist 打开歌单重命名弹窗（移动端为底部抽屉），并预填当前名称。
 func (a *App) openRenamePlaylist(pl library.Playlist) {
-	a.renamePlID = pl.ID
-	a.renamePlInput = pl.Name
-	a.renamePlModalOpen = true
-	a.renamePlFocusPending = true
+	a.renamePlID.Set(pl.ID)
+	a.renamePlInput.Set(pl.Name)
+	a.renamePlModalOpen.Set(true)
 }
 
 func (a *App) closeRenamePlaylist() {
-	a.renamePlModalOpen = false
-	a.renamePlFocusPending = false
+	a.renamePlModalOpen.Set(false)
 }
 
 // submitRenamePlaylist 保存重命名：空名或保存失败时提示错误并保留弹窗，成功后关闭弹窗。
 func (a *App) submitRenamePlaylist() bool {
-	if _, err := a.store.RenamePlaylist(a.renamePlID, a.renamePlInput); err != nil {
+	if _, err := a.store.RenamePlaylist(a.renamePlID.Peek(), a.renamePlInput.Peek()); err != nil {
 		a.showToast(err.Error())
-		a.renamePlFocusPending = true // 焦点回到输入框，方便直接重新输入
+		if el := a.renamePlInputEl; el != nil {
+			el.Focus()
+		}
 		return false
 	}
+	bumpSig(a.libraryVer)
 	a.closeRenamePlaylist()
 	a.showToast("已重命名歌单")
 	return true
@@ -462,7 +589,7 @@ func (a *App) submitRenamePlaylist() bool {
 
 // renamePlaylistTarget 返回当前正在重命名的歌单；歌单已不存在（如被其他设备同步删除）时返回 false。
 func (a *App) renamePlaylistTarget() (library.Playlist, bool) {
-	return a.playlistByID(a.renamePlID)
+	return a.playlistByID(a.renamePlID.Peek())
 }
 
 func (a *App) playlistByID(id string) (library.Playlist, bool) {
@@ -480,23 +607,26 @@ func (a *App) SetDeskEnabled(on bool) {
 		a.showToast("当前系统暂不支持桌面悬浮歌词穿透")
 		return
 	}
-	a.deskCfg.Enabled = on
-	_ = a.store.SaveDeskSettings(a.deskCfg)
+	cfg := a.deskCfg.Peek()
+	cfg.Enabled = on
+	a.deskCfg.Set(cfg)
+	_ = a.store.SaveDeskSettings(cfg)
 	if a.desk != nil {
 		a.desk.setEnabled(on)
 	}
-	a.invalidate()
+	a.syncTray()
 }
 
 // SetDeskLocked 切换桌面悬浮歌词的锁定穿透状态。
 func (a *App) SetDeskLocked(locked bool) {
-	a.deskCfg.Locked = locked
-	_ = a.store.SaveDeskSettings(a.deskCfg)
+	cfg := a.deskCfg.Peek()
+	cfg.Locked = locked
+	a.deskCfg.Set(cfg)
+	_ = a.store.SaveDeskSettings(cfg)
 	if a.desk != nil {
 		a.desk.updatePointerState()
-		a.desk.Invalidate()
 	}
-	a.invalidate()
+	a.syncTray()
 }
 
 // SetDeskFontSize 设置桌面悬浮歌词字号。
@@ -507,16 +637,18 @@ func (a *App) SetDeskFontSize(sz float32) {
 	if sz > 44 {
 		sz = 44
 	}
-	a.deskCfg.FontSize = sz
-	_ = a.store.SaveDeskSettings(a.deskCfg)
-	a.invalidate()
+	cfg := a.deskCfg.Peek()
+	cfg.FontSize = sz
+	a.deskCfg.Set(cfg)
+	_ = a.store.SaveDeskSettings(cfg)
 }
 
 // SetDeskShowTrans 切换桌面悬浮歌词第二行是否优先显示翻译。
 func (a *App) SetDeskShowTrans(show bool) {
-	a.deskCfg.ShowTrans = show
-	_ = a.store.SaveDeskSettings(a.deskCfg)
-	a.invalidate()
+	cfg := a.deskCfg.Peek()
+	cfg.ShowTrans = show
+	a.deskCfg.Set(cfg)
+	_ = a.store.SaveDeskSettings(cfg)
 }
 
 // SetCacheMaxMB 调整临时缓存空间上限（自动触发 LRU 清理）。
@@ -525,6 +657,8 @@ func (a *App) SetCacheMaxMB(mb int64) {
 	if a.cacheMgr != nil {
 		a.cacheMgr.SetMaxBytes(mb << 20)
 	}
+	bumpSig(a.cacheVer)
+	bumpSig(a.libraryVer)
 	a.showToast(fmt.Sprintf("临时缓存上限已设为 %s", formatBytes(mb<<20)))
 }
 
@@ -533,16 +667,17 @@ func (a *App) ClearTempCache() {
 	if a.cacheMgr != nil {
 		_ = a.cacheMgr.ClearTemp()
 	}
+	bumpSig(a.cacheVer)
 	a.showToast("已清空临时音频缓存（已下载离线歌曲已保留）")
 }
 
 func (a *App) currentWebDAVConfig() library.WebDAVConfig {
 	cfg := library.WebDAVConfig{
-		Endpoint:  strings.TrimSpace(a.webdavEndpoint),
-		Username:  strings.TrimSpace(a.webdavUsername),
-		Password:  a.webdavPassword,
-		RemoteDir: strings.TrimSpace(a.webdavRemoteDir),
-		AutoSync:  a.webdavAutoSync,
+		Endpoint:  strings.TrimSpace(a.webdavEndpoint.Peek()),
+		Username:  strings.TrimSpace(a.webdavUsername.Peek()),
+		Password:  a.webdavPassword.Peek(),
+		RemoteDir: strings.TrimSpace(a.webdavRemoteDir.Peek()),
+		AutoSync:  a.webdavAutoSync.Peek(),
 	}
 	cfg.Enabled = cfg.Configured()
 	cfg.RemoteDir = cfg.NormalizedRemoteDir()
@@ -552,22 +687,25 @@ func (a *App) currentWebDAVConfig() library.WebDAVConfig {
 // SaveWebDAVSettings 保存当前界面填写的 WebDAV 服务器配置。
 func (a *App) SaveWebDAVSettings() {
 	cfg := a.currentWebDAVConfig()
-	a.webdavEndpoint = cfg.Endpoint
-	a.webdavUsername = cfg.Username
-	a.webdavRemoteDir = cfg.RemoteDir
+	a.webdavEndpoint.Set(cfg.Endpoint)
+	a.webdavUsername.Set(cfg.Username)
+	a.webdavRemoteDir.Set(cfg.RemoteDir)
 	if err := a.store.SaveWebDAVConfig(cfg); err != nil {
 		a.showToast("保存 WebDAV 配置失败：" + err.Error())
 		return
 	}
+	bumpSig(a.webdavVer)
 	a.showToast("WebDAV 配置已保存")
 }
 
 // ToggleWebDAVAutoSync 开关多端自动同步并持久化配置。
 func (a *App) ToggleWebDAVAutoSync() {
-	a.webdavAutoSync = !a.webdavAutoSync
+	next := !a.webdavAutoSync.Peek()
+	a.webdavAutoSync.Set(next)
 	cfg := a.currentWebDAVConfig()
 	_ = a.store.SaveWebDAVConfig(cfg)
-	if a.webdavAutoSync {
+	bumpSig(a.webdavVer)
+	if next {
 		a.showToast("已开启 WebDAV 自动同步")
 	} else {
 		a.showToast("已关闭 WebDAV 自动同步")
@@ -577,9 +715,9 @@ func (a *App) ToggleWebDAVAutoSync() {
 // TestWebDAVConnection 测试当前配置的 WebDAV 连通性与账号权限。
 func (a *App) TestWebDAVConnection() {
 	cfg := a.currentWebDAVConfig()
-	a.webdavEndpoint = cfg.Endpoint
-	a.webdavUsername = cfg.Username
-	a.webdavRemoteDir = cfg.RemoteDir
+	a.webdavEndpoint.Set(cfg.Endpoint)
+	a.webdavUsername.Set(cfg.Username)
+	a.webdavRemoteDir.Set(cfg.RemoteDir)
 	_ = a.store.SaveWebDAVConfig(cfg)
 
 	a.dataMu.Lock()
@@ -591,7 +729,7 @@ func (a *App) TestWebDAVConnection() {
 	a.webdavStatus = "正在测试 WebDAV 连接…"
 	a.webdavStatusErr = false
 	a.dataMu.Unlock()
-	a.invalidate()
+	a.postBump(a.webdavVer)
 
 	go func() {
 		client, err := webdav.NewClient(cfg)
@@ -611,6 +749,7 @@ func (a *App) TestWebDAVConnection() {
 		}
 		msg := a.webdavStatus
 		a.dataMu.Unlock()
+		a.postBump(a.webdavVer)
 		a.showToast(msg)
 	}()
 }
@@ -625,9 +764,9 @@ func (a *App) RunWebDAVSync(mode string, quiet bool) {
 		}
 	} else {
 		cfg = a.currentWebDAVConfig()
-		a.webdavEndpoint = cfg.Endpoint
-		a.webdavUsername = cfg.Username
-		a.webdavRemoteDir = cfg.RemoteDir
+		a.webdavEndpoint.Set(cfg.Endpoint)
+		a.webdavUsername.Set(cfg.Username)
+		a.webdavRemoteDir.Set(cfg.RemoteDir)
 		_ = a.store.SaveWebDAVConfig(cfg)
 	}
 
@@ -653,7 +792,7 @@ func (a *App) RunWebDAVSync(mode string, quiet bool) {
 	a.webdavStatus = "正在执行" + actionLabel + "…"
 	a.webdavStatusErr = false
 	a.dataMu.Unlock()
-	a.invalidate()
+	a.postBump(a.webdavVer)
 
 	go func() {
 		client, err := webdav.NewClient(cfg)
@@ -685,9 +824,12 @@ func (a *App) RunWebDAVSync(mode string, quiet bool) {
 		msg := a.webdavStatus
 		a.dataMu.Unlock()
 
-		if quiet {
-			a.invalidate()
-		} else {
+		a.postMain(func() {
+			bumpSig(a.webdavVer)
+			bumpSig(a.libraryVer)
+			a.syncTray()
+		})
+		if !quiet {
 			a.showToast(msg)
 		}
 		if needFollowUp && err == nil {
@@ -718,22 +860,22 @@ func (a *App) scheduleAutoSync() {
 func (a *App) SetAudioQualityPref(id int) {
 	_ = a.store.SetAudioQualityPref(id)
 	a.player.SetPreferredAudioQuality(id)
+	bumpSig(a.libraryVer)
 	a.showToast("默认音质已设为：" + audioPrefLabel(id))
 }
 
 // SelectTrackAudioQuality 实时切换当前播放曲目的音质档位。
 func (a *App) SelectTrackAudioQuality(opt player.AudioQualityOption) {
-	a.audioQualityOpen = false
-	a.npQualityOpen = false
+	a.audioQualityOpen.Set(false)
+	a.npQualityOpen.Set(false)
 	a.player.SelectAudioQuality(opt.ID)
 	a.showToast("正在切换到 " + opt.Label)
 }
 
 // SetMVLyricsVisible 切换原视频（MV）界面是否显示叠加歌词，并持久化保存。
 func (a *App) SetMVLyricsVisible(on bool) {
-	a.mvLyricsVisible = on
+	a.mvLyricsVisible.Set(on)
 	_ = a.store.SetMVLyricsVisible(on)
-	a.invalidate()
 }
 
 func audioPrefLabel(id int) string {
@@ -768,6 +910,7 @@ func (a *App) DownloadTrack(track bilibili.Track) {
 	}
 	a.downloading[key] = 1
 	a.dataMu.Unlock()
+	a.postBump(a.cacheVer)
 	a.showToast("开始离线下载：" + track.DisplayTitle())
 
 	go func() {
@@ -775,7 +918,7 @@ func (a *App) DownloadTrack(track bilibili.Track) {
 			a.dataMu.Lock()
 			delete(a.downloading, key)
 			a.dataMu.Unlock()
-			a.invalidate()
+			a.postBump(a.cacheVer)
 		}()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -820,7 +963,7 @@ func (a *App) DownloadTrack(track bilibili.Track) {
 				a.dataMu.Lock()
 				a.downloading[key] = pct
 				a.dataMu.Unlock()
-				a.invalidate()
+				a.postBump(a.cacheVer)
 			}
 		})
 		if err != nil {
@@ -871,7 +1014,7 @@ func (a *App) LoadDiscover() {
 	a.discoverLoading = true
 	a.discoverErr = ""
 	a.dataMu.Unlock()
-	a.invalidate()
+	a.postBump(a.discoverVer)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -885,7 +1028,10 @@ func (a *App) LoadDiscover() {
 		a.discoverTracks = tracks
 	}
 	a.dataMu.Unlock()
-	a.invalidate()
+	a.postMain(func() {
+		bumpSig(a.discoverVer)
+		a.discoverRefreshing.Set(false)
+	})
 }
 
 // RunSearch 执行 B 站搜索。
@@ -901,15 +1047,16 @@ func (a *App) RunSearch(keyword string) {
 
 	_ = a.store.RecordSearchHistory(keyword)
 
-	a.searchInput = keyword
-	a.page = PageSearch
+	a.searchInput.Set(keyword)
+	a.page.Set(PageSearch)
+	bumpSig(a.libraryVer)
 	a.dataMu.Lock()
 	a.searchSeq++
 	seq := a.searchSeq
 	a.searchLoading = true
 	a.searchErr = ""
 	a.dataMu.Unlock()
-	a.invalidate()
+	bumpSig(a.searchVer)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -927,7 +1074,7 @@ func (a *App) RunSearch(keyword string) {
 			a.searchResults = tracks
 		}
 		a.dataMu.Unlock()
-		a.invalidate()
+		a.postBump(a.searchVer)
 
 		if err == nil && len(tracks) > 0 {
 			a.enrichSearchPageCounts(seq, tracks)
@@ -998,12 +1145,44 @@ func (a *App) enrichSearchPageCounts(seq uint64, tracks []bilibili.Track) {
 				if a.searchSeq == seq && j.idx < len(a.searchResults) && a.searchResults[j.idx].BVID == j.bvid {
 					a.searchResults[j.idx].TotalPages = n
 				}
+				if a.searchPageCounts == nil {
+					a.searchPageCounts = make(map[string]int)
+				}
+				a.searchPageCounts[j.bvid] = n
 				a.dataMu.Unlock()
-				a.invalidate()
+				a.postBump(a.searchPagesVer)
 			}
 		}()
 	}
 	wg.Wait()
+}
+
+// trackTotalPages 响应式读取曲目分 P 总数（后台补齐搜索结果分 P 数时仅局部更新徽标，不重建整张列表）。
+func (a *App) trackTotalPages(tr bilibili.Track) int {
+	if tr.TotalPages > 0 {
+		return tr.TotalPages
+	}
+	if tr.BVID == "" {
+		return 0
+	}
+	a.searchPagesVer.Get()
+	a.dataMu.RLock()
+	n := a.searchPageCounts[tr.BVID]
+	a.dataMu.RUnlock()
+	return n
+}
+
+func (a *App) peekTrackTotalPages(tr bilibili.Track) int {
+	if tr.TotalPages > 0 {
+		return tr.TotalPages
+	}
+	if tr.BVID == "" {
+		return 0
+	}
+	a.dataMu.RLock()
+	n := a.searchPageCounts[tr.BVID]
+	a.dataMu.RUnlock()
+	return n
 }
 
 // OpenVideoDetail 打开视频多 P / 合集详情页。
@@ -1013,16 +1192,16 @@ func (a *App) OpenVideoDetail(bvidOrURL string) {
 		a.showToast("未识别到有效的 B 站 BV 号或视频链接")
 		return
 	}
-	if a.page != PageVideoDetail {
-		a.prevPage = a.page
+	if cur := a.page.Peek(); cur != PageVideoDetail {
+		a.prevPage = cur
 	}
-	a.page = PageVideoDetail
+	a.page.Set(PageVideoDetail)
 	a.dataMu.Lock()
 	a.detailLoading = true
 	a.detailErr = ""
 	a.detail = nil
 	a.dataMu.Unlock()
-	a.invalidate()
+	bumpSig(a.detailVer)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -1036,7 +1215,7 @@ func (a *App) OpenVideoDetail(bvidOrURL string) {
 			a.detail = &d
 		}
 		a.dataMu.Unlock()
-		a.invalidate()
+		a.postBump(a.detailVer)
 	}()
 }
 
@@ -1050,7 +1229,7 @@ func (a *App) RefreshAccount() {
 		a.dataMu.Lock()
 		a.user = nil
 		a.dataMu.Unlock()
-		a.invalidate()
+		a.postBump(a.accountVer)
 		return
 	}
 	folders, _ := a.bili.UserFolders(ctx, info.MID)
@@ -1069,7 +1248,7 @@ func (a *App) RefreshAccount() {
 		firstName = folders[0].Title
 	}
 	a.dataMu.Unlock()
-	a.invalidate()
+	a.postBump(a.accountVer)
 
 	if firstID > 0 {
 		a.LoadBiliFolder(firstID, firstName, false, true)
@@ -1093,7 +1272,7 @@ func (a *App) LoadBiliFolder(id int64, name string, isSeason bool, reset bool) {
 	}
 	a.activeFolderLoad = true
 	a.dataMu.Unlock()
-	a.invalidate()
+	a.postBump(a.accountVer)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -1107,7 +1286,7 @@ func (a *App) LoadBiliFolder(id int64, name string, isSeason bool, reset bool) {
 				a.activeFolderMore = false
 			}
 			a.dataMu.Unlock()
-			a.invalidate()
+			a.postBump(a.accountVer)
 			return
 		}
 		res, err := a.bili.FolderResources(ctx, id, page)
@@ -1119,25 +1298,25 @@ func (a *App) LoadBiliFolder(id int64, name string, isSeason bool, reset bool) {
 			a.activeFolderPage = page
 		}
 		a.dataMu.Unlock()
-		a.invalidate()
+		a.postBump(a.accountVer)
 	}()
 }
 
 // OpenLoginModal 打开 B 站扫码登录弹窗并启动二维码生成与轮询。
 func (a *App) OpenLoginModal() {
+	a.dataMu.Lock()
 	if a.loginCancel != nil {
 		a.loginCancel()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.loginCancel = cancel
-	a.loginModalOpen = true
-	a.dataMu.Lock()
 	a.loginQRBmp = nil
 	a.loginQRURL = ""
 	a.loginStatus = "正在生成登录二维码…"
 	a.cookieStatus = ""
 	a.dataMu.Unlock()
-	a.invalidate()
+	a.loginModalOpen.Set(true)
+	bumpSig(a.accountVer)
 
 	go func() {
 		defer cancel()
@@ -1146,7 +1325,7 @@ func (a *App) OpenLoginModal() {
 			a.dataMu.Lock()
 			a.loginStatus = fmt.Sprintf("二维码生成失败：%v", err)
 			a.dataMu.Unlock()
-			a.invalidate()
+			a.postBump(a.accountVer)
 			return
 		}
 		pngBytes, err := qrcode.Encode(qrSess.URL, qrcode.Medium, 240)
@@ -1154,7 +1333,7 @@ func (a *App) OpenLoginModal() {
 			a.dataMu.Lock()
 			a.loginStatus = fmt.Sprintf("二维码渲染失败：%v", err)
 			a.dataMu.Unlock()
-			a.invalidate()
+			a.postBump(a.accountVer)
 			return
 		}
 		img, _, err := image.Decode(bytes.NewReader(pngBytes))
@@ -1167,7 +1346,7 @@ func (a *App) OpenLoginModal() {
 		a.loginQRURL = qrSess.URL
 		a.loginStatus = "请打开手机 B 站客户端扫描二维码"
 		a.dataMu.Unlock()
-		a.invalidate()
+		a.postBump(a.accountVer)
 
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
@@ -1188,22 +1367,24 @@ func (a *App) OpenLoginModal() {
 					}
 					a.dataMu.Lock()
 					a.loginStatus = "登录成功！"
-					a.loginModalOpen = false
 					a.dataMu.Unlock()
-					a.invalidate()
+					a.postMain(func() {
+						a.loginModalOpen.Set(false)
+						bumpSig(a.accountVer)
+					})
 					go a.RefreshAccount()
 					return
 				case bilibili.QRCodeExpired:
 					a.dataMu.Lock()
 					a.loginStatus = "二维码已过期，请点击下方刷新"
 					a.dataMu.Unlock()
-					a.invalidate()
+					a.postBump(a.accountVer)
 					return
 				default:
 					a.dataMu.Lock()
 					a.loginStatus = res.Message
 					a.dataMu.Unlock()
-					a.invalidate()
+					a.postBump(a.accountVer)
 				}
 			}
 		}
@@ -1217,7 +1398,7 @@ func (a *App) LoginWithCookie(raw string) {
 		a.dataMu.Lock()
 		a.cookieStatus = "未识别到有效的 SESSDATA，请粘贴完整 Cookie 或 SESSDATA 值"
 		a.dataMu.Unlock()
-		a.invalidate()
+		bumpSig(a.accountVer)
 		return
 	}
 	a.dataMu.Lock()
@@ -1228,7 +1409,7 @@ func (a *App) LoginWithCookie(raw string) {
 	a.cookieBusy = true
 	a.cookieStatus = "正在校验 B 站账号凭据…"
 	a.dataMu.Unlock()
-	a.invalidate()
+	bumpSig(a.accountVer)
 
 	go func() {
 		prev := a.bili.Session()
@@ -1254,7 +1435,7 @@ func (a *App) LoginWithCookie(raw string) {
 			a.cookieBusy = false
 			a.cookieStatus = fmt.Sprintf("Cookie 校验失败：%v", err)
 			a.dataMu.Unlock()
-			a.invalidate()
+			a.postBump(a.accountVer)
 			return
 		}
 
@@ -1264,14 +1445,18 @@ func (a *App) LoginWithCookie(raw string) {
 		}
 		a.dataMu.Lock()
 		a.cookieBusy = false
-		a.cookieInput = ""
 		a.cookieStatus = "登录成功：" + info.Name
-		a.loginModalOpen = false
+		loginCancel := a.loginCancel
+		a.loginCancel = nil
 		a.dataMu.Unlock()
-		if a.loginCancel != nil {
-			a.loginCancel()
-			a.loginCancel = nil
+		if loginCancel != nil {
+			loginCancel()
 		}
+		a.postMain(func() {
+			a.cookieInput.Set("")
+			a.loginModalOpen.Set(false)
+			bumpSig(a.accountVer)
+		})
 		a.showToast("已登录 B 站账号：" + info.Name)
 		go a.RefreshAccount()
 	}()
@@ -1279,12 +1464,14 @@ func (a *App) LoginWithCookie(raw string) {
 
 // CloseLoginModal 关闭登录弹窗并停止轮询。
 func (a *App) CloseLoginModal() {
-	if a.loginCancel != nil {
-		a.loginCancel()
-		a.loginCancel = nil
+	a.dataMu.Lock()
+	cancel := a.loginCancel
+	a.loginCancel = nil
+	a.dataMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
-	a.loginModalOpen = false
-	a.invalidate()
+	a.loginModalOpen.Set(false)
 }
 
 // Logout 退出登录并清空本地保存的登录态（保留游客指纹）。
@@ -1301,6 +1488,7 @@ func (a *App) Logout() {
 	if a.commentsSvc != nil {
 		a.commentsSvc.InvalidateCache()
 	}
+	bumpSig(a.accountVer)
 	a.showToast("已退出 B 站账号")
 }
 
@@ -1323,7 +1511,7 @@ func (a *App) loadLyricsForTrack(track bilibili.Track) {
 	a.lyricDoc = nil
 	a.lyricOffset = offset
 	a.dataMu.Unlock()
-	a.invalidate()
+	a.postBump(a.lyricsVer)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -1343,7 +1531,7 @@ func (a *App) loadLyricsForTrack(track bilibili.Track) {
 			a.lyricDoc = doc
 		}
 		a.dataMu.Unlock()
-		a.invalidate()
+		a.postBump(a.lyricsVer)
 	}()
 }
 
@@ -1359,6 +1547,7 @@ func (a *App) AdjustLyricOffset(delta float64) {
 	off := a.lyricOffset
 	a.dataMu.Unlock()
 	_ = a.store.SetLyricOffset(key, off)
+	bumpSig(a.lyricsVer)
 	a.showToast(fmt.Sprintf("歌词偏移已调整为 %+.1f 秒", off))
 }
 
@@ -1373,24 +1562,27 @@ func (a *App) SwitchToBilibiliSubtitle() {
 	a.dataMu.Lock()
 	a.lyricLoading = true
 	a.dataMu.Unlock()
-	a.invalidate()
+	bumpSig(a.lyricsVer)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		doc, err := a.lyrics.FetchBilibiliSubtitle(ctx, track.BVID, track.CID)
+		var toast string
 		a.dataMu.Lock()
 		if a.lyricTrackKey == key {
 			a.lyricLoading = false
 			if err == nil && doc != nil && len(doc.Lines) > 0 {
 				a.lyricDoc = doc
 			} else {
-				a.toastMsg = "该视频没有可用的 B 站自带字幕"
-				a.toastUntil = time.Now().Add(2500 * time.Millisecond)
+				toast = "该视频没有可用的 B 站自带字幕"
 			}
 		}
 		a.dataMu.Unlock()
-		a.invalidate()
+		a.postBump(a.lyricsVer)
+		if toast != "" {
+			a.showToast(toast)
+		}
 	}()
 }
 
@@ -1404,9 +1596,9 @@ func (a *App) SearchLyricCandidates(keyword string) {
 	a.lyricSearching = true
 	a.lyricCandidates = nil
 	a.dataMu.Unlock()
-	a.invalidate()
+	bumpSig(a.lyricsVer)
 
-	neteaseOnly := a.lyricModalNetEaseOnly
+	neteaseOnly := a.lyricModalNetEaseOnly.Peek()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -1420,7 +1612,7 @@ func (a *App) SearchLyricCandidates(keyword string) {
 		a.lyricSearching = false
 		a.lyricCandidates = cands
 		a.dataMu.Unlock()
-		a.invalidate()
+		a.postBump(a.lyricsVer)
 	}()
 }
 
@@ -1439,9 +1631,9 @@ func cleanLyricQuery(tr bilibili.Track) string {
 
 // ApplyLyricCandidate 应用用户手动选择的歌曲/歌词候选（命中网易云时自动持久化绑定，供歌词与评论共用）。
 func (a *App) ApplyLyricCandidate(cand lyrics.Candidate) {
-	fromComments := a.lyricModalNetEaseOnly
-	a.lyricModalOpen = false
-	a.lyricModalNetEaseOnly = false
+	fromComments := a.lyricModalNetEaseOnly.Peek()
+	a.lyricModalOpen.Set(false)
+	a.lyricModalNetEaseOnly.Set(false)
 
 	snap := a.player.Snapshot()
 	a.dataMu.Lock()
@@ -1453,7 +1645,7 @@ func (a *App) ApplyLyricCandidate(cand lyrics.Candidate) {
 		a.lyricLoading = true
 	}
 	a.dataMu.Unlock()
-	a.invalidate()
+	bumpSig(a.lyricsVer)
 
 	// 若选中了网易云歌曲，持久化绑定到当前曲目（并随 WebDAV 同步），使歌词与网易云评论共享同一准确绑定。
 	if cand.Source == "网易云音乐" && strings.TrimSpace(cand.ID) != "" && key != "" {
@@ -1475,6 +1667,7 @@ func (a *App) ApplyLyricCandidate(cand lyrics.Candidate) {
 			sort := a.commentSort
 			visible := a.commentVisible || fromComments
 			a.dataMu.Unlock()
+			bumpSig(a.commentsVer)
 			if visible {
 				a.loadCommentsForTrack(*snap.Track, comments.SourceNetEase, sort, true)
 			}
@@ -1496,7 +1689,7 @@ func (a *App) ApplyLyricCandidate(cand lyrics.Candidate) {
 				a.lyricDoc = doc
 			}
 			a.dataMu.Unlock()
-			a.invalidate()
+			a.postBump(a.lyricsVer)
 		}()
 		return
 	}
@@ -1505,33 +1698,42 @@ func (a *App) ApplyLyricCandidate(cand lyrics.Candidate) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		doc, err := a.lyrics.LoadCandidate(ctx, cand)
+		var toast string
 		a.dataMu.Lock()
 		if a.lyricTrackKey == key {
 			a.lyricLoading = false
 			if err == nil && doc != nil {
 				a.lyricDoc = doc
 				if len(doc.Lines) > 0 {
-					a.toastMsg = "已切换歌词：" + cand.Title
-					a.toastUntil = time.Now().Add(2200 * time.Millisecond)
+					toast = "已切换歌词：" + cand.Title
 				} else {
-					a.toastMsg = "该版本暂无滚动歌词，可换选其他候选"
-					a.toastUntil = time.Now().Add(2600 * time.Millisecond)
+					toast = "该版本暂无滚动歌词，可换选其他候选"
 				}
 			}
 		}
 		a.dataMu.Unlock()
-		a.invalidate()
+		a.postBump(a.lyricsVer)
+		if toast != "" {
+			a.showToast(toast)
+		}
 	}()
 }
 
-func (a *App) getCover(rawURL string) (*ui.Bitmap, ui.Color) {
+// coverBitmap 响应式读取封面位图（自动订阅 coverVer 信号）。
+func (a *App) coverBitmap(rawURL string) *ui.Bitmap {
+	_ = a.coverVer.Get()
+	bmp, _ := a.getCover(rawURL)
+	return bmp
+}
+
+func (a *App) getCover(rawURL string) (*ui.Bitmap, s.Color) {
 	bmp, _, accent := a.getCoverFull(rawURL)
 	return bmp, accent
 }
 
-func (a *App) getCoverFull(rawURL string) (*ui.Bitmap, *ui.Bitmap, ui.Color) {
+func (a *App) getCoverFull(rawURL string) (*ui.Bitmap, *ui.Bitmap, s.Color) {
 	if rawURL == "" {
-		return nil, nil, ui.Hex("#2a2a30")
+		return nil, nil, s.Hex("#2a2a30")
 	}
 	a.coverMu.RLock()
 	if item, ok := a.covers[rawURL]; ok {
@@ -1544,7 +1746,7 @@ func (a *App) getCoverFull(rawURL string) (*ui.Bitmap, *ui.Bitmap, ui.Color) {
 	if !loading && !a.isHeadless {
 		a.ensureCover(rawURL, "")
 	}
-	return nil, nil, ui.Hex("#2a2a30")
+	return nil, nil, s.Hex("#2a2a30")
 }
 
 func (a *App) ensureCover(rawURL string, artworkTrackKey string) {
@@ -1623,6 +1825,6 @@ func (a *App) ensureCover(rawURL string, artworkTrackKey string) {
 		if artworkTrackKey != "" {
 			a.player.SetArtwork(artworkTrackKey, data)
 		}
-		a.invalidate()
+		a.postBump(a.coverVer)
 	}()
 }

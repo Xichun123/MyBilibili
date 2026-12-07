@@ -110,9 +110,9 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 
 	t.Run("DesktopManualCheckModalAndDownloadFallback", func(t *testing.T) {
 		a := newTestApp(t, "darwin")
-		a.darkMode = false
-		a.themePref = "light"
-		a.page = PageSettings
+		a.darkMode.Set(false)
+		a.themePref.Set("light")
+		a.page.Set(PageSettings)
 
 		var openedURL string
 		a.openExternalFn = func(u string) error {
@@ -174,6 +174,7 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 		if a.store.IgnoredUpdateVersion() != "0.0.3" {
 			t.Fatalf("expected ignored version persisted")
 		}
+		assertCleanReactivity(t, tt)
 	})
 
 	t.Run("DesktopNativeSelfInstallAndRestart", func(t *testing.T) {
@@ -200,6 +201,7 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 		a.updateInfo = info
 		a.updateModalOpen = true
 		a.dataMu.Unlock()
+		a.notifyUpdateState()
 
 		tt := ui.NewTester(a.View, 1220, 820)
 		tt.Frame()
@@ -223,8 +225,8 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 
 	t.Run("MobileUpdateSubPageAPKDownload", func(t *testing.T) {
 		a := newTestApp(t, "android")
-		a.page = PageSettings
-		a.mobileSettingsSub = "update"
+		a.page.Set(PageSettings)
+		a.mobileSettingsSub.Set("update")
 		var openedURL string
 		a.openExternalFn = func(u string) error {
 			openedURL = u
@@ -248,6 +250,7 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 		if openedURL != "https://dl.example/mybilibili-0.0.3-android-arm64.apk" {
 			t.Fatalf("unexpected android download URL: %q", openedURL)
 		}
+		assertCleanReactivity(t, tt)
 	})
 
 	t.Run("TrayMenuUpdateItemReflectsState", func(t *testing.T) {
@@ -298,12 +301,13 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 		}
 		exportShots := func(prefix string, dark bool) {
 			a := newTestApp(t, "darwin")
-			a.darkMode = dark
-			a.themePref = "light"
+			a.darkMode.Set(dark)
 			if dark {
-				a.themePref = "dark"
+				a.themePref.Set("dark")
+			} else {
+				a.themePref.Set("light")
 			}
-			a.page = PageSettings
+			a.page.Set(PageSettings)
 			a.dataMu.Lock()
 			a.updateInfo = &updater.ReleaseInfo{
 				CurrentVersion: "0.0.2",
@@ -326,18 +330,19 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 			a.dataMu.Lock()
 			a.updateModalOpen = false
 			a.dataMu.Unlock()
+			a.notifyUpdateState()
 			tt.Frame()
 			// 滚动设置页到底部以展示软件更新卡片
-			tt.Scroll(700, 400, 0, 1200)
+			tt.Scroll(ui.Point{X: 700, Y: 400}, 0, 1200)
 			tt.Frame()
 			savePNG(tt, filepath.Join(dir, prefix+"-desk-settings.png"))
 
 			// 移动端更新二级页
 			m := newTestApp(t, "android")
-			m.darkMode = dark
-			m.themePref = a.themePref
-			m.page = PageSettings
-			m.mobileSettingsSub = "update"
+			m.darkMode.Set(dark)
+			m.themePref.Set(a.themePref.Peek())
+			m.page.Set(PageSettings)
+			m.mobileSettingsSub.Set("update")
 			m.dataMu.Lock()
 			m.updateInfo = &updater.ReleaseInfo{
 				CurrentVersion: "0.0.2",

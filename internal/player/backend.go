@@ -37,7 +37,7 @@ type AudioBackend interface {
 // VideoInstance 抽象跨平台硬件解码视频实例。
 // 桌面端封装 mygo/ui/video，Android 端封装 Media3 ExoPlayer + TextureView 原生视图。
 type VideoInstance interface {
-	Render(c *ui.Context) ui.Element
+	Render() ui.Element
 	Play()
 	Pause()
 	Close()

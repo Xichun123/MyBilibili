@@ -5,25 +5,8 @@ import (
 	"image/color"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 )
-
-func TestRubberband(t *testing.T) {
-	// 范围内保持 1:1 线性跟手
-	if got := rubberband(80, 0, 400, 160); got != 80 {
-		t.Fatalf("in-bounds rubberband = %v, want 80", got)
-	}
-	// 越过上边界（负值）应产生明显阻尼，绝不 1:1 撕裂
-	gotUp := rubberband(-120, 0, 400, 160)
-	if !(gotUp < 0 && gotUp > -60) {
-		t.Fatalf("upward rubberband(-120) = %v, want in (-60, 0)", gotUp)
-	}
-	// 越过下边界也应产生对称阻尼
-	gotDown := rubberband(520, 0, 400, 160)
-	if !(gotDown > 400 && gotDown < 460) {
-		t.Fatalf("downward rubberband(520) = %v, want in (400, 460)", gotDown)
-	}
-}
 
 func TestExtractDominantAccentAndBackdrop(t *testing.T) {
 	// 构造含大面积中性灰背景 + 高饱和珊瑚红主题区域的模拟封面
@@ -44,8 +27,8 @@ func TestExtractDominantAccentAndBackdrop(t *testing.T) {
 	}
 
 	topBg, footBg := backdropGradientColors(accent)
-	if topBg == (ui.Color{}) || footBg == (ui.Color{}) {
-		t.Fatalf("backdropGradientColors returned zero colors")
+	if !topBg.IsSet() || !footBg.IsSet() {
+		t.Fatalf("backdropGradientColors returned unset colors")
 	}
 	// 顶部色应比底部更亮，且整体保持深沉可读性
 	if int(topBg.R)+int(topBg.G)+int(topBg.B) <= int(footBg.R)+int(footBg.G)+int(footBg.B) {
@@ -53,8 +36,8 @@ func TestExtractDominantAccentAndBackdrop(t *testing.T) {
 	}
 
 	// 纯灰封面应回退为冷炭蓝黑渐变而非发雾死灰
-	grayTop, grayFoot := backdropGradientColors(ui.RGB(128, 128, 128))
-	if grayTop != ui.Hex("#20222B") || grayFoot != ui.Hex("#0B0B10") {
+	grayTop, grayFoot := backdropGradientColors(s.RGB(128, 128, 128))
+	if grayTop != s.Hex("#20222B") || grayFoot != s.Hex("#0B0B10") {
 		t.Fatalf("unexpected neutral fallback: top=%+v foot=%+v", grayTop, grayFoot)
 	}
 

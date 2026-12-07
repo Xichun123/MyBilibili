@@ -62,7 +62,7 @@ func TestAppViewNavigationAndPlaylistFlow(t *testing.T) {
 	if err := tt.Click("桌面悬浮歌词"); err != nil {
 		t.Fatalf("click desk lyrics switch: %v", err)
 	}
-	tt.Scroll(600, 400, 0, 640)
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 640)
 	tt.Frame()
 	if err := tt.Click("2 GB"); err != nil {
 		t.Fatalf("click 2 GB cache cap: %v", err)
@@ -77,6 +77,20 @@ func TestAppViewNavigationAndPlaylistFlow(t *testing.T) {
 	}
 	if !tt.HasText("尚未登录 B 站账号") {
 		t.Fatalf("expected login prompt on BiliFolders page")
+	}
+	assertCleanReactivity(t, tt)
+}
+
+func assertCleanReactivity(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Errorf("unexpected untracked signal reads:\n%v", got)
+	}
+	if got := tt.StaticEffects(); len(got) > 0 {
+		t.Errorf("unexpected static effects:\n%v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Errorf("unexpected owned writes:\n%v", got)
 	}
 }
 
@@ -183,4 +197,5 @@ func TestMobileViewportNavigationAndBackFlow(t *testing.T) {
 	if !tt.HasText("发现音乐") {
 		t.Fatalf("expected KeyBack from Settings to return to Discover, got texts: %q", tt.Texts())
 	}
+	assertCleanReactivity(t, tt)
 }

@@ -34,6 +34,7 @@ MyBilibili 是一款基于 Go 与 MyGo (`github.com/egoist/mygo`) 打造的原�
 
 ## 常用命令与验收标准
 
+- 响应式静态检查：`go tool mygo vet .`
 - 单元测试：`go test ./...`
 - 真实接口与流媒体联调测试：`MYBILI_LIVE=1 go test -v ./internal/bilibili ./internal/dashhls ./internal/player ./internal/lyrics`
 - 开发运行：`go tool mygo dev`

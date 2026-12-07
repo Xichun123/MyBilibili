@@ -14,6 +14,7 @@ import (
 	_ "github.com/egoist/mygo/audio/aac"
 	_ "github.com/egoist/mygo/audio/flac"
 	_ "github.com/egoist/mygo/audio/mp4"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/video"
 
@@ -107,8 +108,8 @@ func (DesktopVideoOpener) OpenURL(url string) (VideoInstance, error) {
 	return &desktopVideoInstance{vp: vp}, nil
 }
 
-func (d *desktopVideoInstance) Render(c *ui.Context) ui.Element {
-	return ui.Video(c, d.vp).Fill().Fit(ui.Contain)
+func (d *desktopVideoInstance) Render() ui.Element {
+	return ui.Video(d.vp).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill))
 }
 func (d *desktopVideoInstance) Play()                  { d.vp.Play() }
 func (d *desktopVideoInstance) Pause()                 { d.vp.Pause() }
