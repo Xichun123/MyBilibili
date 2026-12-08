@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/loading"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
@@ -660,37 +661,180 @@ func (a *App) renderMobileMainContent() {
 	ui.DynamicOn(scrollKey.Get, func(key string) {
 		page := a.page.Peek()
 
-		scroll := ui.ScrollView().Key(key).Style(style.Width(style.Fill), style.Height(style.Fill))
-		if page == PageDiscover {
-			scroll.PullToRefresh(a.discoverRefreshing, func() {
-				go a.RefreshDiscover()
+		renderScroll := func(blockOuterPress bool) {
+			scroll := ui.ScrollView().Key(key).Style(style.Width(style.Fill), style.Height(style.Fill))
+			if blockOuterPress {
+				// 防止触摸停顿超过 pressDelay 后落到外层 PullToRefresh 容器的 OnPointer，
+				// 导致向上滚动或非顶部拖动被外层 DragAxis 截获。
+				scroll.OnPress(func(bool) {})
+			}
+			scroll.Children(func() {
+				ui.Column().Style(
+					style.Width(style.Fill),
+					style.Padding(func() style.Edges {
+						bot := float32(24)
+						if hasTrack.Get() {
+							bot = 96
+						}
+						return style.Edges{Top: topPad, Right: padH, Bottom: bot, Left: padH}
+					}),
+					style.Gap(14),
+				).Children(func() {
+					switch page {
+					case PageDiscover:
+						a.renderMobileDiscoverPage(padH)
+					case PageSearch:
+						a.renderMobileSearchPage()
+					case PageVideoDetail:
+						a.renderMobileVideoDetailPage()
+					case PageSettings:
+						a.renderMobileSettingsPage()
+					default:
+						a.renderMobileLibraryPage()
+					}
+				})
 			})
 		}
 
-		scroll.Children(func() {
-			ui.Column().Style(
-				style.Width(style.Fill),
-				style.Padding(func() style.Edges {
-					bot := float32(24)
-					if hasTrack.Get() {
-						bot = 84
-					}
-					return style.Edges{Top: topPad, Right: padH, Bottom: bot, Left: padH}
-				}),
-				style.Gap(14),
-			).Children(func() {
-				switch page {
-				case PageDiscover:
-					a.renderMobileDiscoverPage(padH)
-				case PageSearch:
-					a.renderMobileSearchPage()
-				case PageVideoDetail:
-					a.renderMobileVideoDetailPage()
-				case PageSettings:
-					a.renderMobileSettingsPage()
-				default:
-					a.renderMobileLibraryPage()
+		if page == PageDiscover {
+			a.renderMobileDiscoverPullToRefresh(key, func() { renderScroll(true) })
+			return
+		}
+		renderScroll(false)
+	})
+}
+
+// renderMobileDiscoverPullToRefresh 为发现页提供基于外层 DragAxis 的顶部下拉刷新，
+// 替代直接挂载在 ScrollView 上的框架 PullToRefresh（规避 MyGo Android 下 PullToRefresh
+// 在底部越界时跳过 0.25x 阻尼导致整屏剧烈拉伸与回弹抖动的问题）。
+func (a *App) renderMobileDiscoverPullToRefresh(key string, content func()) {
+	const (
+		pullTrigger float32 = 56
+		pullMax     float32 = 96
+	)
+	pullAnim := ui.NewAnimated(float32(0), ui.Animation{Spring: vaulSheetSpring})
+	pullVisible := ui.NewMemo(func() bool {
+		return pullAnim.Get() > 2 || a.discoverRefreshing.Get()
+	})
+	pullReady := ui.NewMemo(func() bool {
+		return pullAnim.Get() >= pullTrigger
+	})
+	var pressing bool
+	var pressY, pulled float32
+
+	ui.Watch(a.discoverRefreshing.Get, func(refreshing, _ bool) {
+		if pressing {
+			return
+		}
+		if refreshing {
+			pullAnim.Set(pullTrigger)
+		} else {
+			pullAnim.Set(0)
+		}
+	})
+
+	wrap := ui.Box().Key(key + "-ptr").DragAxis(style.Vertical).Style(
+		style.Width(style.Fill),
+		style.Height(style.Fill),
+		style.Overflow(style.Clip),
+	)
+	wrap.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				pressing = true
+				pressY = ev.Y
+				pulled = 0
+			}
+		case ui.PointerMove:
+			if !pressing {
+				return
+			}
+			dy := ev.Y - pressY
+			if dy <= 0 {
+				pulled = 0
+				if !a.discoverRefreshing.Peek() {
+					pullAnim.Jump(0)
 				}
+				return
+			}
+			pulled = ui.Rubberband(dy*0.55, 0, pullMax, 72)
+			pullAnim.Jump(pulled)
+		case ui.PointerRelease:
+			if !pressing {
+				return
+			}
+			pressing = false
+			if pulled >= pullTrigger && !a.discoverRefreshing.Peek() {
+				if runtime.GOOS == "android" || runtime.GOOS == "ios" {
+					mygo.Haptics.Selection()
+				}
+				a.discoverRefreshing.Set(true)
+				pullAnim.Set(pullTrigger)
+				go a.RefreshDiscover()
+			} else if a.discoverRefreshing.Peek() {
+				pullAnim.Set(pullTrigger)
+			} else {
+				pullAnim.Set(0)
+			}
+			pulled = 0
+		case ui.PointerCancel:
+			if !pressing {
+				return
+			}
+			pressing = false
+			pulled = 0
+			if a.discoverRefreshing.Peek() {
+				pullAnim.Set(pullTrigger)
+			} else {
+				pullAnim.Set(0)
+			}
+		}
+	})
+
+	wrap.Children(func() {
+		content()
+		ui.Show(pullVisible.Get, func() {
+			ui.Row().Style(
+				style.Position(style.Absolute),
+				style.Top(0),
+				style.Left(0),
+				style.Right(0),
+				style.Justify(style.Center),
+				ui.LivePose(func() style.Transform {
+					y := pullAnim.Get()
+					if a.discoverRefreshing.Get() && y < pullTrigger {
+						y = pullTrigger
+					}
+					return style.Transform{Y: y - 40}
+				}),
+			).PassThrough(true).Children(func() {
+				ui.Dynamic(func() {
+					mp := a.mobilePalette()
+					refreshing := a.discoverRefreshing.Get()
+					ready := pullReady.Get()
+					ui.Box().Style(
+						style.Width(36),
+						style.Height(36),
+						style.Radius(18),
+						style.Background(mp.Surface),
+						style.BorderWidth(0.5),
+						style.BorderColor(mp.Hairline),
+						style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Color: style.RGBA(0, 0, 0, 0.22)}),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+					).Children(func() {
+						if refreshing {
+							loading.Arc(loading.Options{Size: 16, Color: mp.Accent})
+						} else {
+							fg := mp.TextSub
+							if ready {
+								fg = mp.Accent
+							}
+							ui.Icon(iconRefresh).Style(style.Width(16), style.Height(16), style.TextColor(fg))
+						}
+					})
+				})
 			})
 		})
 	})

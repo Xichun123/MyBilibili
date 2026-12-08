@@ -243,6 +243,114 @@ func TestDiscoverTabsAndRefreshWorkflows(t *testing.T) {
 		}
 		assertCleanReactivity(t, tt)
 	})
+
+	t.Run("MobileDiscoverTouchPullToRefreshAndBottomSwipe", func(t *testing.T) {
+		a, fp := newTestDiscoverApp(t, false)
+		// 生成足够多曲目确保移动端发现页可滚动到底部
+		var manyTracks []bilibili.Track
+		for i := 1; i <= 16; i++ {
+			manyTracks = append(manyTracks, bilibili.Track{
+				BVID:     fmt.Sprintf("BV1mob%02d", i),
+				CID:      int64(100 + i),
+				Title:    fmt.Sprintf("移动端测试曲目%02d", i),
+				Artist:   "测试歌手",
+				Duration: 210,
+			})
+		}
+		a.dataMu.Lock()
+		a.discoverTabs[DiscoverTabHot] = discoverTabState{
+			tracks: manyTracks,
+			page:   1,
+			loaded: true,
+		}
+		a.dataMu.Unlock()
+
+		tt := ui.NewTester(a.View, 390, 844)
+		tt.Frame()
+		firstBefore, ok := tt.Find("移动端测试曲目01")
+		if !ok {
+			t.Fatalf("expected first mobile discover track visible")
+		}
+
+		// 1) 在空白处停顿超过 pressDelay (100ms) 后向上拖动，应正常滚动而不是被外层下拉刷新截获
+		tt.FingerDown(ui.Point{X: 195, Y: 520})
+		tt.Advance(140 * time.Millisecond)
+		tt.Frame()
+		tt.FingerMove(ui.Point{X: 195, Y: 480})
+		tt.Advance(16 * time.Millisecond)
+		tt.FingerMove(ui.Point{X: 195, Y: 220})
+		tt.Advance(16 * time.Millisecond)
+		tt.FingerUp(ui.Point{X: 195, Y: 220})
+		tt.Advance(500 * time.Millisecond)
+		tt.Frame()
+
+		if firstAfter, ok := tt.Find("移动端测试曲目01"); ok && firstAfter.Y >= firstBefore.Y-20 {
+			t.Fatalf("expected upward touch drag after hold to scroll list, beforeY=%.1f afterY=%.1f", firstBefore.Y, firstAfter.Y)
+		}
+		fp.mu.Lock()
+		callsAfterScroll := len(fp.hotPages)
+		fp.mu.Unlock()
+		if callsAfterScroll != 0 {
+			t.Fatalf("upward scroll must not trigger refresh, got %d calls", callsAfterScroll)
+		}
+
+		// 2) 连续向上滑到底部再向上划一次，不应触发刷新且保持响应式纯净
+		for i := 0; i < 6; i++ {
+			tt.FingerDown(ui.Point{X: 195, Y: 620})
+			tt.Advance(16 * time.Millisecond)
+			tt.FingerMove(ui.Point{X: 195, Y: 180})
+			tt.Advance(16 * time.Millisecond)
+			tt.FingerUp(ui.Point{X: 195, Y: 180})
+			tt.Advance(400 * time.Millisecond)
+			tt.Frame()
+		}
+		fp.mu.Lock()
+		callsAtBottom := len(fp.hotPages)
+		fp.mu.Unlock()
+		if callsAtBottom != 0 {
+			t.Fatalf("bottom overscroll swipe must not trigger refresh, got %d calls", callsAtBottom)
+		}
+
+		// 3) 滚回顶部后下拉超过阈值，应触发 RefreshDiscover 换下一批
+		for i := 0; i < 12; i++ {
+			tt.Scroll(ui.Point{X: 195, Y: 400}, 0, -500)
+			tt.Frame()
+		}
+		if firstTop, ok := tt.Find("移动端测试曲目01"); !ok || firstTop.Y < firstBefore.Y-2 {
+			t.Fatalf("expected scrolled back to top before pull test, ok=%v topY=%.1f wantY=%.1f", ok, firstTop.Y, firstBefore.Y)
+		}
+		fp.mu.Lock()
+		callsBeforePull := len(fp.hotPages)
+		fp.mu.Unlock()
+		if callsBeforePull != 0 {
+			t.Fatalf("scrolling back to top must not trigger refresh, got %d calls", callsBeforePull)
+		}
+
+		// 在顶部执行一次标准下拉刷新手势
+		tt.FingerDown(ui.Point{X: 195, Y: 260})
+		tt.Advance(16 * time.Millisecond)
+		tt.FingerMove(ui.Point{X: 195, Y: 300})
+		tt.Advance(16 * time.Millisecond)
+		tt.FingerMove(ui.Point{X: 195, Y: 480})
+		tt.Advance(16 * time.Millisecond)
+		tt.FingerMove(ui.Point{X: 195, Y: 620})
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+		tt.FingerUp(ui.Point{X: 195, Y: 620})
+
+		waitCondition(t, 2*time.Second, func() bool {
+			st := a.discoverSnapshot(DiscoverTabHot)
+			return !st.loading && st.page == 2
+		})
+		for i := 0; i < 20; i++ {
+			tt.Advance(25 * time.Millisecond)
+			tt.Frame()
+		}
+		if !tt.HasText("热歌第2批A") {
+			t.Fatalf("expected page 2 hot rank after top pull-to-refresh, texts=%q", tt.Texts())
+		}
+		assertCleanReactivity(t, tt)
+	})
 }
 
 func TestDeskSpringSegmentedEqualColumnsAndCenteredPill(t *testing.T) {
