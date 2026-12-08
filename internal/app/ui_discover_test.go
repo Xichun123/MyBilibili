@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"mybilibili/internal/bilibili"
@@ -242,4 +243,97 @@ func TestDiscoverTabsAndRefreshWorkflows(t *testing.T) {
 		}
 		assertCleanReactivity(t, tt)
 	})
+}
+
+func TestDeskSpringSegmentedEqualColumnsAndCenteredPill(t *testing.T) {
+	cases := []struct {
+		name  string
+		width float32 // 0 表示自适应宽度（auto），>0 表示显式定宽
+	}{
+		{name: "AutoWidthUnequalLabels", width: 0},
+		{name: "FixedWidthUnequalLabels", width: 360},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			active := ui.NewSignal(0)
+			pal := paletteFor(false)
+			labels := []string{"猜你喜欢", "热歌榜", "新歌速递", "音乐区"}
+			tt := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16), style.Align(style.Start), style.Background(pal.Canvas)).Children(func() {
+					seg := deskSpringSegmented("seg-eq", labels, active.Get, func() Palette { return pal }, false, func(i int) {
+						active.Set(i)
+					})
+					if tc.width > 0 {
+						seg.Style(style.Width(tc.width))
+					}
+				})
+			}, 600, 120)
+			tt.Frame()
+
+			var rects [4]ui.Rect
+			for i, lbl := range labels {
+				r, ok := tt.Find(lbl)
+				if !ok {
+					t.Fatalf("segment %q not found", lbl)
+				}
+				rects[i] = r
+			}
+
+			// 所有分段宽度必须一致，且连续贴合，从而与 track.Draw 按 segW=innerW/n 绘制的胶囊和分隔线严格对齐。
+			w0 := rects[0].W
+			for i := 1; i < len(rects); i++ {
+				if diff := rects[i].W - w0; diff < -0.5 || diff > 0.5 {
+					t.Fatalf("unequal segment widths: seg[0](%q)=%.2f vs seg[%d](%q)=%.2f (all=%+v)",
+						labels[0], w0, i, labels[i], rects[i].W, rects)
+				}
+				wantX := rects[0].X + float32(i)*w0
+				if diff := rects[i].X - wantX; diff < -0.5 || diff > 0.5 {
+					t.Fatalf("misaligned segment[%d] (%q): X=%.2f want=%.2f (all=%+v)",
+						i, labels[i], rects[i].X, wantX, rects)
+				}
+			}
+
+			// 像素级验证：分别选中「猜你喜欢」和「热歌榜」时，白色激活胶囊的左右边界与目标按钮边界重合。
+			for _, targetIdx := range []int{0, 1} {
+				active.Set(targetIdx)
+				for step := 0; step < 30; step++ {
+					tt.Advance(25 * time.Millisecond)
+					tt.Frame()
+				}
+				img := tt.Image()
+				b := img.Bounds()
+				sampleY := int(rects[targetIdx].Y + 4)
+				// 仅在轨道内部区域 [rects[0].X-2, rects[3].X+rects[3].W+2] 扫描纯白激活胶囊像素
+				scanL := max(b.Min.X, int(rects[0].X)-2)
+				scanR := min(b.Max.X, int(rects[len(rects)-1].X+rects[len(rects)-1].W)+2)
+				minX, maxX := scanR, scanL
+				for x := scanL; x < scanR; x++ {
+					r, g, bl, _ := img.At(x, sampleY).RGBA()
+					if r>>8 >= 252 && g>>8 >= 252 && bl>>8 >= 252 {
+						if x < minX {
+							minX = x
+						}
+						if x > maxX {
+							maxX = x
+						}
+					}
+				}
+				wantL := int(rects[targetIdx].X)
+				wantR := int(rects[targetIdx].X + rects[targetIdx].W)
+				if minX > maxX || absInt(minX-wantL) > 2 || absInt(maxX-wantR) > 2 {
+					t.Fatalf("active=%d (%q) white pill pixels [%d..%d] misaligned with button [%d..%d]",
+						targetIdx, labels[targetIdx], minX, maxX, wantL, wantR)
+				}
+			}
+			assertCleanReactivity(t, tt)
+		})
+	}
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }

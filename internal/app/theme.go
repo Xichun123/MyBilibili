@@ -597,7 +597,10 @@ func deskSpringSegmented(
 	at := ui.AnimateTo(func() float32 { return float32(clampIdx()) }, segPillSpring)
 
 	var curPal Palette
-	track := ui.Row().Key(keyPrefix+"-track").Style(
+	// 使用等列宽 Grid（repeat(n, 1fr)）代替 Flex Row，保证自适应宽度下各分段也严格等宽，
+	// 避免字数不等时按钮实际边界与按 innerW/n 绘制的选中胶囊及分隔线错位。
+	track := ui.Box().Key(keyPrefix+"-track").Style(
+		style.Columns(style.Repeat(n, style.Fr(1))),
 		style.Height(34),
 		style.Padding(3),
 		style.Radius(10),
@@ -658,8 +661,7 @@ func deskSpringSegmented(
 			isActive := func() bool { return clampIdx() == idx }
 			seg := ui.ButtonBase().Key(fmt.Sprintf("%s-%d", keyPrefix, idx)).
 				Style(
-					style.Grow(1),
-					style.Basis(0),
+					style.Width(style.Fill),
 					style.Height(style.Fill),
 					style.Padding(0, 12),
 					style.Radius(7.5),
