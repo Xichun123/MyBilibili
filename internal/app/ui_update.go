@@ -69,7 +69,7 @@ func (a *App) notifyUpdateState() {
 	})
 }
 
-// ToggleAutoCheckUpdate 切换启动时静默检查更新并持久化。
+// ToggleAutoCheckUpdate 切换启动时自动检查更新并持久化。
 func (a *App) ToggleAutoCheckUpdate() {
 	a.dataMu.Lock()
 	next := !a.autoCheckUpdate
@@ -84,7 +84,11 @@ func (a *App) ToggleAutoCheckUpdate() {
 	}
 }
 
-// CheckForUpdates 向 GitHub 检查最新版本（silent=true 用于启动静默检查，不打扰用户）。
+// CheckForUpdates 检查最新版本。
+// silent=true 用于启动自动检查：发现未忽略的新版本时直接弹出居中更新弹窗（桌面与移动端一致），
+// 已忽略的版本、已是最新、尚无正式版本或请求失败时均保持静默，不弹窗也不发提示。
+// silent=false 为用户手动检查：清除该版本的忽略标记并弹出更新窗口，其余结果以提示告知。
+// 移动端若用户正停留在「设置 → 软件更新」二级页，页面内已有完整更新卡片，不再叠加弹窗。
 func (a *App) CheckForUpdates(silent bool) {
 	if a.updaterSvc == nil {
 		return
@@ -135,9 +139,8 @@ func (a *App) CheckForUpdates(silent bool) {
 		case info != nil && info.HasUpdate:
 			a.updateStatusText = "发现新版本 " + info.LatestVersion
 			if silent {
-				if info.LatestVersion != ignored {
-					toast = "发现新版本 " + info.LatestVersion + "，可在设置中查看更新"
-				}
+				// 启动自动检查：未被忽略的新版本直接弹窗提示；已忽略的版本保持静默。
+				openModal = info.LatestVersion != ignored
 			} else {
 				// 手动点击检查时，如果用户此前忽略过该版本，也明确展示给用户
 				if ignored == info.LatestVersion {
@@ -157,10 +160,10 @@ func (a *App) CheckForUpdates(silent bool) {
 				toast = "当前已是最新版本"
 			}
 		}
-		shouldOpen := openModal && runtime.GOOS != "android" && runtime.GOOS != "ios"
 		// 先投递主线程刷新信号再清除 checking，保证等待检查完成的调用方紧接渲染即可见到最新状态。
+		// updateInfo 已在此前写入，主线程回调中再打开弹窗即可保证弹窗渲染时数据就绪。
 		a.postMain(func() {
-			if shouldOpen {
+			if openModal && !a.peekOnMobileUpdateSubPage() {
 				a.updateModalOpen.Set(true)
 			}
 			bumpSig(a.updateVer)
@@ -299,7 +302,7 @@ func (a *App) openExternalURL(rawURL, okToast string) {
 	}
 }
 
-// IgnoreCurrentUpdate 忽略当前检测到的新版本提醒（静默检查不再提示该版本）。
+// IgnoreCurrentUpdate 忽略当前检测到的新版本提醒（启动自动检查不再弹窗提示该版本）。
 func (a *App) IgnoreCurrentUpdate() {
 	a.dataMu.Lock()
 	var ver string
@@ -316,6 +319,23 @@ func (a *App) IgnoreCurrentUpdate() {
 		_ = a.store.SetIgnoredUpdateVersion(ver)
 		a.showToast("已忽略版本 " + ver + " 的提醒")
 	}
+}
+
+// peekOnMobileUpdateSubPage 判断当前是否处于移动布局下的「设置 → 软件更新」二级页（须在主线程调用）。
+func (a *App) peekOnMobileUpdateSubPage() bool {
+	if a.page.Peek() != PageSettings || a.mobileSettingsSub.Peek() != "update" {
+		return false
+	}
+	if runtime.GOOS == "android" || runtime.GOOS == "ios" {
+		return true
+	}
+	a.winMu.RLock()
+	var ctx *ui.Context
+	if n := len(a.uiCtxs); n > 0 {
+		ctx = a.uiCtxs[n-1]
+	}
+	a.winMu.RUnlock()
+	return ctx != nil && peekMobileLayout(ctx)
 }
 
 func (a *App) openUpdateModal() {
@@ -435,7 +455,7 @@ func (a *App) renderDesktopUpdateSettingsCard() {
 				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(16)).Children(func() {
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Text("启动时自动检查更新").Style(style.FontSize(14), style.FontWeight(600), style.TextColor(pal.Text))
-						ui.Text("启动后在后台静默检查新版本，仅在发现未忽略的新版本时轻提示").
+						ui.Text("启动后在后台检查新版本，发现未忽略的新版本时弹窗提示").
 							Style(style.FontSize(12), style.TextColor(pal.TextMuted))
 					})
 					deskSwitch(func() bool {
@@ -600,6 +620,164 @@ func (a *App) renderDesktopUpdateModal() {
 	})
 }
 
+// renderMobileUpdateModal 移动端更新提示居中弹窗：版本对比、更新日志与一键下载/升级（基于原生 DialogBase，自带遮罩、焦点锁定与退场动效）。
+func (a *App) renderMobileUpdateModal() {
+	c := ui.Current()
+	ui.DialogBase(a.updateModalOpen, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.56)))
+
+		panelAttrs := []style.Attr{
+			style.Width(func() style.Length {
+				winW := c.Size().Get().Width
+				if winW <= 0 {
+					winW = 390
+				}
+				return style.Px(max(float32(280), min(float32(340), winW-36)))
+			}),
+			style.Padding(20),
+			style.Gap(14),
+			style.Radius(20),
+			style.Background(func() style.Color { return a.mobilePalette().Surface }),
+			// 深色主题下卡片与压暗遮罩明度接近，补一圈极淡描边保证浮层边界清晰
+			style.BorderWidth(0.5),
+			style.BorderColor(func() style.Color {
+				if a.darkMode.Get() {
+					return style.RGBA(255, 255, 255, 0.10)
+				}
+				return a.mobilePalette().Hairline
+			}),
+			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: -6, Color: style.RGBA(0, 0, 0, 0.36)}),
+		}
+		if !a.isHeadless {
+			panelAttrs = append(panelAttrs,
+				style.Enter(style.Y(12), style.Scale(0.94), style.Opacity(0.4)),
+				style.Exit(style.Y(8), style.Scale(0.95), style.Opacity(0)),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}, Pose: true, Opacity: true}),
+			)
+		}
+		panel.Key("mob-upd-card").Style(panelAttrs...)
+
+		ui.Dynamic(func() {
+			_ = a.updateVer.Get()
+			mp := a.mobilePalette()
+			st := a.snapshotUpdate()
+			if st.info == nil {
+				return
+			}
+			info := st.info
+
+			// 顶部图标 + 标题 + 版本对比 + 关闭按钮
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(12)).Children(func() {
+				ui.Box().Style(style.Width(40), style.Height(40), style.Radius(12), style.Background(mp.AccentSoft), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+					ui.Icon(iconDownload).Style(style.Width(19), style.Height(19), style.TextColor(mp.Accent))
+				})
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+					title := "发现新版本"
+					if st.readyToRestart {
+						title = "新版本已准备就绪"
+					}
+					ui.Text(title).Style(style.FontSize(17), style.FontWeight(700), style.TextColor(mp.Text))
+					meta := fmt.Sprintf("%s → %s", nonEmptyStr(info.CurrentVersion, "当前"), info.LatestVersion)
+					if !info.PublishedAt.IsZero() {
+						meta += " · " + info.PublishedAt.Local().Format("2006-01-02")
+					}
+					ui.Text(meta).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(mp.TextSub), style.SingleLine(true))
+				})
+				mobCircleIconBtn(iconClose, 14, 30, mp.TextSub, mp.SurfaceRaised, "关闭").Key("mob-upd-close").Style(style.NoShrink(true)).OnClick(func() {
+					a.closeUpdateModal()
+				})
+			})
+
+			// 安装包信息或更新方式说明
+			modeDesc := "可前往发布页获取适合当前设备的安装包"
+			switch {
+			case info.CanSelfInstall:
+				modeDesc = "支持应用内自动验签下载，完成后一键重启升级"
+			case info.AssetName != "":
+				modeDesc = info.AssetName
+				if info.AssetSize > 0 {
+					modeDesc += " · " + formatBytes(info.AssetSize)
+				}
+			}
+			ui.Text(modeDesc).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(mp.TextMuted), style.SingleLine(true))
+
+			// 更新日志滚动区
+			notes := strings.TrimSpace(info.ReleaseNotes)
+			if notes == "" {
+				notes = "本次更新包含体验优化与问题修复，可前往发布页查看完整说明。"
+			}
+			ui.Box().Style(style.Width(style.Fill), style.Radius(12), style.Background(mp.SurfaceRaised), style.Padding(12)).Children(func() {
+				ui.ScrollView().Key("mob-upd-notes").Style(style.Width(style.Fill), style.MaxHeight(200)).Children(func() {
+					ui.Text(notes).Style(style.FontSize(13), style.LineHeight(1.5), style.TextColor(mp.TextSub))
+				})
+			})
+
+			// 下载进度或错误状态
+			if st.installing {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+					frac := float32(0.35)
+					if st.progress >= 0 {
+						frac = float32(min(1, max(0, st.progress)))
+					}
+					ui.Box().Style(style.Width(style.Fill), style.Height(6), style.Radius(3), style.Background(mp.Text.Alpha(0.12)), style.Overflow(style.Clip)).Children(func() {
+						ui.Box().Style(style.Height(style.Fill), style.Width(style.Percent(frac*100)), style.Radius(3), style.Background(mp.Accent))
+					})
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween)).Children(func() {
+						ui.Text(st.statusText).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(mp.TextSub))
+						if st.total > 0 {
+							ui.Textf("%s / %s", formatBytes(st.downloaded), formatBytes(st.total)).
+								Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(mp.TextMuted), style.NoWrap(true))
+						}
+					})
+				})
+			} else if st.statusErr && st.statusText != "" {
+				ui.Text(st.statusText).Style(style.FontSize(12), style.TextColor(mp.Danger))
+			}
+
+			// 通栏主操作按钮
+			switch {
+			case st.readyToRestart:
+				mobActionPill(iconRefresh, "立即重启应用", mp.Accent, colorWhite, 44).Key("mob-upd-modal-restart").Style(style.Width(style.Fill)).OnClick(func() {
+					a.RestartToApplyUpdate()
+				})
+			case info.CanSelfInstall:
+				lbl := "下载并更新"
+				if st.installing {
+					lbl = "正在下载…"
+				}
+				mobActionPill(iconDownload, lbl, mp.Accent, colorWhite, 44).Key("mob-upd-modal-install").Style(style.Width(style.Fill)).Disabled(st.installing).OnClick(func() {
+					a.InstallUpdate()
+				})
+			default:
+				dlLbl := "下载安装包"
+				if runtime.GOOS == "android" || strings.HasSuffix(strings.ToLower(info.AssetName), ".apk") {
+					dlLbl = "下载安装包 (APK)"
+				}
+				mobActionPill(iconDownload, dlLbl, mp.Accent, colorWhite, 44).Key("mob-upd-modal-dl").Style(style.Width(style.Fill)).OnClick(func() {
+					a.OpenUpdateDownload()
+				})
+			}
+
+			// 底部等宽次级操作行
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+				if !st.installing {
+					mobActionPill(nil, "稍后再说", mp.SurfaceRaised, mp.Text, 38).Key("mob-upd-modal-later").Style(style.Grow(1), style.Basis(0)).OnClick(func() {
+						a.closeUpdateModal()
+					})
+				}
+				if !st.readyToRestart && !st.installing {
+					mobActionPill(nil, "忽略此版本", mp.SurfaceRaised, mp.TextSub, 38).Key("mob-upd-modal-ign").Style(style.Grow(1), style.Basis(0)).OnClick(func() {
+						a.IgnoreCurrentUpdate()
+					})
+				}
+				mobActionPill(nil, "发布页", mp.SurfaceRaised, mp.TextSub, 38).Key("mob-upd-modal-gh").Style(style.Grow(1), style.Basis(0)).OnClick(func() {
+					a.OpenReleasePage()
+				})
+			})
+		})
+	})
+}
+
 // renderMobileUpdateSubPage 移动端设置二级页：软件更新（GitHub Releases 检查 + 一键下载 APK）。
 func (a *App) renderMobileUpdateSubPage() {
 	ui.Dynamic(func() {
@@ -709,7 +887,7 @@ func (a *App) renderMobileUpdateSubPage() {
 				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(12)).Children(func() {
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Text("启动时自动检查更新").Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(mp.Text))
-						ui.Text("后台静默检查新版本，有新版时轻提示").Style(style.FontSize(12), style.TextColor(mp.TextSub))
+						ui.Text("启动后自动检查新版本，有新版时弹窗提示").Style(style.FontSize(12), style.TextColor(mp.TextSub))
 					})
 					autoSig := ui.NewSignal(st.autoCheck)
 					mobSwitch(autoSig, "启动时自动检查更新", func() {

@@ -82,7 +82,7 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	newTestApp := func(t *testing.T, goos string) *App {
+	newTestAppWith := func(t *testing.T, goos string, api *httptest.Server, current string) *App {
 		t.Helper()
 		tmp := t.TempDir()
 		a, err := New(Options{
@@ -98,14 +98,26 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 		t.Cleanup(func() { a.Close() })
 		a.updaterSvc = &updater.Service{
 			Repo:           updater.DefaultGitHubRepo,
-			APIBase:        srv.URL,
-			Client:         srv.Client(),
+			APIBase:        api.URL,
+			Client:         api.Client(),
 			NativeEnabled:  func() bool { return false },
-			CurrentVersion: func() string { return "0.0.2" },
+			CurrentVersion: func() string { return current },
 			GOOS:           goos,
 			GOARCH:         "arm64",
 		}
 		return a
+	}
+	newTestApp := func(t *testing.T, goos string) *App {
+		t.Helper()
+		return newTestAppWith(t, goos, srv, "0.0.2")
+	}
+	// runCheck 触发一次检查，等待后台检查结束后再渲染一帧（执行主线程投递的弹窗与提示回调）。
+	runCheck := func(t *testing.T, a *App, tt *ui.Tester, silent bool) {
+		t.Helper()
+		a.CheckForUpdates(silent)
+		waitCondition(t, 2*time.Second, func() bool { return !a.snapshotUpdate().checking })
+		tt.Frame()
+		tt.Frame()
 	}
 
 	t.Run("DesktopManualCheckModalAndDownloadFallback", func(t *testing.T) {
@@ -253,6 +265,239 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 		assertCleanReactivity(t, tt)
 	})
 
+	t.Run("DesktopStartupAutoCheckOpensModal", func(t *testing.T) {
+		a := newTestApp(t, "darwin")
+		a.page.Set(PageDiscover)
+		tt := ui.NewTester(a.View, 1220, 820)
+		tt.Frame()
+
+		runCheck(t, a, tt, true)
+		if st := a.snapshotUpdate(); st.info == nil || !st.info.HasUpdate {
+			t.Fatalf("expected update info after auto check, got %+v", st.info)
+		}
+		if !a.updateModalOpen.Peek() {
+			t.Fatalf("expected update modal to open on startup auto check")
+		}
+		for _, want := range []string{"发现新版本", "下载安装包", "稍后再说", "忽略此版本", "新增状态栏迷你播控卡片"} {
+			if !tt.HasText(want) {
+				t.Fatalf("expected %q in auto update modal, texts=%q", want, tt.Texts())
+			}
+		}
+		if msg := a.toastMsg.Peek(); msg != "" {
+			t.Fatalf("expected no toast on startup auto check, got %q", msg)
+		}
+
+		if err := tt.Click("稍后再说"); err != nil {
+			t.Fatalf("click 稍后再说: %v", err)
+		}
+		tt.Frame()
+		if a.updateModalOpen.Peek() {
+			t.Fatalf("expected modal closed after 稍后再说")
+		}
+		if a.store.IgnoredUpdateVersion() != "" {
+			t.Fatalf("expected 稍后再说 not to ignore version")
+		}
+		assertCleanReactivity(t, tt)
+	})
+
+	t.Run("DesktopStartupAutoCheckRespectsIgnoredVersion", func(t *testing.T) {
+		a := newTestApp(t, "darwin")
+		a.page.Set(PageDiscover)
+		a.dataMu.Lock()
+		a.ignoredUpdateVer = "0.0.3"
+		a.dataMu.Unlock()
+		_ = a.store.SetIgnoredUpdateVersion("0.0.3")
+
+		tt := ui.NewTester(a.View, 1220, 820)
+		tt.Frame()
+
+		runCheck(t, a, tt, true)
+		if st := a.snapshotUpdate(); st.info == nil || !st.info.HasUpdate {
+			t.Fatalf("expected update info after auto check, got %+v", st.info)
+		}
+		if a.updateModalOpen.Peek() {
+			t.Fatalf("expected no modal for ignored version on auto check")
+		}
+		if msg := a.toastMsg.Peek(); msg != "" {
+			t.Fatalf("expected no toast for ignored version, got %q", msg)
+		}
+		if a.store.IgnoredUpdateVersion() != "0.0.3" {
+			t.Fatalf("expected auto check to keep ignored version")
+		}
+
+		// 手动检查清除忽略标记并弹窗
+		runCheck(t, a, tt, false)
+		if !a.updateModalOpen.Peek() {
+			t.Fatalf("expected modal to open on manual check of ignored version")
+		}
+		if !tt.HasText("发现新版本") {
+			t.Fatalf("expected update modal text after manual check, texts=%q", tt.Texts())
+		}
+		if a.store.IgnoredUpdateVersion() != "" || a.snapshotUpdate().ignoredVersion != "" {
+			t.Fatalf("expected manual check to clear ignored version")
+		}
+		assertCleanReactivity(t, tt)
+	})
+
+	t.Run("DesktopStartupAutoCheckSilentWhenNoUpdateOrError", func(t *testing.T) {
+		failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "boom", http.StatusInternalServerError)
+		}))
+		defer failSrv.Close()
+		emptySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.NotFound(w, r)
+		}))
+		defer emptySrv.Close()
+
+		cases := []struct {
+			name    string
+			api     *httptest.Server
+			current string
+			check   func(t *testing.T, st updateSnapshot)
+		}{
+			{"UpToDate", srv, "0.0.3", func(t *testing.T, st updateSnapshot) {
+				if st.info == nil || st.info.HasUpdate {
+					t.Fatalf("expected up-to-date info, got %+v", st.info)
+				}
+			}},
+			{"NoReleaseYet", emptySrv, "0.0.2", func(t *testing.T, st updateSnapshot) {
+				if st.info == nil || st.info.HasUpdate {
+					t.Fatalf("expected no update info, got %+v", st.info)
+				}
+			}},
+			{"RequestFailed", failSrv, "0.0.2", func(t *testing.T, st updateSnapshot) {
+				if st.info != nil && st.info.HasUpdate {
+					t.Fatalf("expected no update on failed request, got %+v", st.info)
+				}
+			}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				a := newTestAppWith(t, "darwin", tc.api, tc.current)
+				a.page.Set(PageDiscover)
+				tt := ui.NewTester(a.View, 1220, 820)
+				tt.Frame()
+
+				runCheck(t, a, tt, true)
+				tc.check(t, a.snapshotUpdate())
+				if a.updateModalOpen.Peek() {
+					t.Fatalf("expected no modal on silent auto check")
+				}
+				if msg := a.toastMsg.Peek(); msg != "" {
+					t.Fatalf("expected no toast on silent auto check, got %q", msg)
+				}
+				if tt.HasText("发现新版本") {
+					t.Fatalf("unexpected update prompt, texts=%q", tt.Texts())
+				}
+				assertCleanReactivity(t, tt)
+			})
+		}
+	})
+
+	t.Run("MobileStartupAutoCheckOpensModal", func(t *testing.T) {
+		a := newTestApp(t, "android")
+		a.darkMode.Set(false)
+		a.themePref.Set("light")
+		a.page.Set(PageDiscover)
+		var openedURL string
+		a.openExternalFn = func(u string) error {
+			openedURL = u
+			return nil
+		}
+
+		const winW, winH = 390, 844
+		tt := ui.NewTester(a.View, winW, winH)
+		tt.Frame()
+
+		runCheck(t, a, tt, true)
+		if !a.updateModalOpen.Peek() {
+			t.Fatalf("expected mobile update modal to open on startup auto check")
+		}
+		if a.hasMobileSheetOpen() {
+			t.Fatalf("expected centered update modal not to trigger bottom-sheet depth effect")
+		}
+		for _, want := range []string{"发现新版本", "0.0.2 → 0.0.3", "新增状态栏迷你播控卡片", "下载安装包 (APK)", "稍后再说", "忽略此版本", "发布页"} {
+			if !tt.HasText(want) {
+				t.Fatalf("expected %q in mobile update modal, texts=%q", want, tt.Texts())
+			}
+		}
+		if msg := a.toastMsg.Peek(); msg != "" {
+			t.Fatalf("expected no toast on mobile startup auto check, got %q", msg)
+		}
+
+		// 居中与层级校验：标题位于屏幕中部（非贴底抽屉），卡片纯白浮于压暗遮罩之上
+		r, ok := tt.Find("发现新版本")
+		if !ok {
+			t.Fatalf("could not locate mobile update modal header")
+		}
+		if r.X < 24 || r.Y < winH*0.12 || r.Y > winH*0.5 {
+			t.Fatalf("expected modal header in centered card, got rect %+v", r)
+		}
+		if gh, ok := tt.Find("发布页"); !ok || gh.Y+gh.H > winH-80 {
+			t.Fatalf("expected modal actions well above screen bottom (not a bottom sheet), got %+v ok=%v", gh, ok)
+		}
+		img := tt.Image()
+		// 标题列为弹性宽度，取卡片左侧内边距区域（图标左侧）采样卡片底色
+		cardPx := img.RGBAAt(int(r.X-66), int(r.Y+4))
+		if cardPx.R < 245 || cardPx.G < 245 || cardPx.B < 245 {
+			t.Fatalf("expected white mobile update modal card above scrim, got %+v", cardPx)
+		}
+		for _, pt := range [][2]int{{8, 8}, {8, winH - 8}, {winW - 8, winH / 2}} {
+			px := img.RGBAAt(pt[0], pt[1])
+			if px.R > 160 || px.G > 160 || px.B > 160 {
+				t.Fatalf("expected dimmed scrim at %v outside mobile modal, got %+v", pt, px)
+			}
+		}
+
+		if err := tt.Click("下载安装包 (APK)"); err != nil {
+			t.Fatalf("click mobile modal APK download: %v", err)
+		}
+		if openedURL != "https://dl.example/mybilibili-0.0.3-android-arm64.apk" {
+			t.Fatalf("unexpected android download URL: %q", openedURL)
+		}
+		tt.Frame()
+
+		if err := tt.Click("忽略此版本"); err != nil {
+			t.Fatalf("click mobile modal 忽略此版本: %v", err)
+		}
+		tt.Frame()
+		if a.updateModalOpen.Peek() {
+			t.Fatalf("expected mobile modal closed after ignoring")
+		}
+		if a.store.IgnoredUpdateVersion() != "0.0.3" {
+			t.Fatalf("expected ignored version persisted")
+		}
+		assertCleanReactivity(t, tt)
+
+		// 再次启动自动检查：已忽略版本不再弹出
+		a.toastMsg.Set("")
+		runCheck(t, a, tt, true)
+		if a.updateModalOpen.Peek() {
+			t.Fatalf("expected ignored version not to reopen mobile modal")
+		}
+		if msg := a.toastMsg.Peek(); msg != "" {
+			t.Fatalf("expected no toast for ignored version, got %q", msg)
+		}
+		assertCleanReactivity(t, tt)
+	})
+
+	t.Run("MobileUpdateSubPageSkipsModal", func(t *testing.T) {
+		a := newTestApp(t, "android")
+		a.page.Set(PageSettings)
+		a.mobileSettingsSub.Set("update")
+		tt := ui.NewTester(a.View, 390, 844)
+		tt.Frame()
+
+		runCheck(t, a, tt, true)
+		if a.updateModalOpen.Peek() {
+			t.Fatalf("expected no extra modal while on mobile update sub page")
+		}
+		if !tt.HasText("下载安装包 (APK)") {
+			t.Fatalf("expected update card on sub page, texts=%q", tt.Texts())
+		}
+		assertCleanReactivity(t, tt)
+	})
+
 	t.Run("TrayMenuUpdateItemReflectsState", func(t *testing.T) {
 		a := newTestApp(t, "darwin")
 		tc := &trayController{a: a}
@@ -360,6 +605,13 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 			mt := ui.NewTester(m.View, 390, 844)
 			mt.Frame()
 			savePNG(mt, filepath.Join(dir, prefix+"-mobile-update.png"))
+
+			// 移动端启动自动检查弹出的居中更新弹窗
+			m.page.Set(PageDiscover)
+			m.mobileSettingsSub.Set("")
+			m.updateModalOpen.Set(true)
+			mt.Frame()
+			savePNG(mt, filepath.Join(dir, prefix+"-mobile-modal.png"))
 		}
 		exportShots("light", false)
 		exportShots("dark", true)

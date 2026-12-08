@@ -246,6 +246,8 @@ func (a *App) View() {
 			}, a.renderMobileAddToPlaylistSheet)
 			ui.Show(a.mobileNewPlSheetOpen, a.renderMobileNewPlaylistSheet)
 			ui.Show(a.renamePlModalOpen, a.renderMobileRenamePlaylistSheet)
+			// 更新提示与桌面端一致采用原生 DialogBase 居中弹窗，自行管理挂载与退场动效
+			a.renderMobileUpdateModal()
 		})
 
 		ui.Show(func() bool {
