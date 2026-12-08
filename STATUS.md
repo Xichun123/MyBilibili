@@ -42,6 +42,9 @@
 
 ## 决策日志与实测记录
 
+- **macOS 菜单栏点击崩溃与移动端开关状态丢失修复**：
+  - **macOS 菜单栏点击崩溃**：定位到 `internal/app/ui_tray.go` 状态栏浮层在开启毛玻璃（`Vibrancy`）或跟随系统主题时，`ui.Effect` 内读取 `c.Theme()` 后再调用 `c.SetTheme(buildUITheme(...))` 写入新主题指针，触发 MyGo 响应式自激循环（`panic: reactive: effects keep waking each other`）。改为在毛玻璃或跟随系统主题时直接调用 `c.SetThemes(lightTheme, darkTheme)` 托管系统外观切换、不再在主题副作用内读 `c.Theme()`；已在真实 macOS 打包产物上沿原路径连续验证点击菜单栏图标打开、收起、再打开均无崩溃。
+  - **移动端 WebDAV 自动同步（及同根因的 MV 叠加歌词、自动检查更新）开关状态丢失**：定位到 MyGo `mobile.Switch` 仅在自身 `OnClick` 中翻转信号而不会触发 `OnChange`，导致移动端全部 3 处 `.OnChange(...)` 持久化回调均未执行；用户开启 WebDAV 自动同步时仅翻转了临时局部信号，点击保存时仍把旧的 `false` 写回磁盘。新增统一封装 `mobSwitch` 接管 `OnClick` 触发轻触反馈与业务持久化回调，移除多余临时信号并同步修复 3 处移动端开关；新增 `TestTrayPopoverVibrancyAndSystemThemeNoCycle` 与 `TestMobileSwitchesPersistOnClick`，通过 `go tool mygo vet .`、`go vet ./...`、`go test -race -count=1 ./...`、macOS 实机菜单栏点击验收与 Android arm64 打包编译。
 - **范围取舍（用户明确）**：跳过动态音量均衡与空降助手；按用户多端同步需求完成 WebDAV 双向合并同步（兼容坚果云、Alist/OpenList、Nextcloud 与 NAS）。
 - **冒烟测试捕获并修复的退出缺陷**：接入桌面悬浮歌词窗后，首次实机冒烟测试发现 `deskLyrics` 窗口在 `OnClose` 中无条件拦截了关闭事件，导致 `mygo.App.Quit()`（含 Cmd+Q 与托盘退出）被取消。已补充 `closing` 状态与 `Destroy()` 销毁逻辑并复测通过。
 - **桌面端居中弹窗遮罩压顶缺陷修复**：排查「添加到歌单」弹窗发灰且点不到选项的问题，定位到上次重构引入的层级问题——半透明遮罩 `scrim` 使用了 `Absolute()`，而居中包裹弹窗卡片的 `Column` 处于普通流，导致 MyGo 在绘制与点击命中时均将遮罩压在弹窗上方（同时影响桌面端加歌单、登录、手动搜词三个弹窗）。已将三处居中容器统一改为 `Absolute()` 兄弟层，并顺手补齐 `toastMsg` 在主线程与后台协程间的锁保护；新增 `TestDesktopModalsNotBlockedByScrim`（含像素亮度与命中校验）并通过 `go test -race ./...` 与 `go tool mygo build` 冒烟验证。

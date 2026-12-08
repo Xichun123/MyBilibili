@@ -524,18 +524,31 @@ func (a *App) renderTrayPopover(onOpen func(trayOpenTarget), onQuit func()) {
 		}
 	})
 
+	lightTheme := buildUITheme(false)
+	darkTheme := buildUITheme(true)
+
 	getStyle := func() (trayStyle, bool) {
 		vib := c.Vibrancy().Get()
-		dark := a.darkMode.Get()
+		var dark bool
 		if vib || a.themePref.Get() == "system" {
 			dark = c.Theme().Dark
+		} else {
+			dark = a.darkMode.Get()
 		}
 		return trayStyleFor(dark, vib), vib
 	}
 
 	ui.Effect(func() {
-		st, _ := getStyle()
-		c.SetTheme(buildUITheme(st.pal.Dark))
+		if c.Vibrancy().Get() || a.themePref.Get() == "system" {
+			// 跟随系统外观，避免读取 c.Theme() 后再调用 c.SetTheme() 造成响应式自激循环。
+			c.SetThemes(lightTheme, darkTheme)
+			return
+		}
+		if a.darkMode.Get() {
+			c.SetTheme(darkTheme)
+		} else {
+			c.SetTheme(lightTheme)
+		}
 	})
 
 	ui.Shortcut(0, ui.KeySpace, func() {

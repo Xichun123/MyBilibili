@@ -2245,9 +2245,9 @@ func (a *App) renderMobilePlaybackSubPage() {
 				mobCardStyle(mp, 16),
 			).Children(func() {
 				ui.Text("原视频（MV）叠加歌词").Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(mp.Text), style.Grow(1))
-				mobile.Switch(a.mvLyricsVisible, "原视频（MV）叠加歌词").Key("mob-set-mv-lrc").OnChange(func() {
-					a.SetMVLyricsVisible(a.mvLyricsVisible.Peek())
-				})
+				mobSwitch(a.mvLyricsVisible, "原视频（MV）叠加歌词", func() {
+					a.SetMVLyricsVisible(!a.mvLyricsVisible.Peek())
+				}).Key("mob-set-mv-lrc")
 			})
 			mobSettingsFooter("部分 B 站 MV 画面自带内嵌字幕，默认关闭以避免重叠；横屏看视频时也可随时开关。", mp)
 		})
@@ -2387,13 +2387,9 @@ func (a *App) renderMobileWebDAVSubPage() {
 			style.Dynamic(func() style.Attr { return mobCardStyle(a.mobilePalette(), 16) }),
 		).Children(func() {
 			ui.Text("自动同步歌单与偏好").Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(func() style.Color { return a.mobilePalette().Text }), style.Grow(1))
-			autoSig := ui.NewSignal(a.webdavAutoSync.Peek())
-			ui.Watch(a.webdavAutoSync.Get, func(v, _ bool) {
-				autoSig.Set(v)
-			})
-			mobile.Switch(autoSig, "自动同步歌单与偏好").Key("mob-wd-auto").OnChange(func() {
+			mobSwitch(a.webdavAutoSync, "自动同步歌单与偏好", func() {
 				a.ToggleWebDAVAutoSync()
-			})
+			}).Key("mob-wd-auto")
 		})
 		ui.Text("支持坚果云、Alist、Nextcloud、NAS；仅同步歌单、收藏与设置，不上传 B 站登录态。").Style(
 			style.FontSize(12),
@@ -2529,6 +2525,17 @@ func (a *App) renderMobileWebDAVSubPage() {
 				})
 			})
 		})
+	})
+}
+
+// mobSwitch 封装 mobile.Switch：MyGo 的 mobile.Switch 仅在 OnClick 中翻转信号而不会触发 OnChange，
+// 统一改由 OnClick 触发轻触反馈与业务切换回调，确保状态更新与持久化可靠生效。
+func mobSwitch(on *ui.Signal[bool], label string, onToggle func()) ui.Element {
+	return mobile.Switch(on, label).OnClick(func() {
+		mygo.Haptics.Light()
+		if onToggle != nil {
+			onToggle()
+		}
 	})
 }
 

@@ -9,7 +9,6 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/mobile"
 
 	"mybilibili/internal/updater"
 )
@@ -713,9 +712,9 @@ func (a *App) renderMobileUpdateSubPage() {
 						ui.Text("后台静默检查 GitHub 新版本，有新版时轻提示").Style(style.FontSize(12), style.TextColor(mp.TextSub))
 					})
 					autoSig := ui.NewSignal(st.autoCheck)
-					mobile.Switch(autoSig, "启动时自动检查更新").Key("mob-upd-auto").OnChange(func() {
+					mobSwitch(autoSig, "启动时自动检查更新", func() {
 						a.ToggleAutoCheckUpdate()
-					})
+					}).Key("mob-upd-auto")
 				})
 			})
 		})

@@ -767,3 +767,53 @@ func TestTrayQuickChipsFitWithinCard(t *testing.T) {
 		})
 	}
 }
+
+func TestTrayPopoverVibrancyAndSystemThemeNoCycle(t *testing.T) {
+	cases := []struct {
+		name     string
+		pref     string
+		vibrancy bool
+	}{
+		{name: "VibrancyFollowsSystem", pref: "dark", vibrancy: true},
+		{name: "SystemThemeWithoutVibrancy", pref: "system", vibrancy: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			a, err := New(Options{
+				StatePath:       filepath.Join(tmp, "state.json"),
+				CacheDir:        filepath.Join(tmp, "cache"),
+				Headless:        true,
+				SkipAutoRefresh: true,
+			})
+			if err != nil {
+				t.Fatalf("app.New: %v", err)
+			}
+			t.Cleanup(func() { a.Close() })
+			a.trayPlayer = &fakeTrayPlayer{
+				snap:     player.Snapshot{QueueIndex: -1, Volume: 0.6, Speed: 1},
+				onChange: func() { bumpSig(a.playerVer) },
+			}
+			a.themePref.Set(tc.pref)
+			a.darkMode.Set(tc.pref != "light")
+
+			tt := ui.NewTester(func() {
+				a.renderTrayPopover(func(trayOpenTarget) {}, func() {})
+			}, trayPanelWidth, trayPanelMaxHeight)
+			if tc.vibrancy {
+				tt.SetVibrancy(true)
+			}
+			tt.Frame()
+			tt.SetDark(true)
+			tt.Frame()
+			tt.SetDark(false)
+			tt.Frame()
+
+			if !tt.HasText("尚未播放") {
+				t.Fatalf("expected tray popover to render cleanly, texts=%q", tt.Texts())
+			}
+			assertCleanReactivity(t, tt)
+		})
+	}
+}
