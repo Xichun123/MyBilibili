@@ -22,6 +22,7 @@ import (
 
 const (
 	DefaultGitHubRepo = "Xichun123/MyBilibili"
+	DefaultMirrorBase = "https://dl.feralnext.com/mybilibili"
 	defaultAPIBase    = "https://api.github.com"
 	defaultWebBase    = "https://github.com"
 )
@@ -77,9 +78,10 @@ func (r *ReleaseInfo) SetInstallFunc(fn func(ctx context.Context, progress func(
 	}
 }
 
-// Service 提供桌面端原生自动更新与 GitHub Releases 双轨检查能力。
+// Service 提供桌面端原生自动更新与直连加速 / GitHub Releases 多源检查能力。
 type Service struct {
 	Repo            string
+	MirrorBase      string
 	APIBase         string
 	WebBase         string
 	FallbackVersion string
@@ -91,11 +93,12 @@ type Service struct {
 	GOARCH          string
 }
 
-// NewService 创建默认指向 Xichun123/MyBilibili 的更新服务。
+// NewService 创建默认指向国内直连加速（失败自动回退 GitHub）的更新服务。
 func NewService(fallbackVersion string) *Service {
 	tr := netproxy.Transport().Clone()
-	return &Service{
+	svc := &Service{
 		Repo:            DefaultGitHubRepo,
+		MirrorBase:      DefaultMirrorBase,
 		APIBase:         defaultAPIBase,
 		WebBase:         defaultWebBase,
 		FallbackVersion: fallbackVersion,
@@ -114,6 +117,18 @@ func NewService(fallbackVersion string) *Service {
 		GOOS:   runtime.GOOS,
 		GOARCH: runtime.GOARCH,
 	}
+	if runtime.GOOS != "android" && runtime.GOOS != "ios" {
+		mygo.Updater.SetSource(newMirrorUpdateSource(
+			DefaultMirrorBase,
+			defaultWebBase,
+			DefaultGitHubRepo,
+			runtime.GOOS,
+			runtime.GOARCH,
+			svc.userAgent(),
+			nil,
+		))
+	}
+	return svc
 }
 
 // Current 返回当前应用规范化版本号（不带 v 前缀）。
@@ -134,6 +149,21 @@ func (s *Service) repo() string {
 		return strings.TrimSpace(s.Repo)
 	}
 	return DefaultGitHubRepo
+}
+
+func (s *Service) mirrorBase() string {
+	if s != nil && strings.TrimSpace(s.MirrorBase) != "" {
+		return strings.TrimRight(strings.TrimSpace(s.MirrorBase), "/")
+	}
+	// 若调用方显式指定了自定义 APIBase 或 WebBase（如离线单元测试）而未配置 MirrorBase，则不额外请求公网镜像。
+	if s != nil {
+		api := strings.TrimRight(strings.TrimSpace(s.APIBase), "/")
+		web := strings.TrimRight(strings.TrimSpace(s.WebBase), "/")
+		if (api != "" && api != defaultAPIBase) || (web != "" && web != defaultWebBase) {
+			return ""
+		}
+	}
+	return DefaultMirrorBase
 }
 
 func (s *Service) apiBase() string {
@@ -216,14 +246,25 @@ func (s *Service) Check(ctx context.Context) (*ReleaseInfo, error) {
 				DownloadURL:    releaseTagURL(repo, latest),
 				nativeUpdate:   up,
 			}
-			// 若更新清单未内置更新日志，尝试短超时补拉 GitHub Release 说明（失败不影响主流程）。
+			// 若更新清单未内置更新日志，优先从直连镜像 latest.json 补拉说明，失败再短超时尝试 GitHub API（均不影响主流程）。
 			if info.ReleaseNotes == "" {
 				noteCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-				if gh, ghErr := s.fetchLatestGitHubReleaseAPI(noteCtx); ghErr == nil && gh != nil {
-					if NormalizeVersion(gh.TagName) == latest && strings.TrimSpace(gh.Body) != "" {
+				var gh *githubRelease
+				if s.mirrorBase() != "" {
+					if mRel, mErr := s.fetchLatestMirrorRelease(noteCtx); mErr == nil && mRel != nil && NormalizeVersion(mRel.TagName) == latest {
+						gh = mRel
+					}
+				}
+				if gh == nil {
+					if apiRel, apiErr := s.fetchLatestGitHubReleaseAPI(noteCtx); apiErr == nil && apiRel != nil && NormalizeVersion(apiRel.TagName) == latest {
+						gh = apiRel
+					}
+				}
+				if gh != nil {
+					if strings.TrimSpace(gh.Body) != "" {
 						info.ReleaseNotes = strings.TrimSpace(gh.Body)
 					}
-					if gh.HTMLURL != "" && NormalizeVersion(gh.TagName) == latest {
+					if gh.HTMLURL != "" {
 						info.ReleaseURL = gh.HTMLURL
 					}
 				}
@@ -306,13 +347,21 @@ func (s *Service) checkGitHubRelease(ctx context.Context, current string) (*Rele
 
 var errNoReleaseFound = errors.New("no release found")
 
-// fetchLatestRelease 优先通过不受 api.github.com 匿名每小时 60 次限额约束的 github.com
-// Web 入口探测最新版本：
-//  1. 若当前已是最新版本，单次请求直接结束，完全不消耗 GitHub REST API 配额；
-//  2. 若存在新版本，短超时尝试补拉 REST API 获取完整更新日志与精确文件大小；
-//  3. 若 REST API 触发 403/429 限流或异常，无缝回退解析 github.com/releases/expanded_assets/<tag>
-//     以获取当前平台安装包直链。
+// fetchLatestRelease 优先走国内直连镜像（Cloudflare R2 自定义域名 latest.json），
+// 失败时无缝回退至不受 api.github.com 匿名每小时 60 次限额约束的 github.com Web 入口：
+//  1. 直连镜像成功时单次请求即可拿到完整更新日志、精确文件大小与直连安装包地址；
+//  2. 若镜像暂不可用，回退至 github.com/<repo>/releases/latest（已是最新时零 API 调用）；
+//  3. 检测到新版本时短超时尝试 REST API 补全，限流或异常时无缝回退解析 expanded_assets。
 func (s *Service) fetchLatestRelease(ctx context.Context, current string) (*githubRelease, error) {
+	if s.mirrorBase() != "" && ctx.Err() == nil {
+		mCtx, cancel := withSubTimeout(ctx, 8*time.Second)
+		mRel, mErr := s.fetchLatestMirrorRelease(mCtx)
+		cancel()
+		if mErr == nil && mRel != nil && (NormalizeVersion(mRel.TagName) != "" || NormalizeVersion(mRel.Name) != "") {
+			return mRel, nil
+		}
+	}
+
 	if s.webBase() == "" {
 		return s.fetchLatestGitHubReleaseAPI(ctx)
 	}
@@ -527,6 +576,164 @@ func extractTagFromReleasePath(urlPath string) string {
 func isReleasesIndexPath(urlPath string) bool {
 	trimmed := strings.TrimRight(strings.TrimSpace(urlPath), "/")
 	return strings.HasSuffix(trimmed, "/releases")
+}
+
+func (s *Service) fetchLatestMirrorRelease(ctx context.Context) (*githubRelease, error) {
+	base := s.mirrorBase()
+	if base == "" {
+		return nil, errors.New("mirror base not configured")
+	}
+	endpoint := base + "/latest.json"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", s.userAgent())
+
+	resp, err := s.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("mirror status %d", resp.StatusCode)
+	}
+	var rel githubRelease
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&rel); err != nil {
+		return nil, err
+	}
+	return &rel, nil
+}
+
+// mirrorUpdateSource 为桌面端 mygo.Updater 提供「自有域名 R2 直连优先 + GitHub 自动回退」数据源，
+// 签名校验仍由 mygo.Updater 使用编译内嵌的 Ed25519 公钥强制执行。
+type mirrorUpdateSource struct {
+	mirrorBase string
+	webBase    string
+	repo       string
+	goos       string
+	goarch     string
+	userAgent  string
+	client     *http.Client
+}
+
+func newMirrorUpdateSource(mirrorBase, webBase, repo, goos, goarch, userAgent string, client *http.Client) *mirrorUpdateSource {
+	if client == nil {
+		tr := netproxy.Transport().Clone()
+		tr.ResponseHeaderTimeout = 15 * time.Second
+		client = &http.Client{Transport: tr}
+	}
+	return &mirrorUpdateSource{
+		mirrorBase: strings.TrimRight(strings.TrimSpace(mirrorBase), "/"),
+		webBase:    strings.TrimRight(strings.TrimSpace(webBase), "/"),
+		repo:       strings.TrimSpace(repo),
+		goos:       goos,
+		goarch:     goarch,
+		userAgent:  userAgent,
+		client:     client,
+	}
+}
+
+func (m *mirrorUpdateSource) Manifest(ctx context.Context, prereleases bool) (io.ReadCloser, error) {
+	manifestName := fmt.Sprintf("update-%s-%s.json", m.goos, m.goarch)
+	var urls []string
+	if !prereleases && m.mirrorBase != "" {
+		urls = append(urls, m.mirrorBase+"/"+manifestName)
+	}
+	if m.webBase != "" && m.repo != "" {
+		urls = append(urls, fmt.Sprintf("%s/%s/releases/latest/download/%s", m.webBase, m.repo, manifestName))
+	}
+	return m.openCandidates(ctx, urls, 8*time.Second)
+}
+
+func (m *mirrorUpdateSource) Open(ctx context.Context, rawURL string) (io.ReadCloser, error) {
+	urls := mirrorCandidateURLs(rawURL, m.mirrorBase, m.webBase, m.repo)
+	return m.openCandidates(ctx, urls, 0)
+}
+
+func (m *mirrorUpdateSource) openCandidates(ctx context.Context, urls []string, primaryTimeout time.Duration) (io.ReadCloser, error) {
+	if len(urls) == 0 {
+		return nil, errors.New("未配置可用的更新源地址")
+	}
+	var lastErr error
+	for i, target := range urls {
+		reqCtx := ctx
+		var cancel context.CancelFunc
+		// 存在备用地址时为首个地址设定较短首包超时，避免单源卡死耗尽整体预算。
+		if i < len(urls)-1 && primaryTimeout > 0 {
+			reqCtx, cancel = withSubTimeout(ctx, primaryTimeout)
+		}
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
+		if err != nil {
+			if cancel != nil {
+				cancel()
+			}
+			lastErr = err
+			continue
+		}
+		if m.userAgent != "" {
+			req.Header.Set("User-Agent", m.userAgent)
+		}
+		resp, err := m.client.Do(req)
+		if err != nil {
+			if cancel != nil {
+				cancel()
+			}
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode == http.StatusOK {
+			if cancel != nil {
+				return &cancelOnCloseReadCloser{ReadCloser: resp.Body, cancel: cancel}, nil
+			}
+			return resp.Body, nil
+		}
+		resp.Body.Close()
+		if cancel != nil {
+			cancel()
+		}
+		lastErr = fmt.Errorf("GET %s: %s", target, resp.Status)
+	}
+	return nil, lastErr
+}
+
+type cancelOnCloseReadCloser struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnCloseReadCloser) Close() error {
+	err := c.ReadCloser.Close()
+	if c.cancel != nil {
+		c.cancel()
+	}
+	return err
+}
+
+func mirrorCandidateURLs(rawURL, mirrorBase, webBase, repo string) []string {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return nil
+	}
+	mirrorPrefix := strings.TrimRight(strings.TrimSpace(mirrorBase), "/") + "/"
+	ghPrefix := fmt.Sprintf("%s/%s/releases/download/", strings.TrimRight(strings.TrimSpace(webBase), "/"), strings.TrimSpace(repo))
+
+	if mirrorBase != "" && strings.HasPrefix(rawURL, mirrorPrefix) {
+		rel := strings.TrimPrefix(rawURL, mirrorPrefix)
+		if webBase != "" && repo != "" && rel != "" {
+			return []string{rawURL, ghPrefix + rel}
+		}
+		return []string{rawURL}
+	}
+	if webBase != "" && repo != "" && strings.HasPrefix(rawURL, ghPrefix) {
+		rel := strings.TrimPrefix(rawURL, ghPrefix)
+		if mirrorBase != "" && rel != "" {
+			return []string{mirrorPrefix + rel, rawURL}
+		}
+		return []string{rawURL}
+	}
+	return []string{rawURL}
 }
 
 func (s *Service) fetchLatestGitHubReleaseAPI(ctx context.Context) (*githubRelease, error) {

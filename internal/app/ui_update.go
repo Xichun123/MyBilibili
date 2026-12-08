@@ -96,7 +96,7 @@ func (a *App) CheckForUpdates(silent bool) {
 	}
 	a.updateChecking = true
 	if !silent {
-		a.updateStatusText = "正在从 GitHub 检查更新…"
+		a.updateStatusText = "正在检查更新…"
 		a.updateStatusErr = false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -353,7 +353,7 @@ func (a *App) renderDesktopUpdateSettingsCard() {
 								})
 							}
 						})
-						ui.Text("更新源：GitHub Releases（"+updater.DefaultGitHubRepo+"）").Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true))
+						ui.Text("更新源：国内直连加速（失败自动回退 GitHub）").Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true))
 					})
 
 					ui.Row().Style(style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
@@ -435,7 +435,7 @@ func (a *App) renderDesktopUpdateSettingsCard() {
 				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(16)).Children(func() {
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Text("启动时自动检查更新").Style(style.FontSize(14), style.FontWeight(600), style.TextColor(pal.Text))
-						ui.Text("启动后在后台静默检查 GitHub 新版本，仅在发现未忽略的新版本时轻提示").
+						ui.Text("启动后在后台静默检查新版本，仅在发现未忽略的新版本时轻提示").
 							Style(style.FontSize(12), style.TextColor(pal.TextMuted))
 					})
 					deskSwitch(func() bool {
@@ -513,7 +513,7 @@ func (a *App) renderDesktopUpdateModal() {
 			})
 
 			// 更新方式说明标签
-			modeDesc := "来源：GitHub Releases"
+			modeDesc := "来源：国内直连加速（自动回退 GitHub）"
 			if info.CanSelfInstall {
 				modeDesc = "支持应用内自动验签下载，完成后一键重启升级"
 			} else if info.AssetName != "" {
@@ -618,7 +618,7 @@ func (a *App) renderMobileUpdateSubPage() {
 					})
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 						ui.Text("MyBilibili "+nonEmptyStr(st.currentVersion, "开发版")).Style(style.FontSize(15.5), style.FontWeight(700), style.FontFeatures("tnum"), style.TextColor(mp.Text))
-						ui.Text("更新源：GitHub Releases").Style(style.FontSize(12), style.TextColor(mp.TextSub))
+						ui.Text("更新源：国内直连加速（失败自动回退 GitHub）").Style(style.FontSize(12), style.TextColor(mp.TextSub))
 					})
 				})
 
@@ -709,7 +709,7 @@ func (a *App) renderMobileUpdateSubPage() {
 				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(12)).Children(func() {
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Text("启动时自动检查更新").Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(mp.Text))
-						ui.Text("后台静默检查 GitHub 新版本，有新版时轻提示").Style(style.FontSize(12), style.TextColor(mp.TextSub))
+						ui.Text("后台静默检查新版本，有新版时轻提示").Style(style.FontSize(12), style.TextColor(mp.TextSub))
 					})
 					autoSig := ui.NewSignal(st.autoCheck)
 					mobSwitch(autoSig, "启动时自动检查更新", func() {

@@ -42,6 +42,11 @@
 
 ## 决策日志与实测记录
 
+- **国内直连更新加速通道（Cloudflare R2 + 自有域名 `dl.feralnext.com`）与双源自动回退**：
+  - 在 Cloudflare 账号（APAC 区域）创建 `mybilibili-releases` R2 存储桶并绑定自定义域名 `dl.feralnext.com`，生成仅限该存储桶读写的最小权限 S3 API 凭证写入 GitHub Actions Secrets（`R2_ACCOUNT_ID` / `R2_BUCKET` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY`）。
+  - 新增零外部依赖同步工具 `cmd/r2sync` 并接入 `.github/workflows/release.yml` 的 `publish` 阶段：每次发版自动将全平台安装包、桌面更新归档/增量补丁、重写下载地址后的签名 `update-*.json` 及 `latest.json` 并发同步至 `https://dl.feralnext.com/mybilibili/`，并自动保留最近 5 个版本目录、清理更早历史对象（长期占用控制在 650 MB 以内，远低于 R2 10 GB 免费额度）。
+  - 升级 `internal/updater` 为全平台「自有域名直连优先 + GitHub 自动回退」架构：桌面端通过 `mygo.Updater.SetSource` 优先从 `dl.feralnext.com` 读取更新清单与下载归档/增量补丁（仍强制执行内置 Ed25519 公钥验签），镜像不可用时自动回退 GitHub；移动端与非原生通道优先拉取 `dl.feralnext.com/mybilibili/latest.json` 获取直连 APK 下载地址，失败无缝回退 GitHub 网页与 API 通道；同步更新桌面与移动端设置页更新源文案。
+  - 已完成当前线上全平台产物回填至 `dl.feralnext.com` 并实网验收通过：强制屏蔽 GitHub（HTTP 500）下安卓检查与桌面签名清单直连均正常通过，APK 直链返回 HTTP/2 200；`go tool mygo vet .`、`go vet ./...`、`go test -race -count=1 ./...` 全 12 个测试包零竞态通过。
 - **Android 端检查更新规避 GitHub REST API 匿名限流**：
   - 定位到 Android 端不走桌面签名清单，此前每次检查更新都直接请求 `api.github.com/repos/.../releases/latest`，在共享代理或移动网络出口 IP 上容易触发匿名每小时 60 次限额（HTTP 403/429），弹出「GitHub 接口访问受限，请稍后再试」。
   - 改造 `internal/updater` 为「GitHub Web 优先 + REST API 按需补全 + Web 附件兜底」流程：优先通过不受 REST API 限额约束的 `github.com/<repo>/releases/latest` 探测最新标签，当前已是最新版本时单次请求直接结束、零 API 配额消耗；检测到新版本时短超时尝试 REST API 补全更新日志与精确文件大小，一旦触发 403/429 或异常立即无缝回退解析 `github.com/<repo>/releases/expanded_assets/<tag>` 获取当前平台安装包直链（如 Android arm64 APK）与发布时间。

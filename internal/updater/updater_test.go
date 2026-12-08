@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -487,7 +488,9 @@ func TestLiveCheckWebFallbackWhenAPIRateLimited(t *testing.T) {
 	defer apiSrv.Close()
 
 	svc := NewService("0.0.1")
+	svc.MirrorBase = ""
 	svc.APIBase = apiSrv.URL
+	svc.WebBase = defaultWebBase
 	svc.NativeEnabled = func() bool { return false }
 	svc.CurrentVersion = func() string { return "0.0.1" }
 	svc.GOOS = "android"
@@ -506,4 +509,226 @@ func TestLiveCheckWebFallbackWhenAPIRateLimited(t *testing.T) {
 		t.Fatalf("expected live APK asset matched, got name=%q url=%q", info.AssetName, info.DownloadURL)
 	}
 	t.Logf("Live Web fallback OK: latest=%s asset=%s url=%s published=%s", info.LatestVersion, info.AssetName, info.DownloadURL, info.PublishedAt.Format(time.RFC3339))
+}
+
+func TestLiveCheckMirrorDirect(t *testing.T) {
+	if os.Getenv("MYBILI_LIVE") != "1" {
+		t.Skip("set MYBILI_LIVE=1 to run live R2 mirror verification")
+	}
+	brokenGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer brokenGH.Close()
+
+	svc := NewService("0.0.1")
+	svc.MirrorBase = DefaultMirrorBase
+	svc.APIBase = brokenGH.URL
+	svc.WebBase = brokenGH.URL
+	svc.NativeEnabled = func() bool { return false }
+	svc.CurrentVersion = func() string { return "0.0.1" }
+	svc.GOOS = "android"
+	svc.GOARCH = "arm64"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	info, err := svc.Check(ctx)
+	if err != nil {
+		t.Fatalf("live R2 mirror check failed: %v", err)
+	}
+	if !info.HasUpdate || info.LatestVersion == "" {
+		t.Fatalf("expected live mirror update detected, got %+v", info)
+	}
+	if !strings.HasPrefix(info.DownloadURL, DefaultMirrorBase+"/") || !strings.HasSuffix(info.AssetName, ".apk") {
+		t.Fatalf("expected direct mirror APK URL, got name=%q url=%q", info.AssetName, info.DownloadURL)
+	}
+
+	// 同时验证桌面端原生清单从 R2 直连读取成功
+	src := newMirrorUpdateSource(DefaultMirrorBase, brokenGH.URL, DefaultGitHubRepo, "darwin", "arm64", "MyBilibili/live-test", nil)
+	rc, err := src.Manifest(ctx, false)
+	if err != nil {
+		t.Fatalf("live desktop mirror manifest failed: %v", err)
+	}
+	defer rc.Close()
+	body, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+	if !strings.Contains(string(body), DefaultMirrorBase+"/") {
+		t.Fatalf("expected rewritten mirror URL inside desktop manifest, got %s", string(body))
+	}
+	t.Logf("Live R2 mirror OK: latest=%s apk=%s size=%d", info.LatestVersion, info.DownloadURL, info.AssetSize)
+}
+
+func TestCheckMirrorFirstAndGitHubFallback(t *testing.T) {
+	t.Run("MirrorSuccessSkipsGitHub", func(t *testing.T) {
+		var ghHits atomic.Int32
+		ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ghHits.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer ghSrv.Close()
+
+		mirrorSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/latest.json" {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName:     "v0.1.5",
+				Body:        "- 国内直连加速源测试",
+				HTMLURL:     "https://github.com/Xichun123/MyBilibili/releases/tag/v0.1.5",
+				PublishedAt: time.Date(2026, 12, 8, 7, 0, 0, 0, time.UTC),
+				Assets: []Asset{
+					{
+						Name:        "mybilibili-0.1.5-android-arm64.apk",
+						DownloadURL: "https://dl.feralnext.com/mybilibili/v0.1.5/mybilibili-0.1.5-android-arm64.apk",
+						Size:        22 << 20,
+					},
+				},
+			})
+		}))
+		defer mirrorSrv.Close()
+
+		svc := &Service{
+			Repo:           DefaultGitHubRepo,
+			MirrorBase:     mirrorSrv.URL,
+			APIBase:        ghSrv.URL,
+			WebBase:        ghSrv.URL,
+			Client:         mirrorSrv.Client(),
+			NativeEnabled:  func() bool { return false },
+			CurrentVersion: func() string { return "0.1.4" },
+			GOOS:           "android",
+			GOARCH:         "arm64",
+		}
+		info, err := svc.Check(context.Background())
+		if err != nil {
+			t.Fatalf("Check via mirror failed: %v", err)
+		}
+		if !info.HasUpdate || info.LatestVersion != "0.1.5" {
+			t.Fatalf("unexpected mirror info: %+v", info)
+		}
+		wantDL := "https://dl.feralnext.com/mybilibili/v0.1.5/mybilibili-0.1.5-android-arm64.apk"
+		if info.DownloadURL != wantDL || info.AssetSize != 22<<20 || info.ReleaseNotes != "- 国内直连加速源测试" {
+			t.Fatalf("unexpected mirror asset/notes: %+v", info)
+		}
+		if ghHits.Load() != 0 {
+			t.Fatalf("expected 0 GitHub requests when mirror succeeds, got %d", ghHits.Load())
+		}
+	})
+
+	t.Run("Mirror500FallsBackToGitHubWeb", func(t *testing.T) {
+		mirrorSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+		}))
+		defer mirrorSrv.Close()
+
+		apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+		}))
+		defer apiSrv.Close()
+
+		webSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/Xichun123/MyBilibili/releases/latest":
+				http.Redirect(w, r, "/Xichun123/MyBilibili/releases/tag/v0.1.5", http.StatusFound)
+			case "/Xichun123/MyBilibili/releases/tag/v0.1.5":
+				_, _ = w.Write([]byte(`{"tag_name":"v0.1.5"}`))
+			case "/Xichun123/MyBilibili/releases/expanded_assets/v0.1.5":
+				_, _ = w.Write([]byte(`<a href="/Xichun123/MyBilibili/releases/download/v0.1.5/mybilibili-0.1.5-android-arm64.apk">apk</a>`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer webSrv.Close()
+
+		svc := &Service{
+			Repo:           DefaultGitHubRepo,
+			MirrorBase:     mirrorSrv.URL,
+			APIBase:        apiSrv.URL,
+			WebBase:        webSrv.URL,
+			Client:         webSrv.Client(),
+			NativeEnabled:  func() bool { return false },
+			CurrentVersion: func() string { return "0.1.4" },
+			GOOS:           "android",
+			GOARCH:         "arm64",
+		}
+		info, err := svc.Check(context.Background())
+		if err != nil {
+			t.Fatalf("fallback check failed: %v", err)
+		}
+		wantDL := webSrv.URL + "/Xichun123/MyBilibili/releases/download/v0.1.5/mybilibili-0.1.5-android-arm64.apk"
+		if !info.HasUpdate || info.DownloadURL != wantDL {
+			t.Fatalf("unexpected fallback info: %+v", info)
+		}
+	})
+}
+
+func TestMirrorUpdateSourceManifestAndOpenFallback(t *testing.T) {
+	var mirrorManifestFail atomic.Bool
+	var mirrorOpenFail atomic.Bool
+
+	mirrorSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/update-darwin-arm64.json":
+			if mirrorManifestFail.Load() {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			_, _ = w.Write([]byte(`{"source":"mirror"}`))
+		case "/v0.1.5/app.delta":
+			if mirrorOpenFail.Load() {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write([]byte("mirror-delta-bytes"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mirrorSrv.Close()
+
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Xichun123/MyBilibili/releases/latest/download/update-darwin-arm64.json":
+			_, _ = w.Write([]byte(`{"source":"github"}`))
+		case "/Xichun123/MyBilibili/releases/download/v0.1.5/app.delta":
+			_, _ = w.Write([]byte("github-delta-bytes"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghSrv.Close()
+
+	src := newMirrorUpdateSource(mirrorSrv.URL, ghSrv.URL, DefaultGitHubRepo, "darwin", "arm64", "MyBilibili/test", mirrorSrv.Client())
+
+	readAll := func(rc io.ReadCloser, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		defer rc.Close()
+		b, err := io.ReadAll(rc)
+		if err != nil {
+			t.Fatalf("read body: %v", err)
+		}
+		return string(b)
+	}
+
+	// 1. 镜像正常时优先走镜像清单与镜像下载
+	if got := readAll(src.Manifest(context.Background(), false)); got != `{"source":"mirror"}` {
+		t.Fatalf("Manifest primary = %q", got)
+	}
+	if got := readAll(src.Open(context.Background(), ghSrv.URL+"/Xichun123/MyBilibili/releases/download/v0.1.5/app.delta")); got != "mirror-delta-bytes" {
+		t.Fatalf("Open primary (from github url) = %q", got)
+	}
+
+	// 2. 镜像失败时自动回退 GitHub 清单与 GitHub 下载
+	mirrorManifestFail.Store(true)
+	mirrorOpenFail.Store(true)
+	if got := readAll(src.Manifest(context.Background(), false)); got != `{"source":"github"}` {
+		t.Fatalf("Manifest fallback = %q", got)
+	}
+	if got := readAll(src.Open(context.Background(), mirrorSrv.URL+"/v0.1.5/app.delta")); got != "github-delta-bytes" {
+		t.Fatalf("Open fallback (from mirror url) = %q", got)
+	}
 }
