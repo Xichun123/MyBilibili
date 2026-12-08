@@ -42,6 +42,7 @@
 
 ## 决策日志与实测记录
 
+- **发现页「热歌榜」切换为 B 站官方「全站音乐榜」周榜**：按用户选择将 `MusicHotRank` 主数据源从「音乐中枢综合热歌榜」切换为 B 站官方「全站音乐榜」（`toplist/all_period` + `toplist/music_list`），默认加载最新一期、点刷新切换近期往期周榜，接口不可用时自动依次兜底至综合热歌榜与音乐区热榜，同步更新桌面与移动端发现页副标题文案及单测/实网回归验证。
 - **Android 模拟器全流程实测、热歌榜 `-404`（跨平台）与横屏全屏偏移修复**：
   - 在 Android 16 arm64 模拟器（`LegCap_API36`）完成最新 APK 全新安装与端到端全流程实测，并在实测与截图视觉审计中发现并修复两处真实问题：
     1. **发现页「热歌榜」取流 `-404`（跨平台问题）**：实网核验 B 站综合热歌榜接口（`comprehensive/web/rank`）全部 20 条记录中 `related_archive.cid` 均误填为 `related_archive.aid`，而外层 `cid` 才是真实分 P `cid`，导致新装冷启动用户在「热歌榜」点「播放全部」直接报 `code=-404`。已在 `internal/bilibili/discover.go` 拦截 `ra.cid == ra.aid` 避免覆盖真实外层 `cid`，并在 `internal/bilibili/client.go` 的 `PlayURL` 增加 `-404` 失效 CID 自动查详情自愈重试一次；补齐 `discover_test.go`、`client_test.go` 及 `TestLiveDiscoverSources` 实网 `PlayURL` 回归验证。

@@ -79,6 +79,41 @@ func TestDiscoverParsers(t *testing.T) {
 		}
 	})
 
+	t.Run("ToplistPrefersMVAndFallsBackToCreation", func(t *testing.T) {
+		items := []toplistMusicItem{
+			{
+				MusicTitle:       "Call your name",
+				Singer:           "澤野弘之,mpi,CASG",
+				MVBVID:           "BV15m4y1U7uH",
+				MVAID:            697560948,
+				MVCover:          "https://i0.hdslb.com/bfs/mv.jpg",
+				CreationBVID:     "BV16jsV6KE1L",
+				CreationAID:      117615414550472,
+				CreationFirstCID: 43606018942,
+				CreationDuration: 250,
+			},
+			{
+				MusicTitle:       "海阔天空",
+				Singer:           "Beyond",
+				MVCover:          "http://i0.hdslb.com/bfs/cover.jpg",
+				CreationBVID:     "BV1dL411Z7uG",
+				CreationAID:      440332677,
+				CreationFirstCID: 1032825891,
+				CreationDuration: 242,
+			},
+		}
+		tracks := parseToplistItems(items)
+		if len(tracks) != 2 {
+			t.Fatalf("got %d tracks, want 2", len(tracks))
+		}
+		if tracks[0].BVID != "BV15m4y1U7uH" || tracks[0].CID != 0 || tracks[0].Source != "全站音乐榜" {
+			t.Fatalf("unexpected track[0]: %+v", tracks[0])
+		}
+		if tracks[1].BVID != "BV1dL411Z7uG" || tracks[1].CID != 1032825891 || tracks[1].Duration != 242 || tracks[1].CoverURL != "https://i0.hdslb.com/bfs/cover.jpg" {
+			t.Fatalf("unexpected track[1]: %+v", tracks[1])
+		}
+	})
+
 	t.Run("NewMusicFiltersEmptyBVID", func(t *testing.T) {
 		raw := `{
 			"code": 0,

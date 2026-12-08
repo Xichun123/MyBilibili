@@ -16,7 +16,7 @@ type DiscoverTab int
 
 const (
 	DiscoverTabForYou   DiscoverTab = iota // 猜你喜欢（基于本地红心与最近播放的种子相似推荐）
-	DiscoverTabHot                         // 热歌榜（B 站综合热歌榜，刷新翻页换一批）
+	DiscoverTabHot                         // 热歌榜（B 站官方全站音乐榜周榜，刷新切换近期往期）
 	DiscoverTabNew                         // 新歌速递（B 站近期新歌）
 	DiscoverTabZoneFeed                    // 音乐区（新版音乐分区推荐流，刷新换一批）
 	discoverTabCount
@@ -172,9 +172,9 @@ func (a *App) discoverSubtitle(tab DiscoverTab, st discoverTabState) string {
 		return "根据你的红心与听歌记录推荐相似曲风，无需登录即可使用"
 	case DiscoverTabHot:
 		if st.page > 1 {
-			return fmt.Sprintf("B 站官方音乐综合热歌榜（第 %d 批），点击刷新切换下一批", st.page)
+			return fmt.Sprintf("B 站官方全站音乐榜（往期第 %d 批），点击刷新切换更多期数", st.page)
 		}
-		return "B 站官方音乐综合热歌榜，点击即可听歌或随时切看原视频"
+		return "B 站官方全站音乐榜最新一期，点击即可听歌或随时切看原视频"
 	case DiscoverTabNew:
 		return "B 站近期上线的新歌与官方 MV"
 	case DiscoverTabZoneFeed:

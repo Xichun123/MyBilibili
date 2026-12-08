@@ -151,35 +151,32 @@ func parseComprehensiveRankItems(items []comprehensiveRankItem) []Track {
 	return tracks
 }
 
-// MusicHotRank 获取 B 站官方综合热歌榜（支持翻页，用于发现页「热歌榜」及点刷新换一批）。
-// 当主接口不可用时自动按「全站音乐周榜 -> 新版音乐区排行榜（去噪）」逐级兜底。
+// MusicHotRank 获取发现页「热歌榜」曲目（主数据源为 B 站官方「全站音乐榜」周榜，
+// page=1 为最新一期，点刷新递增 page 切换近期往期周榜）；
+// 当主接口不可用时自动按「综合热歌榜 -> 新版音乐区排行榜（去噪）」逐级兜底。
 func (c *Client) MusicHotRank(ctx context.Context, page int) ([]Track, error) {
 	if page < 1 {
 		page = 1
 	}
-	var resp comprehensiveRankResp
-	endpoint := fmt.Sprintf("https://api.bilibili.com/x/centralization/interface/music/comprehensive/web/rank?pn=%d&ps=20&web_location=333.1351", page)
-	err := c.getJSON(ctx, endpoint, &resp)
-	if err == nil && resp.Code == 0 {
-		if tracks := parseComprehensiveRankItems(resp.Data.List); len(tracks) > 0 {
-			return tracks, nil
-		}
-		if page > 1 {
-			// 超出末页时回绕至第 1 页
-			return c.MusicHotRank(ctx, 1)
-		}
+	tracks, err := c.MusicToplistPage(ctx, page)
+	if err == nil && len(tracks) > 0 {
+		return tracks, nil
 	}
 
-	if tracks, fbErr := c.MusicToplist(ctx); fbErr == nil && len(tracks) > 0 {
-		return tracks, nil
+	var resp comprehensiveRankResp
+	endpoint := fmt.Sprintf("https://api.bilibili.com/x/centralization/interface/music/comprehensive/web/rank?pn=%d&ps=20&web_location=333.1351", page)
+	if fbErr := c.getJSON(ctx, endpoint, &resp); fbErr == nil && resp.Code == 0 {
+		if fbTracks := parseComprehensiveRankItems(resp.Data.List); len(fbTracks) > 0 {
+			return fbTracks, nil
+		}
 	}
-	if tracks, fbErr := c.MusicZoneRanking(ctx); fbErr == nil && len(tracks) > 0 {
-		return tracks, nil
+	if fbTracks, fbErr := c.MusicZoneRanking(ctx); fbErr == nil && len(fbTracks) > 0 {
+		return fbTracks, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return nil, fmt.Errorf("music hot rank failed: code=%d msg=%s", resp.Code, resp.Message)
+	return nil, fmt.Errorf("music hot rank returned empty list")
 }
 
 type toplistPeriodsResp struct {
@@ -270,6 +267,14 @@ func parseToplistItems(items []toplistMusicItem) []Track {
 
 // MusicToplist 获取 B 站官方「全站音乐榜」最新一期周榜（list_type=1）。
 func (c *Client) MusicToplist(ctx context.Context) ([]Track, error) {
+	return c.MusicToplistPage(ctx, 1)
+}
+
+// MusicToplistPage 获取 B 站官方「全站音乐榜」按发布时间倒序的第 page 期周榜（page=1 为最新一期）。
+func (c *Client) MusicToplistPage(ctx context.Context, page int) ([]Track, error) {
+	if page < 1 {
+		page = 1
+	}
 	var pResp toplistPeriodsResp
 	if err := c.getJSON(ctx, "https://api.bilibili.com/x/copyright-music-publicity/toplist/all_period?list_type=1", &pResp); err != nil {
 		return nil, err
@@ -277,22 +282,31 @@ func (c *Client) MusicToplist(ctx context.Context) ([]Track, error) {
 	if pResp.Code != 0 {
 		return nil, fmt.Errorf("toplist periods failed: code=%d msg=%s", pResp.Code, pResp.Message)
 	}
-	latestID := 0
-	var latestPub int64
+	type periodEntry struct {
+		id  int
+		pub int64
+	}
+	periods := make([]periodEntry, 0, 64)
 	for _, entries := range pResp.Data.List {
 		for _, e := range entries {
-			if e.ID > 0 && (e.PublishTime > latestPub || (e.PublishTime == latestPub && e.ID > latestID)) {
-				latestID = e.ID
-				latestPub = e.PublishTime
+			if e.ID > 0 {
+				periods = append(periods, periodEntry{id: e.ID, pub: e.PublishTime})
 			}
 		}
 	}
-	if latestID == 0 {
+	if len(periods) == 0 {
 		return nil, fmt.Errorf("toplist periods empty")
 	}
+	sort.Slice(periods, func(i, j int) bool {
+		if periods[i].pub != periods[j].pub {
+			return periods[i].pub > periods[j].pub
+		}
+		return periods[i].id > periods[j].id
+	})
+	chosen := periods[(page-1)%len(periods)]
 
 	var mResp toplistMusicResp
-	endpoint := fmt.Sprintf("https://api.bilibili.com/x/copyright-music-publicity/toplist/music_list?list_id=%d", latestID)
+	endpoint := fmt.Sprintf("https://api.bilibili.com/x/copyright-music-publicity/toplist/music_list?list_id=%d", chosen.id)
 	if err := c.getJSON(ctx, endpoint, &mResp); err != nil {
 		return nil, err
 	}
