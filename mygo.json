@@ -1,7 +1,7 @@
 {
   "name": "MyBilibili",
   "identifier": "com.mybilibili",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "out": "build",
   "updates": {
     "publicKey": "U1UAOSwmoAslWW3HzD5dsZV+rP+zV2Y+nrczJgJk7oc=",
