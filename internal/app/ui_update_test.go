@@ -186,6 +186,20 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 		if a.store.IgnoredUpdateVersion() != "0.0.3" {
 			t.Fatalf("expected ignored version persisted")
 		}
+
+		// 桌面端设置页「软件更新」卡片应展示并可打开 GitHub 地址
+		for i := 0; i < 10; i++ {
+			tt.Scroll(ui.Point{X: 700, Y: 500}, 0, 400)
+		}
+		if !tt.HasText("https://github.com/Xichun123/MyBilibili") {
+			t.Fatalf("expected GitHub repo URL in desktop update settings card, texts=%q", tt.Texts())
+		}
+		if err := tt.Click("打开 GitHub"); err != nil {
+			t.Fatalf("click 打开 GitHub: %v", err)
+		}
+		if openedURL != "https://github.com/Xichun123/MyBilibili" {
+			t.Fatalf("unexpected desktop GitHub repo URL: %q", openedURL)
+		}
 		assertCleanReactivity(t, tt)
 	})
 
@@ -256,6 +270,15 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 		if !tt.HasText("下载安装包 (APK)") {
 			t.Fatalf("expected mobile APK download button, texts=%q", tt.Texts())
 		}
+		if !tt.HasText("github.com/Xichun123/MyBilibili") {
+			t.Fatalf("expected GitHub repo URL in mobile version card, texts=%q", tt.Texts())
+		}
+		if err := tt.Click("GitHub 地址"); err != nil {
+			t.Fatalf("click mobile GitHub repo row: %v", err)
+		}
+		if openedURL != "https://github.com/Xichun123/MyBilibili" {
+			t.Fatalf("unexpected mobile GitHub repo URL: %q", openedURL)
+		}
 		if err := tt.Click("下载安装包 (APK)"); err != nil {
 			t.Fatalf("click mobile APK download: %v", err)
 		}
@@ -285,6 +308,15 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 		}
 		if msg := a.toastMsg.Peek(); msg != "" {
 			t.Fatalf("expected no toast on startup auto check, got %q", msg)
+		}
+
+		// 点击弹窗外空白遮罩区域不得误关闭弹窗
+		tt.ClickAt(ui.Point{X: 12, Y: 12})
+		tt.Frame()
+		tt.ClickAt(ui.Point{X: 1208, Y: 808})
+		tt.Frame()
+		if !a.updateModalOpen.Peek() || !tt.HasText("发现新版本") {
+			t.Fatalf("expected desktop update modal to stay open after clicking backdrop")
 		}
 
 		if err := tt.Click("稍后再说"); err != nil {
@@ -447,6 +479,15 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 			if px.R > 160 || px.G > 160 || px.B > 160 {
 				t.Fatalf("expected dimmed scrim at %v outside mobile modal, got %+v", pt, px)
 			}
+		}
+
+		// 点击弹窗外空白遮罩区域不得误关闭弹窗
+		tt.ClickAt(ui.Point{X: 8, Y: 8})
+		tt.Frame()
+		tt.ClickAt(ui.Point{X: 8, Y: winH - 8})
+		tt.Frame()
+		if !a.updateModalOpen.Peek() || !tt.HasText("发现新版本") {
+			t.Fatalf("expected mobile update modal to stay open after tapping backdrop")
 		}
 
 		if err := tt.Click("下载安装包 (APK)"); err != nil {

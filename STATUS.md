@@ -42,6 +42,10 @@
 
 ## 决策日志与实测记录
 
+- **更新弹窗防误触、版本信息补齐 GitHub 地址与简洁发版日志流水线**：
+  - **更新弹窗禁止点击空白处关闭**：将桌面端 `renderDesktopUpdateModal` 与移动端 `renderMobileUpdateModal` 由带 `layerOutside` 外部点击关闭的 `ui.DialogBase` 改为 `ui.Show` + `ui.Overlay` + `.Modal()`，保留焦点锁定、点击防穿透与平滑进出场动效，同时彻底禁止点击/轻触遮罩空白处误关更新弹窗，仅通过弹窗内明确按钮（「关闭」「稍后再说」「忽略此版本」等）关闭。
+  - **版本信息补齐 GitHub 地址**：在桌面端设置页「软件更新」卡片及移动端「设置 → 软件更新 → 版本信息」卡片中新增项目 GitHub 仓库地址（`https://github.com/Xichun123/MyBilibili`）与一键打开按钮（`OpenGitHubRepo`）。
+  - **简洁用户向更新日志流水线**：新增根目录 `CHANGELOG.md` 并在 `.github/workflows/release.yml` 改为自动提取当前版本的简洁中文更新说明写入 GitHub Release（不再使用冗长的自动提交记录），同步对接 MyGo 原生桌面更新清单与 Cloudflare R2 `latest.json`，并将「简短、不讲技术细节、只写新增功能与修复问题」的日志规范写入 `AGENTS.md`。
 - **Android 端发现页底部越界拉伸抖动修复与模拟器实测验收**：
   - 根因定位：在 Android 16 arm64 模拟器（`LegCap_API36`）复现并逐帧测量发现，发现页此前直接将框架 `ScrollView.PullToRefresh` 挂在主滚动容器上；MyGo 底层在 Android `overscrollStretch` 模式下会因容器带有 `PullToRefresh` 而跳过 `0.25x` 越界阻尼缩放，导致滑到页面底部后再向上划一次时整屏卡片纵向剧烈拉伸（实测卡片高度由正常 `477px` 暴涨至 `541px`～`632px`，增幅 `+13.4%`～`+32.5%`）并猛烈回弹抖动；同时悬浮迷你播放条出现时原 `84dp` 底部留白略紧。
   - 修复方案：在 `internal/app/ui_mobile.go` 中移除 `ScrollView.PullToRefresh`，新增外层 `DragAxis(style.Vertical)` 下拉刷新容器（`renderMobileDiscoverPullToRefresh`）接管顶部下拉并渲染悬浮圆形加载指示器，在发现页 `ScrollView` 上增加 `OnPress` 阻断层防止触摸停顿超过 `pressDelay` 后向上拖动被外层截获，并将有播放曲目时的底部安全留白由 `84` 调至 `96` 以完整避开悬浮播放条。
