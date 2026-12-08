@@ -173,10 +173,13 @@ func mobCardStyle(mp mobilePalette, radius float32) style.Attr {
 	if mp.Dark {
 		return style.Of(style.Radius(radius), style.Background(mp.Surface))
 	}
+	// 浅色卡片使用极细边框替代高频高斯 BoxShadow，避免移动端滚动/越界缩放时
+	// 多卡片阴影批次激增与像素着色器开销导致掉帧。
 	return style.Of(
 		style.Radius(radius),
 		style.Background(mp.Surface),
-		style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 10, Spread: 0, Color: style.RGBA(15, 23, 42, 0.06)}),
+		style.BorderWidth(0.5),
+		style.BorderColor(style.RGBA(15, 23, 42, 0.07)),
 	)
 }
 
@@ -552,12 +555,13 @@ func (a *App) renderMobileShell() {
 		style.Width(style.Fill),
 		style.Height(style.Fill),
 		style.Background(func() style.Color {
-			mp := a.mobilePalette()
 			d := getDepth()
 			if d > 0.005 {
+				mp := a.mobilePalette()
 				return mp.Canvas.Mix(style.Hex("#050508"), min(float32(1), d))
 			}
-			return mp.Canvas
+			// 无抽屉展开时由根主题底色统一承接，避免全屏重复过绘。
+			return style.Transparent
 		}),
 	)
 
@@ -570,8 +574,18 @@ func (a *App) renderMobileShell() {
 		shell := ui.Column().Key("mob-shell-root").Style(
 			style.Width(style.Fill),
 			style.Height(style.Fill),
-			style.Background(func() style.Color { return a.mobilePalette().Canvas }),
-			style.Overflow(style.Clip),
+			style.Background(func() style.Color {
+				if getDepth() > 0.005 {
+					return a.mobilePalette().Canvas
+				}
+				return style.Transparent
+			}),
+			style.Dynamic(func() style.Attr {
+				if getDepth() > 0.005 {
+					return style.Overflow(style.Clip)
+				}
+				return style.Overflow(style.Visible)
+			}),
 			style.Radius(func() float32 {
 				d := getDepth()
 				if d > 0.005 {
@@ -733,10 +747,10 @@ func (a *App) renderMobileDiscoverPullToRefresh(key string, content func()) {
 		}
 	})
 
+	// 外层容器无需额外 Overflow(Clip)（主内容区已裁剪，避免多一层裁剪栈）。
 	wrap := ui.Box().Key(key + "-ptr").DragAxis(style.Vertical).Style(
 		style.Width(style.Fill),
 		style.Height(style.Fill),
-		style.Overflow(style.Clip),
 	)
 	wrap.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
@@ -1016,12 +1030,12 @@ func (a *App) renderMobileTrackCard(mp mobilePalette, tr bilibili.Track, list []
 		return bmp
 	}
 
+	// 深/浅主题统一由下部信息区绘制 Surface 底色，封面区由图片直接绘制原生圆角，
+	// 避免整卡底色与封面高斯阴影在滚动/越界拉伸时触发大量重复过绘与阴影拆分。
 	attrs := []style.Attr{
 		style.Width(style.Fill),
 		style.MinWidth(0),
-		style.Overflow(style.Clip),
 		style.Cursor(style.CursorPointer),
-		mobCardStyle(mp, 12),
 	}
 	if !a.isHeadless {
 		attrs = append(attrs,
@@ -1037,10 +1051,14 @@ func (a *App) renderMobileTrackCard(mp mobilePalette, tr bilibili.Track, list []
 		ui.Box().Key(fmt.Sprintf("mcard-cov-%d-%s", idx, tr.Key())).Style(
 			style.Width(style.Fill),
 			style.Height(coverH),
-			style.Background(mp.SurfaceRaised),
-			style.Overflow(style.Clip),
 		).Children(func() {
-			renderFadeCover(getBmp, 26, func() style.Color { return mp.TextMuted })
+			renderFadeCoverWithPlaceholder(
+				getBmp,
+				26,
+				func() style.Color { return mp.TextMuted },
+				func() style.Color { return mp.SurfaceRaised },
+				style.Radius(12, 12, 0, 0),
+			)
 
 			ui.Show(isCurrent.Get, func() {
 				ui.Row().Style(
@@ -1081,7 +1099,14 @@ func (a *App) renderMobileTrackCard(mp mobilePalette, tr bilibili.Track, list []
 			}
 		})
 
-		ui.Column().Style(style.Width(style.Fill), style.Padding(8, 10, 10, 10), style.Gap(4)).Children(func() {
+		ui.Column().Style(
+			style.Width(style.Fill),
+			style.Grow(1),
+			style.Padding(8, 10, 10, 10),
+			style.Gap(4),
+			style.Background(mp.Surface),
+			style.Radius(0, 0, 12, 12),
+		).Children(func() {
 			ui.Text(tr.DisplayTitle()).Style(
 				style.FontSize(13),
 				style.FontWeight(600),
@@ -1287,9 +1312,9 @@ func (a *App) renderMobileLibraryPage() {
 					avatarBmp, _ = a.getCover(user.Avatar)
 				}
 				ui.Row().Style(style.Height(32), style.Padding(0, 10, 0, 5), style.Radius(16), style.Background(mp.SurfaceRaised), style.Align(style.Center), style.Gap(6)).Children(func() {
-					ui.Box().Style(style.Width(22), style.Height(22), style.Radius(11), style.Overflow(style.Clip), style.Background(mp.Surface), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					ui.Box().Style(style.Width(22), style.Height(22), style.Radius(11), style.Background(mp.Surface), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 						if avatarBmp != nil {
-							ui.Image(avatarBmp).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
+							ui.Image(avatarBmp).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(11))
 						} else {
 							ui.Icon(iconUser).Style(style.Width(12), style.Height(12), style.TextColor(mp.Accent))
 						}
@@ -1577,7 +1602,6 @@ func (a *App) renderMobileDownloads() {
 
 	card := ui.Column().Style(
 		style.Width(style.Fill),
-		style.Overflow(style.Clip),
 		mobCardStyle(mp, 14),
 	).Dividers(style.Rule{Width: 0.5, Color: mp.Hairline})
 	card.Children(func() {
@@ -1613,8 +1637,8 @@ func (a *App) renderMobileDownloads() {
 				style.Cursor(style.CursorPointer),
 			)
 			row.Children(func() {
-				ui.Box().Style(style.Width(54), style.Height(38), style.Radius(8), style.Overflow(style.Clip), style.Background(mp.SurfaceRaised)).Children(func() {
-					renderFadeCover(getBmp, 16, func() style.Color { return mp.TextMuted })
+				ui.Box().Style(style.Width(54), style.Height(38)).Children(func() {
+					renderFadeCoverWithPlaceholder(getBmp, 16, func() style.Color { return mp.TextMuted }, func() style.Color { return mp.SurfaceRaised }, style.Radius(8))
 				})
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(5)).Children(func() {
@@ -1709,8 +1733,8 @@ func (a *App) renderMobileVideoDetailPage() {
 
 		ui.Column().Style(style.Width(style.Fill), style.Padding(14), style.Gap(14), mobCardStyle(mp, 16)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
-				ui.Box().Style(style.Width(112), style.Height(72), style.Radius(10), style.Overflow(style.Clip), style.Background(mp.SurfaceRaised)).Children(func() {
-					renderFadeCover(getBmp, 22, func() style.Color { return mp.TextMuted })
+				ui.Box().Style(style.Width(112), style.Height(72)).Children(func() {
+					renderFadeCoverWithPlaceholder(getBmp, 22, func() style.Color { return mp.TextMuted }, func() style.Color { return mp.SurfaceRaised }, style.Radius(10))
 				})
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 					ui.Text(d.Title).Style(style.FontSize(15), style.FontWeight(700), style.TextColor(mp.Text), style.MaxLines(2))
@@ -1812,9 +1836,6 @@ func (a *App) renderMobileTrackList(mp mobilePalette, tracks []bilibili.Track, l
 				thumb := ui.ButtonBase().Key(fmt.Sprintf("mtr-th-%d-%s", idx, tr.Key())).Style(
 					style.Width(58),
 					style.Height(42),
-					style.Radius(8),
-					style.Overflow(style.Clip),
-					style.Background(mp.SurfaceRaised),
 					style.Cursor(style.CursorPointer),
 				).FocusRing(false).Label(func() string {
 					if hasMultiP.Get() {
@@ -1823,7 +1844,7 @@ func (a *App) renderMobileTrackList(mp mobilePalette, tracks []bilibili.Track, l
 					return "播放 " + tr.DisplayTitle()
 				})
 				thumb.Children(func() {
-					renderFadeCover(getBmp, 16, func() style.Color { return mp.TextMuted })
+					renderFadeCoverWithPlaceholder(getBmp, 16, func() style.Color { return mp.TextMuted }, func() style.Color { return mp.SurfaceRaised }, style.Radius(8))
 					ui.Show(hasMultiP.Get, func() {
 						ui.Box().Style(
 							style.Position(style.Absolute),
@@ -1984,9 +2005,8 @@ func (a *App) renderMobileSettingsOverview() {
 				if !mp.Dark {
 					avatarEdge = style.RGBA(15, 23, 42, 0.08)
 				}
-				ui.Box().Key("mob-set-avatar").Style(style.Width(52), style.Height(52), 
+				ui.Box().Key("mob-set-avatar").Style(style.Width(52), style.Height(52),
 					style.Radius(26),
-					style.Overflow(style.Clip),
 					style.Background(mp.SurfaceRaised),
 					style.BorderWidth(1),
 					style.BorderColor(avatarEdge),
@@ -1994,7 +2014,7 @@ func (a *App) renderMobileSettingsOverview() {
 					style.Justify(style.Center),
 				).Children(func() {
 					if avatarBmp != nil {
-						ui.Image(avatarBmp).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
+						ui.Image(avatarBmp).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(26))
 					} else {
 						col := mp.TextSub
 						if user != nil {
@@ -2727,7 +2747,6 @@ func (a *App) renderMobileMiniPlayer() {
 		style.Width(style.Fill),
 		style.Height(60),
 		style.Radius(14),
-		style.Overflow(style.Clip),
 		style.Dynamic(func() style.Attr {
 			mp := a.mobilePalette()
 			a.coverVer.Get()
@@ -2742,12 +2761,14 @@ func (a *App) renderMobileMiniPlayer() {
 					style.Background(cardBg),
 					style.BorderWidth(0.5),
 					style.BorderColor(style.RGBA(255, 255, 255, 0.08)),
-					style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 20, Spread: 0, Color: style.RGBA(0, 0, 0, 0.28)}),
+					style.Shadow(style.BoxShadow{X: 0, Y: 3, Blur: 8, Spread: 0, Color: style.RGBA(0, 0, 0, 0.28)}),
 				)
 			}
 			return style.Of(
 				style.Background(cardBg),
-				style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 16, Spread: 0, Color: style.RGBA(15, 23, 42, 0.10)}),
+				style.BorderWidth(0.5),
+				style.BorderColor(style.RGBA(15, 23, 42, 0.07)),
+				style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 8, Spread: 0, Color: style.RGBA(15, 23, 42, 0.09)}),
 			)
 		}),
 	)
@@ -2763,12 +2784,8 @@ func (a *App) renderMobileMiniPlayer() {
 				style.Cursor(style.CursorPointer),
 			).Role(ui.RoleButton).Label("展开正在播放")
 			info.Children(func() {
-				ui.Box().Key("mob-mini-cov").Style(style.Width(42), style.Height(42), 
-					style.Radius(9),
-					style.Overflow(style.Clip),
-					style.Background(func() style.Color { return a.mobilePalette().SurfaceRaised }),
-				).Children(func() {
-					renderFadeCover(func() *ui.Bitmap {
+				ui.Box().Key("mob-mini-cov").Style(style.Width(42), style.Height(42)).Children(func() {
+					renderFadeCoverWithPlaceholder(func() *ui.Bitmap {
 						a.coverVer.Get()
 						snap := getSnap()
 						if snap.Track == nil {
@@ -2776,7 +2793,7 @@ func (a *App) renderMobileMiniPlayer() {
 						}
 						bmp, _ := a.getCover(snap.Track.CoverURL)
 						return bmp
-					}, 18, func() style.Color { return a.mobilePalette().Accent })
+					}, 18, func() style.Color { return a.mobilePalette().Accent }, func() style.Color { return a.mobilePalette().SurfaceRaised }, style.Radius(9))
 				})
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Text(func() string {
@@ -4246,11 +4263,8 @@ func (a *App) renderMobileQueueSheet(getMP func() mobilePalette) {
 								ui.Box().Key(fmt.Sprintf("mob-q-cov-%d-%s", idx, tr.Key())).Style(
 									style.Width(44),
 									style.Height(34),
-									style.Radius(7),
-									style.Overflow(style.Clip),
-									style.Background(mp.SurfaceRaised),
 								).Children(func() {
-									renderFadeCover(getBmp, 14, func() style.Color { return mp.TextMuted })
+									renderFadeCoverWithPlaceholder(getBmp, 14, func() style.Color { return mp.TextMuted }, func() style.Color { return mp.SurfaceRaised }, style.Radius(7))
 								})
 								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 									ui.Text(tr.DisplayTitle()).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(titleColor), style.SingleLine(true))

@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"fmt"
+	"image"
+	"image/color"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -444,4 +446,74 @@ func absInt(v int) int {
 		return -v
 	}
 	return v
+}
+
+func TestMobileDiscoverLightDarkAndFadeCoverIntegrity(t *testing.T) {
+	tmp := t.TempDir()
+	a, err := New(Options{
+		StatePath:       filepath.Join(tmp, "state.json"),
+		CacheDir:        filepath.Join(tmp, "cache"),
+		Headless:        true,
+		SkipAutoRefresh: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	defer a.Close()
+
+	// 预置两条曲目与一张真实纯色封面位图，验证占位淡入与深浅双主题无嵌套 Clip 渲染一致性
+	covImg := image.NewRGBA(image.Rect(0, 0, 80, 50))
+	for y := 0; y < 50; y++ {
+		for x := 0; x < 80; x++ {
+			covImg.SetRGBA(x, y, color.RGBA{R: 220, G: 72, B: 96, A: 255})
+		}
+	}
+	const covURL = "https://example.com/test-cover-mob.jpg"
+	a.coverMu.Lock()
+	a.covers[covURL] = &cachedCover{bmp: ui.NewBitmap(covImg), accent: style.Hex("#DC4860")}
+	a.coverMu.Unlock()
+
+	tracks := []bilibili.Track{
+		{BVID: "BV1cov001", CID: 1, Title: "带封面卡片测试", Artist: "测试歌手", Duration: 195, CoverURL: covURL},
+		{BVID: "BV1cov002", CID: 2, Title: "占位加载卡片测试", Artist: "占位歌手", Duration: 210},
+	}
+	a.dataMu.Lock()
+	a.discoverTabs[DiscoverTabHot] = discoverTabState{tracks: tracks, page: 1, loaded: true}
+	a.dataMu.Unlock()
+
+	tt := ui.NewTester(a.View, 390, 844)
+	for _, dark := range []bool{true, false} {
+		a.darkMode.Set(dark)
+		for step := 0; step < 15; step++ {
+			tt.Advance(25 * time.Millisecond)
+			tt.Frame()
+		}
+		if !tt.HasText("带封面卡片测试") || !tt.HasText("占位加载卡片测试") {
+			t.Fatalf("dark=%v: expected both discover cards rendered, texts=%q", dark, tt.Texts())
+		}
+		// 检查加载完成后的封面像素已实际绘制到卡片封面区域（cardRect.Y 为卡片顶部）
+		cardRect, ok := tt.Find("带封面卡片测试")
+		if !ok {
+			t.Fatalf("dark=%v: card rect not found", dark)
+		}
+		img := tt.Image()
+		sampleX := int(cardRect.X + cardRect.W*0.5)
+		sampleY := int(cardRect.Y + 40)
+		r, g, b, _ := img.At(sampleX, sampleY).RGBA()
+		if r>>8 < 180 || g>>8 > 110 || b>>8 > 130 {
+			t.Fatalf("dark=%v: expected red cover pixel at (%d,%d), got rgb(%d,%d,%d)", dark, sampleX, sampleY, r>>8, g>>8, b>>8)
+		}
+		// 展开并收起底部抽屉，确保无抽屉时透明优化与有抽屉时景深底色正常切换
+		a.queueDrawerOpen.Set(true)
+		for step := 0; step < 10; step++ {
+			tt.Advance(25 * time.Millisecond)
+			tt.Frame()
+		}
+		a.queueDrawerOpen.Set(false)
+		for step := 0; step < 10; step++ {
+			tt.Advance(25 * time.Millisecond)
+			tt.Frame()
+		}
+		assertCleanReactivity(t, tt)
+	}
 }

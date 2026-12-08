@@ -42,6 +42,15 @@
 
 ## 决策日志与实测记录
 
+- **Android 真机底部滑动抖动与滚动掉帧根因定位修复（Redmi K20 Pro 实测验收）**：
+  - **真机根因定位**：在物理 USB 真机 Redmi K20 Pro（Snapdragon 855 Plus / Adreno 640 / Android 10，`1080×2340`）复现此前已包含提交 `09c885d` 的安装包，结合 `SurfaceFlinger --latency`、逐帧录屏位移分析与 MyGo `MYGO_FRAME_STATS` / 框架渲染源码排查，发现 `09c885d` 仅规避了 `ScrollView.PullToRefresh` 在底部越界跳过 `0.25x` 阻尼导致 4 倍拉伸的次因，而造成真机底部滑动剧烈卡顿抖动的真正根因有三处渲染瓶颈：
+    1. **越界拉伸期 CPU 裁剪蒙版重绘风暴**：移动端发现页卡片、封面容器、歌单/搜索缩略图、迷你播放条与头像普遍在 `ui.Image` 外层包裹 `style.Overflow(style.Clip)` + `style.Radius(...)`。Android 底部越界拉伸（`overscrollStretch`）对滚动容器施加纵向缩放矩阵时，MyGo `internal/gpu/gpu.go` 会将缩放变换下的圆角裁剪回退为每帧 CPU 光栅化覆盖蒙版（`raster.ClipMask`）并重新上传 GPU，导致发现页底部越界帧耗从 `66 ms` 暴涨至 `149–215 ms`（仅 5–6.7 FPS，搜索页峰值达 `414 ms`）；且回弹积分器受 `dt<=50ms` 限幅呈约 3 倍慢放、每帧跳变 35–40px，残余回弹态还会吞掉紧随其后的向下手势并反向拉伸。
+    2. **四层冗余全屏底色与封面双层过绘**：移动端同时叠加了四层全屏不透明背景（`e.root` 主题底色 + `ui_main.go` 根 `Box` + `mob-shell-outer` + `mob-shell-root`）以及每张已加载封面背后的两层冗余底色（整卡 `Surface` + `coverBox` 的 `SurfaceRaised`）。受 Android 状态栏安全区偏移影响，MyGo 遮挡剔除（`planCull`）未能剔除任何一层（`0 ops culled`），每帧在 GLES 着色器中多绘约 1000 万像素导致 GPU 持续满载 99.9%，正常滑动仅 15–20 FPS。
+    3. **浅色模式多卡片高斯阴影拆分**：浅色主题 `mobCardStyle` 为每张滚动卡片施加 `Blur: 10` 高斯 `BoxShadow`（及迷你播放条 `Blur: 20` 阴影），在滚动与越界时把浅色发现页批次推高至 89 批次、帧耗反弹至 `55 ms`。
+  - **修复与旧提交清理**：
+    - `internal/app/ui_motion.go`：扩展 `renderFadeCover` 支持透传原生 `style.Radius(...)` 着色器圆角，并新增 `renderFadeCoverWithPlaceholder`，让占位底色随 `LiveOpacity` 归零自动跳过绘制，消除封面加载完成后的底层过绘。
+    - `internal/app/ui_mobile.go` + `internal/app/ui_main.go`：移除全部移动端卡片/缩略图/迷你播放条/头像外层冗余 `style.Overflow(style.Clip)`；移动端根 `Box` 及无抽屉展开时的 `mob-shell-outer`/`mob-shell-root` 改为透明，由 `uiTheme.Background` 统一填充整屏底色；发现页卡片深浅双主题统一仅对底部文字区绘制 `Surface` 圆角、封面区由图片原生圆角直绘；浅色 `mobCardStyle` 改用 `0.5dp` 极细边框替代高频高斯阴影并收敛迷你播放条阴影半径；同时保留 `09c885d` 规避框架 `PullToRefresh` 底部 4 倍拉伸的核心机制与 `bot=96` 留白，移除其外层 `wrap` 上冗余的 `style.Overflow(style.Clip)`。
+  - **真机前后对比与全量验收**：在同台 Redmi K20 Pro 真机沿完全相同手势路径复测——搜索页滚动帧间隔由 `49.7 ms`（最高 `414 ms`）降至 `16.6 ms` 满帧 **60 FPS**；发现页底部越界由 `149.1–215 ms`（6.7 FPS）降至深浅双主题均稳定 `23–26 ms`（SurfaceFlinger 中位 `33.2 ms`、帧间位移平滑单调、零反向拉伸陷阱、较原版提速 **4.5–6.5 倍**）；深浅主题真机截图核验卡片圆角、封面与底栏视觉完整，补充深浅主题与封面淡入回归测试并通过全量 `go tool mygo vet .`、`go vet ./...`、`go test -race -count=1 ./...` 与 Android 原生模块检查。
 - **更新弹窗防误触、版本信息补齐 GitHub 地址与简洁发版日志流水线**：
   - **更新弹窗禁止点击空白处关闭**：将桌面端 `renderDesktopUpdateModal` 与移动端 `renderMobileUpdateModal` 由带 `layerOutside` 外部点击关闭的 `ui.DialogBase` 改为 `ui.Show` + `ui.Overlay` + `.Modal()`，保留焦点锁定、点击防穿透与平滑进出场动效，同时彻底禁止点击/轻触遮罩空白处误关更新弹窗，仅通过弹窗内明确按钮（「关闭」「稍后再说」「忽略此版本」等）关闭。
   - **版本信息补齐 GitHub 地址**：在桌面端设置页「软件更新」卡片及移动端「设置 → 软件更新 → 版本信息」卡片中新增项目 GitHub 仓库地址（`https://github.com/Xichun123/MyBilibili`）与一键打开按钮（`OpenGitHubRepo`）。

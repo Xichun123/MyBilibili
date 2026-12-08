@@ -239,30 +239,46 @@ func clamp01(v float64) float64 {
 }
 
 // renderFadeCover 在占位底上以 280ms 柔和淡入真实封面，避免滚动列表时图片生硬闪现。
-func renderFadeCover(getBmp func() *ui.Bitmap, iconSize float32, fallbackColor func() style.Color) {
+// 可通过 imgAttrs 传入 style.Radius(...) 让图片在着色器中原生圆角绘制，避免在外层叠加
+// style.Overflow(style.Clip) 触发滚动/越界缩放时的 CPU 裁剪蒙版重绘。
+// 占位背景色请直接放入 placeholderAttrs（或留空），封面淡入完成后会随 LiveOpacity 归零自动跳过绘制，避免无效过绘。
+func renderFadeCover(getBmp func() *ui.Bitmap, iconSize float32, fallbackColor func() style.Color, imgAttrs ...style.Attr) {
+	renderFadeCoverWithPlaceholder(getBmp, iconSize, fallbackColor, nil, imgAttrs...)
+}
+
+func renderFadeCoverWithPlaceholder(getBmp func() *ui.Bitmap, iconSize float32, fallbackColor func() style.Color, placeholderBg func() style.Color, imgAttrs ...style.Attr) {
 	alpha := ui.AnimateTo(func() float32 {
 		if getBmp() != nil {
 			return 1
 		}
 		return 0
 	}, artFadeAnim)
-	ui.Column().Style(
+	phAttrs := make([]style.Attr, 0, 6+len(imgAttrs))
+	phAttrs = append(phAttrs,
 		style.Width(style.Fill),
 		style.Height(style.Fill),
 		style.Align(style.Center),
 		style.Justify(style.Center),
 		ui.LiveOpacity(func() float32 { return 1 - alpha.Get() }),
-	).PassThrough(true).Children(func() {
+	)
+	if placeholderBg != nil {
+		phAttrs = append(phAttrs, style.Background(placeholderBg))
+	}
+	phAttrs = append(phAttrs, imgAttrs...)
+	ui.Column().Style(phAttrs...).PassThrough(true).Children(func() {
 		ui.Text("♪").Style(style.FontSize(iconSize), style.TextColor(fallbackColor))
 	})
 	ui.Show(func() bool { return getBmp() != nil }, func() {
-		ui.Image(func() ui.ImageSource { return getBmp() }).Fit(ui.Cover).Style(
+		attrs := make([]style.Attr, 0, 6+len(imgAttrs))
+		attrs = append(attrs,
 			style.Position(style.Absolute),
 			style.Top(0),
 			style.Left(0),
 			style.Right(0),
 			style.Bottom(0),
 			ui.LiveOpacity(alpha),
-		).PassThrough(true)
+		)
+		attrs = append(attrs, imgAttrs...)
+		ui.Image(func() ui.ImageSource { return getBmp() }).Fit(ui.Cover).Style(attrs...).PassThrough(true)
 	})
 }

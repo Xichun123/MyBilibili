@@ -201,7 +201,18 @@ func (a *App) View() {
 		}
 	})
 
-	ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(rootBg)).Children(func() {
+	ui.Box().Style(
+		style.Width(style.Fill),
+		style.Height(style.Fill),
+		style.Background(func() style.Color {
+			// 移动端已由 uiTheme.Background = rootBg 负责整屏底色填充，
+			// 避免额外叠加一层全屏着色器绘制造成移动端 GPU 填充率浪费。
+			if isMobile() {
+				return style.Transparent
+			}
+			return rootBg.Get()
+		}),
+	).Children(func() {
 		ui.DynamicOn(shell.Get, func(sk shellKind) {
 			switch sk {
 			case shellMobileMain:
