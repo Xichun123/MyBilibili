@@ -42,6 +42,10 @@
 
 ## 决策日志与实测记录
 
+- **Android 端检查更新规避 GitHub REST API 匿名限流**：
+  - 定位到 Android 端不走桌面签名清单，此前每次检查更新都直接请求 `api.github.com/repos/.../releases/latest`，在共享代理或移动网络出口 IP 上容易触发匿名每小时 60 次限额（HTTP 403/429），弹出「GitHub 接口访问受限，请稍后再试」。
+  - 改造 `internal/updater` 为「GitHub Web 优先 + REST API 按需补全 + Web 附件兜底」流程：优先通过不受 REST API 限额约束的 `github.com/<repo>/releases/latest` 探测最新标签，当前已是最新版本时单次请求直接结束、零 API 配额消耗；检测到新版本时短超时尝试 REST API 补全更新日志与精确文件大小，一旦触发 403/429 或异常立即无缝回退解析 `github.com/<repo>/releases/expanded_assets/<tag>` 获取当前平台安装包直链（如 Android arm64 APK）与发布时间。
+  - 新增模拟 403/429 限流、无更新零 API 调用、纯 HTML 重定向、无正式发布及实网回退测试，通过 `go tool mygo vet .`、`go vet ./...`、`go test -race -count=1 ./...`、`MYBILI_LIVE=1` 实网强制 403 回退验证及 `go tool mygo build -platform android/arm64` 编译打包。
 - **「发现音乐」多源推荐体系升级（桌面端 + 移动端）**：
   - 移除已停更的旧版 `ranking/v2?rid=3` 与已下线的 `dynamic/region` 回退路径，在 `internal/bilibili/discover.go` 新增四个实网在更数据源及多级自动兜底：B 站官方音乐综合热歌榜（`centralization/interface/music/comprehensive/web/rank`，支持翻页换批，兜底至全站音乐周榜 `toplist` 与去噪后的新版 `ranking/v2?rid=1003`）、新歌速递（`centralization/interface/new/music`）、新版音乐分区推荐流（`region/feed/rcmd?from_region=1003`，递增 `display_id` 真换一批并过滤 60 秒以下短段子）以及免登录相关推荐（`archive/related`，优先排序音乐分区曲目）。
   - 在 `internal/app/discover.go`、桌面端与移动端发现页同步接入四段弹簧切换（**猜你喜欢 / 热歌榜 / 新歌速递 / 音乐区**）：已有红心或播放历史的用户默认进入「猜你喜欢」（从本地红心/最近播放/歌单随机抽取最多 3 首种子并发拉取相似曲目并轮询交错去重，点刷新优先切换未用过的种子）；冷启动无记录用户默认进入「热歌榜」，切至「猜你喜欢」时提供友好引导；热歌榜与音乐区点刷新或下拉刷新真正翻页/换批；卡片对无时长字段的新歌条目自动隐藏时长角标避免显示 `00:00`。

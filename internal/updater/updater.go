@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
+	"net/url"
+	"path"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -19,6 +23,12 @@ import (
 const (
 	DefaultGitHubRepo = "Xichun123/MyBilibili"
 	defaultAPIBase    = "https://api.github.com"
+	defaultWebBase    = "https://github.com"
+)
+
+var (
+	reDownloadHref = regexp.MustCompile(`href="([^"]+/releases/download/[^"]+)"`)
+	reRelativeTime = regexp.MustCompile(`<relative-time[^>]*\bdatetime="([^"]+)"`)
 )
 
 // Asset 描述 GitHub Release 中的单个安装包附件。
@@ -71,6 +81,7 @@ func (r *ReleaseInfo) SetInstallFunc(fn func(ctx context.Context, progress func(
 type Service struct {
 	Repo            string
 	APIBase         string
+	WebBase         string
 	FallbackVersion string
 	Client          *http.Client
 	NativeEnabled   func() bool
@@ -86,6 +97,7 @@ func NewService(fallbackVersion string) *Service {
 	return &Service{
 		Repo:            DefaultGitHubRepo,
 		APIBase:         defaultAPIBase,
+		WebBase:         defaultWebBase,
 		FallbackVersion: fallbackVersion,
 		Client: &http.Client{
 			Transport: tr,
@@ -129,6 +141,25 @@ func (s *Service) apiBase() string {
 		return strings.TrimRight(strings.TrimSpace(s.APIBase), "/")
 	}
 	return defaultAPIBase
+}
+
+func (s *Service) webBase() string {
+	if s != nil && strings.TrimSpace(s.WebBase) != "" {
+		return strings.TrimRight(strings.TrimSpace(s.WebBase), "/")
+	}
+	// 若调用方显式指定了自定义 APIBase（如离线单元测试）而未配置 WebBase，则不额外请求公网 github.com。
+	if s != nil && strings.TrimSpace(s.APIBase) != "" && strings.TrimRight(strings.TrimSpace(s.APIBase), "/") != defaultAPIBase {
+		return ""
+	}
+	return defaultWebBase
+}
+
+func (s *Service) userAgent() string {
+	uaVer := s.Current()
+	if uaVer == "" {
+		uaVer = "dev"
+	}
+	return "MyBilibili/" + uaVer
 }
 
 func (s *Service) httpClient() *http.Client {
@@ -188,7 +219,7 @@ func (s *Service) Check(ctx context.Context) (*ReleaseInfo, error) {
 			// 若更新清单未内置更新日志，尝试短超时补拉 GitHub Release 说明（失败不影响主流程）。
 			if info.ReleaseNotes == "" {
 				noteCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-				if gh, ghErr := s.fetchLatestGitHubRelease(noteCtx); ghErr == nil && gh != nil {
+				if gh, ghErr := s.fetchLatestGitHubReleaseAPI(noteCtx); ghErr == nil && gh != nil {
 					if NormalizeVersion(gh.TagName) == latest && strings.TrimSpace(gh.Body) != "" {
 						info.ReleaseNotes = strings.TrimSpace(gh.Body)
 					}
@@ -224,7 +255,7 @@ func (s *Service) checkGitHubRelease(ctx context.Context, current string) (*Rele
 	repo := s.repo()
 	releasesURL := fmt.Sprintf("https://github.com/%s/releases", repo)
 
-	rel, err := s.fetchLatestGitHubRelease(ctx)
+	rel, err := s.fetchLatestRelease(ctx, current)
 	if err != nil {
 		if errors.Is(err, errNoReleaseFound) {
 			return &ReleaseInfo{
@@ -275,18 +306,237 @@ func (s *Service) checkGitHubRelease(ctx context.Context, current string) (*Rele
 
 var errNoReleaseFound = errors.New("no release found")
 
-func (s *Service) fetchLatestGitHubRelease(ctx context.Context) (*githubRelease, error) {
+// fetchLatestRelease 优先通过不受 api.github.com 匿名每小时 60 次限额约束的 github.com
+// Web 入口探测最新版本：
+//  1. 若当前已是最新版本，单次请求直接结束，完全不消耗 GitHub REST API 配额；
+//  2. 若存在新版本，短超时尝试补拉 REST API 获取完整更新日志与精确文件大小；
+//  3. 若 REST API 触发 403/429 限流或异常，无缝回退解析 github.com/releases/expanded_assets/<tag>
+//     以获取当前平台安装包直链。
+func (s *Service) fetchLatestRelease(ctx context.Context, current string) (*githubRelease, error) {
+	if s.webBase() == "" {
+		return s.fetchLatestGitHubReleaseAPI(ctx)
+	}
+
+	tag, htmlURL, webErr := s.fetchLatestReleaseTagWeb(ctx)
+	if webErr != nil {
+		if errors.Is(webErr, errNoReleaseFound) {
+			return nil, errNoReleaseFound
+		}
+		// Web 入口不可用时尝试回退至 REST API
+		if ctx.Err() == nil {
+			if apiRel, apiErr := s.fetchLatestGitHubReleaseAPI(ctx); apiErr == nil {
+				return apiRel, nil
+			}
+		}
+		return nil, webErr
+	}
+
+	latest := NormalizeVersion(tag)
+	if latest != "" && current != "" && CompareVersions(latest, current) <= 0 {
+		return &githubRelease{
+			TagName: tag,
+			HTMLURL: htmlURL,
+		}, nil
+	}
+
+	// 发现新版本：优先短超时尝试 REST API 补全更新日志与精确附件大小，失败不影响主流程。
+	if ctx.Err() == nil {
+		enrichCtx, cancel := withSubTimeout(ctx, 5*time.Second)
+		apiRel, apiErr := s.fetchLatestGitHubReleaseAPI(enrichCtx)
+		cancel()
+		if apiErr == nil && apiRel != nil && (latest == "" || NormalizeVersion(apiRel.TagName) == latest) {
+			if apiRel.HTMLURL == "" {
+				apiRel.HTMLURL = htmlURL
+			}
+			return apiRel, nil
+		}
+	}
+
+	assets, pubAt, _ := s.fetchWebReleaseAssets(ctx, tag)
+	return &githubRelease{
+		TagName:     tag,
+		HTMLURL:     htmlURL,
+		PublishedAt: pubAt,
+		Assets:      assets,
+	}, nil
+}
+
+func withSubTimeout(ctx context.Context, maxDur time.Duration) (context.Context, context.CancelFunc) {
+	dur := maxDur
+	if dl, ok := ctx.Deadline(); ok {
+		rem := time.Until(dl)
+		if rem <= 0 {
+			return ctx, func() {}
+		}
+		if half := rem / 2; half < dur {
+			dur = half
+		}
+	}
+	return context.WithTimeout(ctx, dur)
+}
+
+func (s *Service) fetchLatestReleaseTagWeb(ctx context.Context) (string, string, error) {
+	webBase := s.webBase()
+	endpoint := fmt.Sprintf("%s/%s/releases/latest", webBase, s.repo())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", "", fmt.Errorf("构造检查更新请求失败: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", s.userAgent())
+
+	resp, err := s.httpClient().Do(req)
+	if err != nil {
+		return "", "", friendlyCheckError(err)
+	}
+	defer resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return "", "", errNoReleaseFound
+	case http.StatusForbidden, http.StatusTooManyRequests:
+		return "", "", errors.New("GitHub 访问受限，请稍后再试")
+	default:
+		return "", "", fmt.Errorf("检查更新失败（GitHub 返回 %d）", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	if err != nil {
+		return "", "", fmt.Errorf("读取 GitHub 发布信息失败: %w", err)
+	}
+
+	var payload struct {
+		TagName string `json:"tag_name"`
+	}
+	_ = json.Unmarshal(body, &payload)
+	tag := strings.TrimSpace(payload.TagName)
+
+	var finalPath string
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalPath = resp.Request.URL.Path
+	}
+	if tag == "" && finalPath != "" {
+		tag = extractTagFromReleasePath(finalPath)
+	}
+	if tag == "" {
+		if isReleasesIndexPath(finalPath) {
+			return "", "", errNoReleaseFound
+		}
+		return "", "", errors.New("无法识别 GitHub 最新发布版本")
+	}
+
+	htmlURL := fmt.Sprintf("%s/%s/releases/tag/%s", webBase, s.repo(), url.PathEscape(tag))
+	return tag, htmlURL, nil
+}
+
+func (s *Service) fetchWebReleaseAssets(ctx context.Context, tag string) ([]Asset, time.Time, error) {
+	webBase := s.webBase()
+	if webBase == "" || strings.TrimSpace(tag) == "" {
+		return nil, time.Time{}, nil
+	}
+	endpoint := fmt.Sprintf("%s/%s/releases/expanded_assets/%s", webBase, s.repo(), url.PathEscape(tag))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	req.Header.Set("Accept", "text/html")
+	req.Header.Set("User-Agent", s.userAgent())
+
+	resp, err := s.httpClient().Do(req)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, time.Time{}, fmt.Errorf("expanded_assets status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	assets, pubAt := parseExpandedAssetsHTML(webBase, string(body))
+	return assets, pubAt, nil
+}
+
+func parseExpandedAssetsHTML(webBase, htmlBody string) ([]Asset, time.Time) {
+	baseURL, err := url.Parse(webBase)
+	if err != nil {
+		return nil, time.Time{}
+	}
+	matches := reDownloadHref.FindAllStringSubmatch(htmlBody, -1)
+	seen := make(map[string]struct{}, len(matches))
+	assets := make([]Asset, 0, len(matches))
+	for _, m := range matches {
+		rawHref := strings.TrimSpace(html.UnescapeString(m[1]))
+		if rawHref == "" {
+			continue
+		}
+		ref, err := url.Parse(rawHref)
+		if err != nil {
+			continue
+		}
+		resolved := baseURL.ResolveReference(ref)
+		dlURL := resolved.String()
+		if _, dup := seen[dlURL]; dup {
+			continue
+		}
+		base := path.Base(resolved.Path)
+		if base == "" || base == "." || base == "/" {
+			continue
+		}
+		name, err := url.PathUnescape(base)
+		if err != nil || name == "" {
+			name = base
+		}
+		seen[dlURL] = struct{}{}
+		assets = append(assets, Asset{
+			Name:        name,
+			DownloadURL: dlURL,
+		})
+	}
+
+	var pubAt time.Time
+	if m := reRelativeTime.FindStringSubmatch(htmlBody); len(m) > 1 {
+		if t, err := time.Parse(time.RFC3339, strings.TrimSpace(m[1])); err == nil {
+			pubAt = t
+		}
+	}
+	return assets, pubAt
+}
+
+func extractTagFromReleasePath(urlPath string) string {
+	const marker = "/releases/tag/"
+	idx := strings.Index(urlPath, marker)
+	if idx < 0 {
+		return ""
+	}
+	rest := strings.Trim(urlPath[idx+len(marker):], "/")
+	if rest == "" {
+		return ""
+	}
+	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+		rest = rest[:slash]
+	}
+	if unescaped, err := url.PathUnescape(rest); err == nil {
+		rest = unescaped
+	}
+	return strings.TrimSpace(rest)
+}
+
+func isReleasesIndexPath(urlPath string) bool {
+	trimmed := strings.TrimRight(strings.TrimSpace(urlPath), "/")
+	return strings.HasSuffix(trimmed, "/releases")
+}
+
+func (s *Service) fetchLatestGitHubReleaseAPI(ctx context.Context) (*githubRelease, error) {
 	endpoint := fmt.Sprintf("%s/repos/%s/releases/latest", s.apiBase(), s.repo())
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("构造检查更新请求失败: %w", err)
 	}
-	uaVer := s.Current()
-	if uaVer == "" {
-		uaVer = "dev"
-	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "MyBilibili/"+uaVer)
+	req.Header.Set("User-Agent", s.userAgent())
 
 	resp, err := s.httpClient().Do(req)
 	if err != nil {
