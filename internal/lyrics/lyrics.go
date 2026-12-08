@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/netproxy"
+
 	"mybilibili/internal/bilibili"
 )
 
@@ -220,7 +222,10 @@ type Fetcher struct {
 
 func NewFetcher(bili *bilibili.Client) *Fetcher {
 	return &Fetcher{
-		httpClient: &http.Client{Timeout: 10 * time.Second},
+		httpClient: &http.Client{
+			Transport: netproxy.Transport(),
+			Timeout:   10 * time.Second,
+		},
 		bili:       bili,
 	}
 }

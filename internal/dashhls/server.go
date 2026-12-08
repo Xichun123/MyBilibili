@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo/netproxy"
+
 	"mybilibili/internal/bilibili"
 )
 
@@ -102,13 +104,13 @@ type Server struct {
 // NewServer 启动本地 127.0.0.1 虚拟 HLS 代理服务器。
 func NewServer(httpClient *http.Client) (*Server, error) {
 	if httpClient == nil {
+		tr := netproxy.Transport().Clone()
+		tr.MaxIdleConns = 32
+		tr.MaxIdleConnsPerHost = 16
+		tr.IdleConnTimeout = 90 * time.Second
 		httpClient = &http.Client{
-			Transport: &http.Transport{
-				MaxIdleConns:        32,
-				MaxIdleConnsPerHost: 16,
-				IdleConnTimeout:     90 * time.Second,
-			},
-			Timeout: 25 * time.Second,
+			Transport: tr,
+			Timeout:   25 * time.Second,
 		}
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

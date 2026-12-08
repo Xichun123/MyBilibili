@@ -158,11 +158,15 @@ func (a *App) CheckForUpdates(silent bool) {
 				toast = "当前已是最新版本"
 			}
 		}
-		if openModal && runtime.GOOS != "android" && runtime.GOOS != "ios" {
-			a.updateModalOpen = true
-		}
+		shouldOpen := openModal && runtime.GOOS != "android" && runtime.GOOS != "ios"
 		// 先投递主线程刷新信号再清除 checking，保证等待检查完成的调用方紧接渲染即可见到最新状态。
-		a.notifyUpdateState()
+		a.postMain(func() {
+			if shouldOpen {
+				a.updateModalOpen.Set(true)
+			}
+			bumpSig(a.updateVer)
+			a.syncTray()
+		})
 		a.updateChecking = false
 		a.dataMu.Unlock()
 
@@ -306,8 +310,8 @@ func (a *App) IgnoreCurrentUpdate() {
 	if ver != "" {
 		a.ignoredUpdateVer = ver
 	}
-	a.updateModalOpen = false
 	a.dataMu.Unlock()
+	a.updateModalOpen.Set(false)
 	a.notifyUpdateState()
 	if ver != "" {
 		_ = a.store.SetIgnoredUpdateVersion(ver)
@@ -316,24 +320,11 @@ func (a *App) IgnoreCurrentUpdate() {
 }
 
 func (a *App) openUpdateModal() {
-	a.dataMu.Lock()
-	a.updateModalOpen = true
-	a.dataMu.Unlock()
-	a.notifyUpdateState()
+	a.updateModalOpen.Set(true)
 }
 
 func (a *App) closeUpdateModal() {
-	a.dataMu.Lock()
-	a.updateModalOpen = false
-	a.dataMu.Unlock()
-	a.notifyUpdateState()
-}
-
-func (a *App) isUpdateModalOpen() bool {
-	a.dataMu.RLock()
-	open := a.updateModalOpen
-	a.dataMu.RUnlock()
-	return open
+	a.updateModalOpen.Set(false)
 }
 
 // renderDesktopUpdateSettingsCard 桌面端「外观与设置」中的软件更新分组卡片。
@@ -346,7 +337,7 @@ func (a *App) renderDesktopUpdateSettingsCard() {
 
 		ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 			ui.Text("软件更新").Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(pal.TextMuted), style.Padding(0, 0, 0, 4))
-			ui.Column().Style(style.Width(style.Fill), style.Padding(16, 20), style.Gap(14), deskCardStyle(pal, 16)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(16, 20), style.Gap(14), deskCard16).Children(func() {
 				// 第一行：当前版本与来源 + 主操作按钮
 				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(16)).Children(func() {
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
@@ -463,169 +454,147 @@ func (a *App) renderDesktopUpdateSettingsCard() {
 // renderDesktopUpdateModal 桌面端更新详情与一键升级居中弹窗（严格位于半透明遮罩之上）。
 func (a *App) renderDesktopUpdateModal() {
 	c := ui.Current()
-	ui.Shortcut(0, ui.KeyEscape, func() {
-		a.closeUpdateModal()
-	})
+	ui.DialogBase(a.updateModalOpen, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(tokOverlay))
 
-	ui.Box().Key("desk-upd-layer").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Children(func() {
-		scrim := ui.ButtonBase().Key("desk-upd-scrim").Style(
-			style.Position(style.Absolute),
-			style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-			style.Background(func() style.Color { return a.palette().Overlay }),
-		).FocusRing(false).Label("关闭更新遮罩")
-		scrim.OnClick(func() {
-			a.closeUpdateModal()
-		})
+		panelAttrs := []style.Attr{
+			style.Width(func() style.Length {
+				winW := c.Size().Get().Width
+				modalW := float32(468)
+				if winW > 0 && winW-32 < modalW {
+					modalW = max(float32(300), winW-32)
+				}
+				return style.Px(modalW)
+			}),
+			style.Padding(22),
+			style.Gap(14),
+			deskCard16,
+			style.Shadow(style.BoxShadow{X: 0, Y: 20, Blur: 56, Spread: -8, Color: style.RGBA(0, 0, 0, 0.34)}),
+		}
+		if !a.isHeadless {
+			panelAttrs = append(panelAttrs,
+				style.Enter(style.Y(14), style.Scale(0.96), style.Opacity(0.45)),
+				style.Exit(style.Y(10), style.Scale(0.96), style.Opacity(0)),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}, Pose: true, Opacity: true}),
+			)
+		}
+		panel.Key("desk-upd-card").Style(panelAttrs...)
 
-		// 居中容器与遮罩同为 Absolute 兄弟节点，确保弹窗严格绘制并命中在半透明遮罩之上
-		ui.Column().Style(
-			style.Position(style.Absolute),
-			style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-			style.Align(style.Center), style.Justify(style.Center),
-		).PassThrough(true).Children(func() {
-			card := ui.Column().Key("desk-upd-card").Style(
-				style.Width(func() style.Length {
-					winW := c.Size().Get().Width
-					modalW := float32(468)
-					if winW > 0 && winW-32 < modalW {
-						modalW = max(float32(300), winW-32)
+		ui.Dynamic(func() {
+			_ = a.updateVer.Get()
+			pal := a.palette()
+			st := a.snapshotUpdate()
+			if st.info == nil {
+				return
+			}
+			info := st.info
+
+			// 顶部标题行
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+					ui.Box().Style(style.Width(34), style.Height(34), style.Radius(10), style.Background(pal.AccentSoft), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						ui.Icon(iconDownload).Style(style.Width(17), style.Height(17), style.TextColor(pal.Accent))
+					})
+					ui.Column().Style(style.Gap(2)).Children(func() {
+						title := "发现新版本"
+						if st.readyToRestart {
+							title = "新版本已准备就绪"
+						}
+						ui.Text(title).Style(style.FontSize(16), style.FontWeight(700), style.TextColor(pal.Text))
+						meta := fmt.Sprintf("%s  →  %s", nonEmptyStr(info.CurrentVersion, "当前"), info.LatestVersion)
+						if !info.PublishedAt.IsZero() {
+							meta += "  ·  " + info.PublishedAt.Local().Format("2006-01-02")
+						}
+						ui.Text(meta).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(pal.TextMuted))
+					})
+				})
+				iconButton(iconClose, 15, pal.TextSecondary, "关闭").Key("upd-modal-close").Style(style.Margin(0, -6, 0, 0)).OnClick(func() {
+					a.closeUpdateModal()
+				})
+			})
+
+			// 更新方式说明标签
+			modeDesc := "来源：GitHub Releases"
+			if info.CanSelfInstall {
+				modeDesc = "支持应用内自动验签下载，完成后一键重启升级"
+			} else if info.AssetName != "" {
+				if info.AssetSize > 0 {
+					modeDesc = fmt.Sprintf("已匹配当前平台安装包：%s（%s）", info.AssetName, formatBytes(info.AssetSize))
+				} else {
+					modeDesc = "已匹配当前平台安装包：" + info.AssetName
+				}
+			}
+			ui.Text(modeDesc).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
+
+			// 更新日志滚动区
+			notes := strings.TrimSpace(info.ReleaseNotes)
+			if notes == "" {
+				notes = "本次更新包含功能体验优化与问题修复，可点击下方链接查看完整发布说明。"
+			}
+			ui.Box().Style(style.Width(style.Fill), style.Radius(12), style.Background(pal.Canvas), style.Padding(12, 14)).Children(func() {
+				ui.ScrollView().Key("desk-upd-notes").Style(style.Width(style.Fill), style.MaxHeight(210)).Children(func() {
+					ui.Text(notes).Style(style.FontSize(12.5), style.LineHeight(1.55), style.TextColor(pal.TextSecondary))
+				})
+			})
+
+			// 下载进度条或错误状态
+			if st.installing {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+					frac := float32(0.35)
+					if st.progress >= 0 {
+						frac = float32(min(1, max(0, st.progress)))
 					}
-					return style.Px(modalW)
-				}),
-				style.Padding(22),
-				style.Gap(14),
-				style.Dynamic(func() style.Attr {
-					return style.Of(
-						deskCardStyle(a.palette(), 16),
-						style.Shadow(style.BoxShadow{X: 0, Y: 20, Blur: 56, Spread: -8, Color: style.RGBA(0, 0, 0, 0.34)}),
-					)
-				}),
-			).OnClick(func() {}) // 拦截弹窗内空白点击，避免误触背板关闭
-			if !a.isHeadless {
-				card.Style(
-					style.Enter(style.Y(14), style.Scale(0.96), style.Opacity(0.45)),
-					ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}, Pose: true, Opacity: true}),
-				)
+					ui.Box().Style(style.Width(style.Fill), style.Height(6), style.Radius(3), style.Background(pal.Text.Alpha(0.12)), style.Overflow(style.Clip)).Children(func() {
+						ui.Box().Style(style.Height(style.Fill), style.Width(style.Percent(frac*100)), style.Radius(3), style.Background(pal.Accent))
+					})
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween)).Children(func() {
+						ui.Text(st.statusText).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(pal.TextSecondary))
+						if st.total > 0 {
+							ui.Textf("%s / %s", formatBytes(st.downloaded), formatBytes(st.total)).
+								Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(pal.TextMuted), style.NoWrap(true))
+						}
+					})
+				})
+			} else if st.statusErr && st.statusText != "" {
+				ui.Text(st.statusText).Style(style.FontSize(12), style.TextColor(pal.Danger))
 			}
 
-			card.Children(func() {
-				ui.Dynamic(func() {
-					_ = a.updateVer.Get()
-					pal := a.palette()
-					st := a.snapshotUpdate()
-					if st.info == nil {
-						return
-					}
-					info := st.info
-
-					// 顶部标题行
-					ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(10)).Children(func() {
-						ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-							ui.Box().Style(style.Width(34), style.Height(34), style.Radius(10), style.Background(pal.AccentSoft), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-								ui.Icon(iconDownload).Style(style.Width(17), style.Height(17), style.TextColor(pal.Accent))
-							})
-							ui.Column().Style(style.Gap(2)).Children(func() {
-								title := "发现新版本"
-								if st.readyToRestart {
-									title = "新版本已准备就绪"
-								}
-								ui.Text(title).Style(style.FontSize(16), style.FontWeight(700), style.TextColor(pal.Text))
-								meta := fmt.Sprintf("%s  →  %s", nonEmptyStr(info.CurrentVersion, "当前"), info.LatestVersion)
-								if !info.PublishedAt.IsZero() {
-									meta += "  ·  " + info.PublishedAt.Local().Format("2006-01-02")
-								}
-								ui.Text(meta).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(pal.TextMuted))
-							})
+			// 底部按钮区
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(8)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+					if !st.readyToRestart && !st.installing {
+						ui.Button("忽略此版本").Key("upd-modal-ignore").OnClick(func() {
+							a.IgnoreCurrentUpdate()
 						})
-						iconButton(iconClose, 15, pal.TextSecondary, "关闭").Key("upd-modal-close").Style(style.Margin(0, -6, 0, 0)).OnClick(func() {
+					}
+					ui.Button("发布页").Key("upd-modal-github").OnClick(func() {
+						a.OpenReleasePage()
+					})
+				})
+				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+					if !st.installing {
+						ui.Button("稍后再说").Key("upd-modal-later").OnClick(func() {
 							a.closeUpdateModal()
 						})
-					})
-
-					// 更新方式说明标签
-					modeDesc := "来源：GitHub Releases"
-					if info.CanSelfInstall {
-						modeDesc = "支持应用内自动验签下载，完成后一键重启升级"
-					} else if info.AssetName != "" {
-						if info.AssetSize > 0 {
-							modeDesc = fmt.Sprintf("已匹配当前平台安装包：%s（%s）", info.AssetName, formatBytes(info.AssetSize))
-						} else {
-							modeDesc = "已匹配当前平台安装包：" + info.AssetName
+					}
+					switch {
+					case st.readyToRestart:
+						ui.PrimaryButton("立即重启应用").Key("upd-modal-restart").OnClick(func() {
+							a.RestartToApplyUpdate()
+						})
+					case info.CanSelfInstall:
+						lbl := "下载并更新"
+						if st.installing {
+							lbl = "正在下载…"
 						}
+						ui.PrimaryButton(lbl).Key("upd-modal-install").Disabled(st.installing).OnClick(func() {
+							a.InstallUpdate()
+						})
+					default:
+						ui.PrimaryButton("下载安装包").Key("upd-modal-dl").OnClick(func() {
+							a.OpenUpdateDownload()
+						})
 					}
-					ui.Text(modeDesc).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
-
-					// 更新日志滚动区
-					notes := strings.TrimSpace(info.ReleaseNotes)
-					if notes == "" {
-						notes = "本次更新包含功能体验优化与问题修复，可点击下方链接查看完整发布说明。"
-					}
-					ui.Box().Style(style.Width(style.Fill), style.Radius(12), style.Background(pal.Canvas), style.Padding(12, 14)).Children(func() {
-						ui.ScrollView().Key("desk-upd-notes").Style(style.Width(style.Fill), style.MaxHeight(210)).Children(func() {
-							ui.Text(notes).Style(style.FontSize(12.5), style.LineHeight(1.55), style.TextColor(pal.TextSecondary))
-						})
-					})
-
-					// 下载进度条或错误状态
-					if st.installing {
-						ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-							frac := float32(0.35)
-							if st.progress >= 0 {
-								frac = float32(min(1, max(0, st.progress)))
-							}
-							ui.Box().Style(style.Width(style.Fill), style.Height(6), style.Radius(3), style.Background(pal.Text.Alpha(0.12)), style.Overflow(style.Clip)).Children(func() {
-								ui.Box().Style(style.Height(style.Fill), style.Width(style.Percent(frac*100)), style.Radius(3), style.Background(pal.Accent))
-							})
-							ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween)).Children(func() {
-								ui.Text(st.statusText).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(pal.TextSecondary))
-								if st.total > 0 {
-									ui.Textf("%s / %s", formatBytes(st.downloaded), formatBytes(st.total)).
-										Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(pal.TextMuted), style.NoWrap(true))
-								}
-							})
-						})
-					} else if st.statusErr && st.statusText != "" {
-						ui.Text(st.statusText).Style(style.FontSize(12), style.TextColor(pal.Danger))
-					}
-
-					// 底部按钮区
-					ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(8)).Children(func() {
-						ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-							if !st.readyToRestart && !st.installing {
-								ui.Button("忽略此版本").Key("upd-modal-ignore").OnClick(func() {
-									a.IgnoreCurrentUpdate()
-								})
-							}
-							ui.Button("发布页").Key("upd-modal-github").OnClick(func() {
-								a.OpenReleasePage()
-							})
-						})
-						ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-							if !st.installing {
-								ui.Button("稍后再说").Key("upd-modal-later").OnClick(func() {
-									a.closeUpdateModal()
-								})
-							}
-							switch {
-							case st.readyToRestart:
-								ui.PrimaryButton("立即重启应用").Key("upd-modal-restart").OnClick(func() {
-									a.RestartToApplyUpdate()
-								})
-							case info.CanSelfInstall:
-								lbl := "下载并更新"
-								if st.installing {
-									lbl = "正在下载…"
-								}
-								ui.PrimaryButton(lbl).Key("upd-modal-install").Disabled(st.installing).OnClick(func() {
-									a.InstallUpdate()
-								})
-							default:
-								ui.PrimaryButton("下载安装包").Key("upd-modal-dl").OnClick(func() {
-									a.OpenUpdateDownload()
-								})
-							}
-						})
-					})
 				})
 			})
 		})

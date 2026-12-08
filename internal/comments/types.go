@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/netproxy"
+
 	"mybilibili/internal/bilibili"
 )
 
@@ -106,7 +108,10 @@ type Service struct {
 // NewService 创建双源评论服务；bili 可为空（无头或仅测网易云时）。
 func NewService(bili *bilibili.Client) *Service {
 	return &Service{
-		httpClient:         &http.Client{Timeout: 10 * time.Second},
+		httpClient: &http.Client{
+			Transport: netproxy.Transport(),
+			Timeout:   10 * time.Second,
+		},
 		bili:               bili,
 		neteaseBaseURL:     "https://music.163.com",
 		neteaseEAPIBaseURL: "https://interface.music.163.com",

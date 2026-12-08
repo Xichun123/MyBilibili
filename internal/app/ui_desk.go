@@ -70,6 +70,13 @@ func newDeskLyrics(a *App) *deskLyrics {
 	return d
 }
 
+func (d *deskLyrics) SetClosing(closing bool) {
+	if d == nil {
+		return
+	}
+	d.closing = closing
+}
+
 func (d *deskLyrics) Close() {
 	if d == nil {
 		return

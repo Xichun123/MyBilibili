@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -197,42 +198,30 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 			ui.Row().Style(s.Grow(1), s.Width(s.Fill), s.Padding(14, 34, 24, 34), s.Gap(40), s.Align(s.Stretch)).Children(func() {
 				// 左栏
 				ui.Column().Style(s.Width(410), s.Height(s.Fill), s.Justify(s.Center), s.Align(s.Center), s.Gap(18)).Children(func() {
-					// 封面位 / 内嵌小窗视频槽位
-					type coverSlotKey struct {
-						trackKey string
-						videoOn  bool
-					}
-					slotKey := ui.NewMemo(func() coverSlotKey {
+					// 封面位 / 内嵌小窗视频槽位：常规音频态保留外框并借助 ContentTransition 丝滑淡入切歌封面，仅在封面小窗视频开关时切换分支
+					coverVideoOn := ui.NewMemo(func() bool {
 						a.playerVer.Get()
 						snap := a.player.Snapshot()
-						tk := ""
-						if snap.Track != nil {
-							tk = snap.Track.Key()
-						}
-						return coverSlotKey{
-							trackKey: tk,
-							videoOn:  snap.VideoMode == player.VideoCover && getVideo() != nil,
-						}
+						return snap.VideoMode == player.VideoCover && getVideo() != nil
 					})
-					ui.DynamicOn(slotKey.Get, func(sk coverSlotKey) {
-						covKey := "desk-np-cover-empty"
-						if sk.trackKey != "" {
-							covKey = "desk-np-cover-" + sk.trackKey
+					curCoverBmp := ui.NewMemo(func() *ui.Bitmap {
+						a.playerVer.Get()
+						a.coverVer.Get()
+						if tr := a.player.Snapshot().Track; tr != nil {
+							return a.coverBitmap(tr.CoverURL)
 						}
-						snap := a.player.Snapshot()
-						coverURL := ""
-						if snap.Track != nil {
-							coverURL = snap.Track.CoverURL
-						}
-						ui.Box().Key(covKey).Style(
-							s.Width(360),
-							s.Height(248),
-							s.Radius(18),
-							s.Overflow(s.Clip),
-							s.Background(s.Hex("#14151a")),
-							s.Shadow(s.BoxShadow{X: 0, Y: 18, Blur: 44, Spread: 0, Color: s.RGBA(0, 0, 0, 0.50)}),
-						).Children(func() {
-							if sk.videoOn {
+						return nil
+					})
+					ui.Box().Key("desk-np-cover").Style(
+						s.Width(360),
+						s.Height(248),
+						s.Radius(18),
+						s.Overflow(s.Clip),
+						s.Background(s.Hex("#14151a")),
+						s.Shadow(s.BoxShadow{X: 0, Y: 18, Blur: 44, Spread: 0, Color: s.RGBA(0, 0, 0, 0.50)}),
+					).Children(func() {
+						ui.DynamicOn(coverVideoOn.Get, func(vidOn bool) {
+							if vidOn {
 								if vp := getVideo(); vp != nil {
 									vp.Render().Key("cover-video")
 								}
@@ -241,12 +230,12 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 									return !a.player.Snapshot().VideoReady
 								}, func() {
 									// 首帧尚未对齐当前音频进度前，保持专辑封面覆盖，避免闪现第 0 秒第一帧。
-									ui.Show(func() bool { return a.coverBitmap(coverURL) != nil }, func() {
-										ui.Image(func() ui.ImageSource { return a.coverBitmap(coverURL) }).Fit(ui.Cover).
+									ui.Show(func() bool { return curCoverBmp.Get() != nil }, func() {
+										ui.Image(func() ui.ImageSource { return curCoverBmp.Get() }).Fit(ui.Cover).
 											Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
 									})
 									ui.Column().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0), s.Background(s.RGBA(0, 0, 0, 0.45)), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-										ui.Text("正在同步原视频画面…").Style(s.FontSize(13), s.TextColor(textMain))
+										loadingNotice("正在同步原视频画面…", textMain, npPal.Accent)
 									})
 								})
 								ui.Show(func() bool {
@@ -255,7 +244,7 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 									return sn.VideoReady && (sn.Loading || sn.Buffering)
 								}, func() {
 									ui.Column().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0), s.Background(s.RGBA(0, 0, 0, 0.45)), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-										ui.Text("正在缓冲原视频…").Style(s.FontSize(13), s.TextColor(textMain))
+										loadingNotice("正在缓冲原视频…", textMain, npPal.Accent)
 									})
 								})
 								ui.Row().Style(s.Position(s.Absolute), s.Right(10), s.Bottom(10), s.Gap(4)).Children(func() {
@@ -267,57 +256,95 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 									})
 								})
 							} else {
-								renderFadeCover(
-									func() *ui.Bitmap { return a.coverBitmap(coverURL) },
-									56,
-									func() s.Color { return npPal.Accent },
-								)
+								ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+									ui.Column().Style(
+										s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+										s.Align(s.Center), s.Justify(s.Center),
+									).Children(func() {
+										ui.Icon(iconMusic).Style(s.Width(56), s.Height(56), s.TextColor(npPal.Accent))
+									})
+									ui.Show(func() bool { return curCoverBmp.Get() != nil }, func() {
+										img := ui.Image(func() ui.ImageSource { return curCoverBmp.Get() }).Fit(ui.Cover).
+											Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
+										if !a.isHeadless {
+											img.ContentTransition(ui.ContentTransition{})
+										}
+									})
+								})
 							}
 						})
 					})
 
-					// 曲目标题 + 喜欢按钮
-					ui.Dynamic(func() {
+					// 曲目标题 + 喜欢按钮（保留式结构 + ContentTransition，暂停/音量变化零重建）
+					hasTrack := ui.NewMemo(func() bool {
 						a.playerVer.Get()
-						snap := a.player.Snapshot()
-						if snap.Track == nil {
-							return
+						return a.player.Snapshot().Track != nil
+					})
+					curTitle := ui.NewMemo(func() string {
+						a.playerVer.Get()
+						if tr := a.player.Snapshot().Track; tr != nil {
+							return tr.DisplayTitle()
 						}
-						tr := *snap.Track
+						return ""
+					})
+					curSubtitle := ui.NewMemo(func() string {
+						a.playerVer.Get()
+						if tr := a.player.Snapshot().Track; tr != nil {
+							return tr.Subtitle()
+						}
+						return ""
+					})
+					curStatus := ui.NewMemo(func() string {
+						a.playerVer.Get()
+						return a.player.Snapshot().StatusText
+					})
+					curFav := ui.NewMemo(func() bool {
+						a.playerVer.Get()
+						a.libraryVer.Get()
+						if tr := a.player.Snapshot().Track; tr != nil {
+							return a.store.IsFavorite(tr.Key())
+						}
+						return false
+					})
+
+					ui.Show(hasTrack.Get, func() {
 						ui.Row().Style(s.Width(s.Fill), s.MaxWidth(360), s.Align(s.Center), s.Gap(10)).Children(func() {
 							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-								ui.Text(tr.DisplayTitle()).Style(s.FontSize(20), s.FontWeight(800), s.TextColor(textMain), s.MaxLines(2))
-								ui.Text(tr.Subtitle()).Style(s.FontSize(13), s.TextColor(textSub), s.SingleLine(true))
-								if snap.StatusText != "" {
-									ui.Text(snap.StatusText).Style(s.FontSize(12), s.TextColor(npPal.Accent), s.SingleLine(true))
+								titleEl := ui.Text(curTitle.Get).Style(s.FontSize(20), s.FontWeight(800), s.TextColor(textMain), s.MaxLines(2))
+								subEl := ui.Text(curSubtitle.Get).Style(s.FontSize(13), s.TextColor(textSub), s.SingleLine(true))
+								if !a.isHeadless {
+									titleEl.ContentTransition(ui.ContentTransition{})
+									subEl.ContentTransition(ui.ContentTransition{})
 								}
+								ui.Show(func() bool { return curStatus.Get() != "" }, func() {
+									ui.Text(curStatus.Get).Style(s.FontSize(12), s.TextColor(npPal.Accent), s.SingleLine(true))
+								})
 							})
 							iconButtonDyn(
 								func() *ui.SVG {
-									a.libraryVer.Get()
-									if a.store.IsFavorite(tr.Key()) {
+									if curFav.Get() {
 										return iconHeartFill
 									}
 									return iconHeart
 								},
 								18,
 								func() s.Color {
-									a.libraryVer.Get()
-									if a.store.IsFavorite(tr.Key()) {
+									if curFav.Get() {
 										return npPal.Accent
 									}
 									return textSub
 								},
 								func() string {
-									a.libraryVer.Get()
-									if a.store.IsFavorite(tr.Key()) {
+									if curFav.Get() {
 										return "取消喜欢"
 									}
 									return "喜欢"
 								},
 							).Key("np-like").OnClick(func() {
-								_, _ = a.store.ToggleFavorite(tr)
-								bumpSig(a.libraryVer)
+								if tr := a.player.Snapshot().Track; tr != nil {
+									_, _ = a.store.ToggleFavorite(*tr)
+									bumpSig(a.libraryVer)
+								}
 							})
 						})
 					})
@@ -505,7 +532,7 @@ func (a *App) renderLyricsPanel(textMain, textSub, textMuted s.Color) {
 		}
 	})
 
-	// 实时高亮行（仅随进度与歌词偏移变化，避免整页重建歌词行）
+	// 实时高亮行（仅随进度与歌词偏移变化，并通过 Selector 仅唤醒旧行与新行）
 	activeLine := ui.NewMemo(func() int {
 		a.playerVer.Get()
 		a.playTick.Get()
@@ -519,29 +546,35 @@ func (a *App) renderLyricsPanel(textMain, textSub, textMuted s.Color) {
 		}
 		return lyrics.ActiveIndex(doc.Lines, a.player.Snapshot().Position, offset)
 	})
+	activeSel := ui.NewSelector(activeLine)
 
-	// 高亮行切换时平滑居中滚入视野
+	// 保存当前歌词文档每一行的元素句柄，供 ScrollIntoView 按真实排版高度精确居中
+	var rowEls map[int]ui.Element
+	scrollActiveLine := func(active int) {
+		if active < 0 || rowEls == nil {
+			return
+		}
+		el, ok := rowEls[active]
+		if !ok {
+			return
+		}
+		a.lastScrolledLine = active
+		var anim *ui.Animation
+		if !a.isHeadless {
+			anim = &ui.Smooth
+		}
+		el.ScrollIntoView(ui.ScrollIntoViewOptions{
+			Align:     s.Center,
+			Animation: anim,
+		})
+	}
+
+	// 高亮行切换时按真实布局居中滚入视野
 	ui.Watch(activeLine.Get, func(active, _ int) {
 		if active < 0 || active == a.lastScrolledLine {
 			return
 		}
-		a.dataMu.RLock()
-		doc := a.lyricDoc
-		a.dataMu.RUnlock()
-		if doc == nil || active >= len(doc.Lines) {
-			return
-		}
-		a.lastScrolledLine = active
-		y := float32(120)
-		for i := 0; i < active && i < len(doc.Lines); i++ {
-			if doc.Lines[i].Trans != "" {
-				y += 74
-			} else {
-				y += 52
-			}
-		}
-		targetY := max(float32(0), y-180)
-		a.lyricScroll.ScrollTo(0, targetY, ui.Smooth)
+		scrollActiveLine(active)
 	})
 
 	ui.Dynamic(func() {
@@ -551,9 +584,10 @@ func (a *App) renderLyricsPanel(textMain, textSub, textMuted s.Color) {
 		doc := a.lyricDoc
 		a.dataMu.RUnlock()
 
+		rowEls = nil
 		if loading {
 			ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
-				ui.Text("正在从网易云音乐、LRCLIB 与 B 站字幕匹配同步歌词…").Style(s.FontSize(14), s.TextColor(textSub))
+				loadingNotice("正在从网易云音乐、LRCLIB 与 B 站字幕匹配同步歌词…", textSub, darkPal.Accent)
 			})
 			return
 		}
@@ -573,6 +607,7 @@ func (a *App) renderLyricsPanel(textMain, textSub, textMuted s.Color) {
 			return
 		}
 
+		rowEls = make(map[int]ui.Element, len(doc.Lines))
 		ui.Textf("歌词来源：%s · 点击任意一句可跳转进度", doc.Source).Style(s.FontSize(11), s.TextColor(textMuted))
 
 		ui.ScrollView().Key("np-lyrics-scroll").Style(s.Grow(1), s.Width(s.Fill)).TrackScroll(a.lyricScroll).Children(func() {
@@ -582,7 +617,7 @@ func (a *App) renderLyricsPanel(textMain, textSub, textMuted s.Color) {
 
 				for i, ln := range doc.Lines {
 					i, ln := i, ln
-					isAct := func() bool { return activeLine.Get() == i }
+					isAct := func() bool { return activeSel.Is(i) }
 					lineBox := ui.Column().Key(fmt.Sprintf("lrc-ln-%d", i)).Style(
 						s.Width(s.Fill),
 						s.Padding(10, 14),
@@ -604,6 +639,7 @@ func (a *App) renderLyricsPanel(textMain, textSub, textMuted s.Color) {
 						}),
 						ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond}}),
 					)
+					rowEls[i] = lineBox
 					lineBox.Children(func() {
 						ui.Text(ln.Text).Style(
 							s.FontSize(func() float32 {
@@ -647,54 +683,67 @@ func (a *App) renderLyricsPanel(textMain, textSub, textMuted s.Color) {
 				ui.Box().Style(s.Height(220))
 			})
 		})
+
+		if cur := activeLine.Peek(); cur >= 0 {
+			scrollActiveLine(cur)
+		}
 	})
 }
 
 func (a *App) renderNowPlayingQueue(pal Palette, textMain, textMuted s.Color) {
-	ui.Dynamic(func() {
+	queueItems := ui.NewMemoFunc(func() []queueRowItem {
 		a.playerVer.Get()
-		snap := a.player.Snapshot()
-		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				for i, tr := range snap.Queue {
-					i, tr := i, tr
-					active := i == snap.QueueIndex
-					bg := colorWhite.Alpha(0.04)
-					fg := textMain
-					if active {
-						bg = pal.Accent.Alpha(0.20)
-						fg = pal.AccentHover
-					}
-					row := ui.Row().Key(fmt.Sprintf("np-q-%d-%s", i, tr.Key())).Style(
-						s.Width(s.Fill),
-						s.Padding(10, 12),
-						s.Radius(8),
-						s.Background(bg),
-						s.Justify(s.SpaceBetween),
-						s.Align(s.Center),
-						s.Gap(12),
-						s.Cursor(s.CursorPointer),
-						func() s.Attr {
-							if active {
-								return s.Of()
-							}
-							return s.Hover(s.Background(colorWhite.Alpha(0.08)))
-						}(),
-					)
-					row.Children(func() {
-						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-							ui.Text(tr.DisplayTitle()).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(fg), s.SingleLine(true))
-							ui.Text(tr.Subtitle()).Style(s.FontSize(12), s.TextColor(textMuted), s.SingleLine(true))
-						})
-						ui.Text(formatSeconds(tr.Duration)).Style(s.FontSize(12), s.FontFeatures("tnum"), s.TextColor(textMuted), s.NoWrap(true))
-					})
-					row.OnClick(func() {
-						a.player.PlayAt(i)
-					})
-				}
-			})
-		})
+		return a.buildQueueRowItems()
+	}, slices.Equal)
+	queueIdx := ui.NewMemo(func() int {
+		a.playerVer.Get()
+		return a.player.Snapshot().QueueIndex
 	})
+	queueSel := ui.NewSelector(queueIdx)
+
+	qList := ui.List(queueItems.Get, func(it queueRowItem) string {
+		return fmt.Sprintf("%d:%s", it.Index, it.Track.Key())
+	}, func(it queueRowItem, _ ui.ListRow) {
+		isAct := func() bool { return queueSel.Is(it.Index) }
+		tr := it.Track
+		row := ui.Row().Key(fmt.Sprintf("np-q-%d-%s", it.Index, tr.Key())).Style(
+			s.Width(s.Fill),
+			s.Height(56),
+			s.Padding(10, 12),
+			s.Radius(8),
+			s.Justify(s.SpaceBetween),
+			s.Align(s.Center),
+			s.Gap(12),
+			s.Cursor(s.CursorPointer),
+			s.Dynamic(func() s.Attr {
+				if isAct() {
+					return s.Background(pal.Accent.Alpha(0.20))
+				}
+				return s.Of(s.Background(colorWhite.Alpha(0.04)), s.Hover(s.Background(colorWhite.Alpha(0.08))))
+			}),
+		)
+		row.Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Text(tr.DisplayTitle()).Style(
+					s.FontSize(14),
+					s.FontWeight(600),
+					s.TextColor(func() s.Color {
+						if isAct() {
+							return pal.AccentHover
+						}
+						return textMain
+					}),
+					s.SingleLine(true),
+				)
+				ui.Text(tr.Subtitle()).Style(s.FontSize(12), s.TextColor(textMuted), s.SingleLine(true))
+			})
+			ui.Text(formatSeconds(tr.Duration)).Style(s.FontSize(12), s.FontFeatures("tnum"), s.TextColor(textMuted), s.NoWrap(true))
+		})
+		row.OnClick(func() {
+			a.player.PlayAt(it.Index)
+		})
+	}).RowHeight(60)
+	qList.Key("np-queue-list").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill))
 }
 
 // renderVideoStage 沉浸视频剧场 / 全屏模式：

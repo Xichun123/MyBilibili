@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/egoist/mygo/netproxy"
 )
 
 const (
@@ -50,11 +52,10 @@ type Client struct {
 
 // NewClient 创建一个带连接复用的 B 站接口客户端。
 func NewClient() *Client {
-	transport := &http.Transport{
-		MaxIdleConns:        32,
-		MaxIdleConnsPerHost: 16,
-		IdleConnTimeout:     90 * time.Second,
-	}
+	transport := netproxy.Transport().Clone()
+	transport.MaxIdleConns = 32
+	transport.MaxIdleConnsPerHost = 16
+	transport.IdleConnTimeout = 90 * time.Second
 	return &Client{
 		httpClient: &http.Client{
 			Transport: transport,

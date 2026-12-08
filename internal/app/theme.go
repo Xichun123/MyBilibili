@@ -6,6 +6,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/egoist/mygo/plugins/loading"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -13,6 +14,137 @@ import (
 var (
 	colorWhite = style.Hex("#ffffff")
 	colorInk   = style.Hex("#0b0b0d")
+
+	lightPal = paletteFor(false)
+	darkPal  = paletteFor(true)
+
+	// 包级 LightDark 语义色彩 token：共 29 对（远低于 MyGo 224 对上限），绘制期随窗口主题自动解析，0 响应式绑定。
+	tokCanvas           = style.LightDark(lightPal.Canvas, darkPal.Canvas)
+	tokSidebar          = style.LightDark(lightPal.Sidebar, darkPal.Sidebar)
+	tokCard             = style.LightDark(lightPal.Card, darkPal.Card)
+	tokCardHover        = style.LightDark(lightPal.CardHover, darkPal.CardHover)
+	tokSurfaceRaised    = style.LightDark(lightPal.SurfaceRaised, darkPal.SurfaceRaised)
+	tokSegmentActive    = style.LightDark(lightPal.SegmentActive, darkPal.SegmentActive)
+	tokPlayerBar        = style.LightDark(lightPal.PlayerBar, darkPal.PlayerBar)
+	tokOverlay          = style.LightDark(lightPal.Overlay, darkPal.Overlay)
+	tokBorder           = style.LightDark(lightPal.Border, darkPal.Border)
+	tokShadow           = style.LightDark(lightPal.Shadow, darkPal.Shadow)
+	tokHover            = style.LightDark(lightPal.Hover, darkPal.Hover)
+	tokPress            = style.LightDark(lightPal.Press, darkPal.Press)
+	tokText             = style.LightDark(lightPal.Text, darkPal.Text)
+	tokTextSecondary    = style.LightDark(lightPal.TextSecondary, darkPal.TextSecondary)
+	tokTextMuted        = style.LightDark(lightPal.TextMuted, darkPal.TextMuted)
+	tokAccent           = style.LightDark(lightPal.Accent, darkPal.Accent)
+	tokAccentSoft       = style.LightDark(lightPal.AccentSoft, darkPal.AccentSoft)
+	tokAccentHover      = style.LightDark(lightPal.AccentHover, darkPal.AccentHover)
+	tokBadgeBg          = style.LightDark(lightPal.BadgeBg, darkPal.BadgeBg)
+	tokDanger           = style.LightDark(lightPal.Danger, darkPal.Danger)
+	tokCardBorder       = style.LightDark(style.RGBA(15, 23, 42, 0.05), style.RGBA(255, 255, 255, 0.06))
+	tokCardShadow       = style.LightDark(style.RGBA(15, 23, 42, 0.055), style.Transparent)
+	tokDrawerScrim      = style.LightDark(style.RGBA(0, 0, 0, 0.22), style.RGBA(0, 0, 0, 0.44))
+	tokTextSecHoverBg   = style.LightDark(lightPal.TextSecondary.Alpha(0.10), darkPal.TextSecondary.Alpha(0.10))
+	tokTextSecPressBg   = style.LightDark(lightPal.TextSecondary.Alpha(0.16), darkPal.TextSecondary.Alpha(0.16))
+	tokTextMutedHoverBg = style.LightDark(lightPal.TextMuted.Alpha(0.10), darkPal.TextMuted.Alpha(0.10))
+	tokTextMutedPressBg = style.LightDark(lightPal.TextMuted.Alpha(0.16), darkPal.TextMuted.Alpha(0.16))
+	tokAccentHoverBg    = style.LightDark(lightPal.Accent.Alpha(0.10), darkPal.Accent.Alpha(0.10))
+	tokAccentPressBg    = style.LightDark(lightPal.Accent.Alpha(0.16), darkPal.Accent.Alpha(0.16))
+	tokAccentDim        = style.LightDark(lightPal.Accent.Alpha(0.55), darkPal.Accent.Alpha(0.55))
+	tokMultiPBorder     = style.LightDark(lightPal.TextSecondary.Alpha(0.38), darkPal.TextSecondary.Alpha(0.38))
+	tokMultiPText       = style.LightDark(lightPal.TextSecondary.Alpha(0.75), darkPal.TextSecondary.Alpha(0.75))
+
+	// 包级复用静态样式包（跨列表行、卡片、弹窗共享，主题切换零绑定重算）
+	deskCard14 = style.Of(
+		style.Radius(14),
+		style.Background(tokCard),
+		style.BorderWidth(0.5),
+		style.BorderColor(tokCardBorder),
+		style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 12, Spread: 0, Color: tokCardShadow}),
+	)
+	deskCard16 = style.Of(
+		style.Radius(16),
+		style.Background(tokCard),
+		style.BorderWidth(0.5),
+		style.BorderColor(tokCardBorder),
+		style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 12, Spread: 0, Color: tokCardShadow}),
+	)
+	deskCard16Dark = style.Of(
+		style.Radius(16),
+		style.Background(darkPal.Card),
+		style.BorderWidth(0.5),
+		style.BorderColor(style.RGBA(255, 255, 255, 0.06)),
+	)
+	deskCard18 = style.Of(
+		style.Radius(18),
+		style.Background(tokCard),
+		style.BorderWidth(0.5),
+		style.BorderColor(tokCardBorder),
+		style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 12, Spread: 0, Color: tokCardShadow}),
+	)
+	pageHeadingStyle    = style.Of(style.FontSize(26), style.FontWeight(800), style.LetterSpacing(-0.3), style.TextColor(tokText))
+	pageSubheadingStyle = style.Of(style.FontSize(13), style.TextColor(tokTextMuted))
+
+	trackRowBaseStyle = style.Of(
+		style.Width(style.Fill),
+		style.Padding(8, 12),
+		style.Radius(10),
+		style.Align(style.Center),
+		style.Gap(12),
+		style.Cursor(style.CursorPointer),
+	)
+	trackRowActiveStyle = style.Background(tokAccentSoft)
+	trackRowIdleStyle   = style.Of(style.Background(style.Transparent), style.Hover(style.Background(tokHover)))
+	trackCoverBoxStyle  = style.Of(
+		style.Width(46),
+		style.Height(34),
+		style.Radius(6),
+		style.Overflow(style.Clip),
+		style.Background(tokSurfaceRaised),
+	)
+	trackSubStyle = style.Of(style.FontSize(12), style.TextColor(tokTextMuted), style.SingleLine(true))
+	trackDurStyle = style.Of(
+		style.FontSize(12),
+		style.FontFeatures("tnum"),
+		style.TextColor(tokTextMuted),
+		style.Width(66),
+		style.NoWrap(true),
+		style.TextAlign(style.End),
+	)
+	trackMultiPStyle = style.Of(
+		style.Padding(3, 8, 3, 8),
+		style.Radius(6),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.Cursor(style.CursorPointer),
+		style.BorderWidth(1),
+		style.Background(style.Transparent),
+		style.BorderColor(tokMultiPBorder),
+		style.TextColor(tokMultiPText),
+		style.Hover(style.BorderColor(tokMultiPText), style.TextColor(tokTextSecondary)),
+	)
+	trackCardActiveBorderStyle = style.Of(
+		style.BorderWidth(1.5),
+		style.BorderColor(tokAccent),
+		style.Hover(style.Background(tokCardHover)),
+	)
+	trackCardIdleBorderStyle = style.Hover(style.Background(tokCardHover))
+
+	queueRowBaseStyle = style.Of(
+		style.Width(style.Fill),
+		style.Height(50),
+		style.Padding(7, 8),
+		style.Radius(9),
+		style.Align(style.Center),
+		style.Gap(10),
+		style.Cursor(style.CursorPointer),
+	)
+	queueCoverBoxStyle = style.Of(
+		style.Width(36),
+		style.Height(36),
+		style.Radius(7),
+		style.Overflow(style.Clip),
+		style.NoShrink(true),
+		style.Background(tokSurfaceRaised),
+	)
 )
 
 // Palette 采用去边框分层表面层次与 Oklch 活力强调色：
@@ -143,6 +275,46 @@ func iconButton(icon *ui.SVG, size float32, color style.Color, label string) ui.
 	b := roundButton(size, color, label)
 	b.Children(func() { ui.Icon(icon).Style(style.Width(size), style.Height(size)) })
 	return b
+}
+
+// iconButtonToken 创建基于 LightDark 静态色彩 token 的圆形图标按钮，主题切换零响应式绑定。
+func iconButtonToken(icon *ui.SVG, size float32, fg, hoverBg, pressBg style.Color, label string) ui.Element {
+	box := size + 16
+	b := ui.ButtonBase().Style(
+		style.Width(box),
+		style.Height(box),
+		style.Radius(box/2),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.Cursor(style.CursorPointer),
+		style.Background(style.Transparent),
+		style.TextColor(fg),
+		style.Hover(style.Background(hoverBg)),
+		style.Pressed(style.Background(pressBg), style.Scale(0.90)),
+		ui.Animate(&ui.Transition{Animation: ui.Snappy, Colors: true, Pose: true}),
+	).FocusRing(false).Label(label).Tooltip(label)
+	b.Children(func() { ui.Icon(icon).Style(style.Width(size), style.Height(size)) })
+	return b
+}
+
+func iconButtonMuted(icon *ui.SVG, size float32, label string) ui.Element {
+	return iconButtonToken(icon, size, tokTextMuted, tokTextMutedHoverBg, tokTextMutedPressBg, label)
+}
+
+func iconButtonSecondary(icon *ui.SVG, size float32, label string) ui.Element {
+	return iconButtonToken(icon, size, tokTextSecondary, tokTextSecHoverBg, tokTextSecPressBg, label)
+}
+
+func iconButtonAccent(icon *ui.SVG, size float32, label string) ui.Element {
+	return iconButtonToken(icon, size, tokAccent, tokAccentHoverBg, tokAccentPressBg, label)
+}
+
+// loadingNotice 渲染官方 plugins/loading 动效指示器与提示文案（自动尊重 ReduceMotion 且无布局重算）。
+func loadingNotice(msg string, textColor, accent style.Color) {
+	ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+		loading.Arc(loading.Options{Size: 16, Color: accent})
+		ui.Text(msg).Style(style.FontSize(13.5), style.TextColor(textColor))
+	})
 }
 
 // iconButtonDyn 创建响应式图标按钮，图标、颜色与无障碍标签自动随信号更新。
@@ -394,26 +566,6 @@ func formatSeconds(sec int) string {
 		return "--:--"
 	}
 	return formatDuration(time.Duration(sec) * time.Second)
-}
-
-// deskCardStyle 为桌面端浮卡统一施加去边框分层质感：
-// 浅色下用纯白配柔和弥散阴影，深色下用分层灰面配极微高光发丝边。
-func deskCardStyle(pal Palette, radius float32) style.Attr {
-	if pal.Dark {
-		return style.Of(
-			style.Radius(radius),
-			style.Background(pal.Card),
-			style.BorderWidth(0.5),
-			style.BorderColor(style.RGBA(255, 255, 255, 0.06)),
-		)
-	}
-	return style.Of(
-		style.Radius(radius),
-		style.Background(pal.Card),
-		style.BorderWidth(0.5),
-		style.BorderColor(style.RGBA(15, 23, 42, 0.05)),
-		style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 12, Spread: 0, Color: style.RGBA(15, 23, 42, 0.055)}),
-	)
 }
 
 // deskSpringSegmented 桌面端弹簧滑动分段控件（Motion Primitives / Apple 分段胶囊质感）。

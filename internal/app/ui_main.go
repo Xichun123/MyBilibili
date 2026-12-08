@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -197,64 +198,30 @@ func (a *App) View() {
 					})
 					a.renderPlayerBar()
 				})
-				ui.Show(a.queueDrawerOpen, a.renderQueueDrawer)
+				a.renderQueueDrawer()
 			}
 		})
 
-		ui.Show(func() bool {
-			return isMobile() && a.commentSheetOpen.Get()
-		}, a.renderMobileCommentsSheet)
-
-		ui.Show(a.loginModalOpen, func() {
-			ui.DynamicOn(isMobile, func(mob bool) {
-				if mob {
-					a.renderMobileLoginSheet()
-				} else {
-					a.renderLoginModal()
-				}
-			})
+		// 桌面端全部弹窗通过原生 DialogBase Overlay 渲染（自带焦点锁定、Escape 栈、背景点击关闭与 Enter/Exit 退场动效）
+		ui.Show(func() bool { return !isMobile() }, func() {
+			a.renderLoginModal()
+			a.renderLyricSearchModal()
+			a.renderAddToPlaylistModal()
+			a.renderRenamePlaylistModal()
+			a.renderDesktopUpdateModal()
 		})
 
-		ui.Show(a.lyricModalOpen, func() {
-			ui.DynamicOn(isMobile, func(mob bool) {
-				if mob {
-					a.renderMobileLyricSearchSheet()
-				} else {
-					a.renderLyricSearchModal()
-				}
-			})
+		// 移动端保持原生底部手势抽屉体验
+		ui.Show(isMobile, func() {
+			ui.Show(a.commentSheetOpen, a.renderMobileCommentsSheet)
+			ui.Show(a.loginModalOpen, a.renderMobileLoginSheet)
+			ui.Show(a.lyricModalOpen, a.renderMobileLyricSearchSheet)
+			ui.Show(func() bool {
+				return a.addToPlModalOpen.Get() && a.addToPlTrack.Get() != nil
+			}, a.renderMobileAddToPlaylistSheet)
+			ui.Show(a.mobileNewPlSheetOpen, a.renderMobileNewPlaylistSheet)
+			ui.Show(a.renamePlModalOpen, a.renderMobileRenamePlaylistSheet)
 		})
-
-		ui.Show(func() bool {
-			return a.addToPlModalOpen.Get() && a.addToPlTrack.Get() != nil
-		}, func() {
-			ui.DynamicOn(isMobile, func(mob bool) {
-				if mob {
-					a.renderMobileAddToPlaylistSheet()
-				} else {
-					a.renderAddToPlaylistModal()
-				}
-			})
-		})
-
-		ui.Show(func() bool {
-			return isMobile() && a.mobileNewPlSheetOpen.Get()
-		}, a.renderMobileNewPlaylistSheet)
-
-		ui.Show(a.renamePlModalOpen, func() {
-			ui.DynamicOn(isMobile, func(mob bool) {
-				if mob {
-					a.renderMobileRenamePlaylistSheet()
-				} else {
-					a.renderRenamePlaylistModal()
-				}
-			})
-		})
-
-		ui.Show(func() bool {
-			a.updateVer.Get()
-			return !isMobile() && a.isUpdateModalOpen()
-		}, a.renderDesktopUpdateModal)
 
 		ui.Show(func() bool {
 			return a.toastMsg.Get() != ""
@@ -333,7 +300,7 @@ func (a *App) handleEscapeOrBack(c *ui.Context) {
 		a.closeRenamePlaylist()
 		return
 	}
-	if a.isUpdateModalOpen() {
+	if a.updateModalOpen.Peek() {
 		a.closeUpdateModal()
 		return
 	}
@@ -1187,11 +1154,12 @@ func (a *App) renderPlayerBar() {
 					a.playerVer.Get()
 					return a.player.Snapshot().Track != nil
 				}, func() {
-					ui.Dynamic(func() {
+					mvOn := ui.NewMemo(func() bool {
 						a.playerVer.Get()
-						pal := a.palette()
-						mvOn := a.player.Snapshot().VideoMode != player.VideoOff
-						pillBadge("MV", "切换原视频 / MV (M)", mvOn, pal.Text, pal.Canvas, func() {
+						return a.player.Snapshot().VideoMode != player.VideoOff
+					})
+					ui.DynamicOn(mvOn.Get, func(on bool) {
+						pillBadge("MV", "切换原视频 / MV (M)", on, tokText, tokCanvas, func() {
 							a.toggleVideoMode()
 						}).Key("bar-mv")
 					})
@@ -1237,12 +1205,13 @@ func (a *App) renderPlayerBar() {
 				})
 
 				// 倍速胶囊
-				ui.Dynamic(func() {
+				playSpeed := ui.NewMemo(func() float64 {
 					a.playerVer.Get()
-					pal := a.palette()
-					sp := a.player.Snapshot().Speed
+					return a.player.Snapshot().Speed
+				})
+				ui.DynamicOn(playSpeed.Get, func(sp float64) {
 					speedLbl := fmt.Sprintf("%.2gx", sp)
-					pillBadge(speedLbl, "切换播放倍速", sp != 1.0, pal.TextSecondary, pal.Canvas, func() {
+					pillBadge(speedLbl, "切换播放倍速", sp != 1.0, tokTextSecondary, tokCanvas, func() {
 						speeds := []float64{0.75, 1.0, 1.25, 1.5, 2.0}
 						cur := a.player.Snapshot().Speed
 						next := 1.0
@@ -1583,135 +1552,118 @@ func (a *App) renderQueueDrawer() {
 	const topPad float32 = 22
 	const drawerW float32 = 360
 
-	// Vaul 风格全窗遮罩 + 右侧滑入抽屉：覆盖整窗消除侧边栏断层，顶部对齐窗口主标题区
-	ui.Box().Key("desk-queue-layer").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Children(func() {
-		scrimAttrs := []style.Attr{
-			style.Position(style.Absolute),
-			style.Top(0),
-			style.Left(0),
-			style.Right(0),
-			style.Bottom(0),
-			style.Background(func() style.Color {
-				if a.darkMode.Get() {
-					return style.RGBA(0, 0, 0, 0.44)
-				}
-				return style.RGBA(0, 0, 0, 0.22)
-			}),
-		}
-		if !a.isHeadless {
-			scrimAttrs = append(scrimAttrs, style.Enter(style.Opacity(0)), ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}}))
-		}
-		ui.ButtonBase().Key("desk-queue-scrim").FocusRing(false).Label("关闭队列遮罩").
-			Style(scrimAttrs...).
-			OnClick(func() {
-				a.queueDrawerOpen.Set(false)
-			})
+	// 原生 DialogBase 右侧滑入抽屉：自动随面板淡入/淡出遮罩、拦截 Escape 与背板点击、支持 Enter/Exit 弹簧动效
+	ui.DialogBase(a.queueDrawerOpen, func(backdrop, panel ui.Element) {
+		backdrop.Style(
+			style.Direction(style.Horizontal),
+			style.Justify(style.End),
+			style.Align(style.Stretch),
+			style.Background(tokDrawerScrim),
+		)
 
 		panelAttrs := []style.Attr{
-			style.Position(style.Absolute),
-			style.Top(0),
-			style.Right(0),
-			style.Bottom(0),
 			style.Width(drawerW),
-			style.Background(func() style.Color { return a.palette().Card }),
+			style.Height(style.Fill),
+			style.Background(tokCard),
 			style.BorderWidth(0.5),
-			style.BorderColor(func() style.Color { return a.palette().Border }),
+			style.BorderColor(tokBorder),
 			style.Shadow(style.BoxShadow{X: -10, Y: 0, Blur: 36, Spread: 0, Color: style.RGBA(0, 0, 0, 0.24)}),
 			style.Padding(topPad, 16, 16, 16),
 			style.Gap(12),
 		}
 		if !a.isHeadless {
-			panelAttrs = append(panelAttrs, style.Enter(style.X(drawerW), style.Opacity(0.8)), ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}}))
+			panelAttrs = append(panelAttrs,
+				style.Enter(style.X(drawerW), style.Opacity(0.8)),
+				style.Exit(style.X(drawerW), style.Opacity(0)),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}, Pose: true, Opacity: true}),
+			)
 		}
-		panel := ui.Column().Key("desk-queue-panel").Style(panelAttrs...)
-		panel.OnClick(func() {}) // 拦截抽屉内空白点击，防止透传触发遮罩关闭
+		panel.Key("desk-queue-panel").Style(panelAttrs...)
 
-		panel.Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).DragWindow().Children(func() {
-				ui.Text(func() string {
-					a.playerVer.Get()
-					return fmt.Sprintf("待播队列 (%d)", len(a.player.Snapshot().Queue))
-				}).Style(
-					style.FontSize(16),
-					style.FontWeight(700),
-					style.TextColor(func() style.Color { return a.palette().Text }),
-				)
-				iconButtonDyn(
-					func() *ui.SVG { return iconClose },
-					15,
-					func() style.Color { return a.palette().TextSecondary },
-					func() string { return "关闭队列" },
-				).Key("desk-queue-close").OnClick(func() {
-					a.queueDrawerOpen.Set(false)
-				})
-			})
-
-			ui.Dynamic(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).DragWindow().Children(func() {
+			ui.Text(func() string {
 				a.playerVer.Get()
-				snap := a.player.Snapshot()
-				pal := a.palette()
-				if len(snap.Queue) == 0 {
-					ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
-						ui.Icon(iconQueue).Style(style.Width(28), style.Height(28), style.TextColor(pal.TextMuted))
-						ui.Text("队列还是空的，点选任意歌曲开始播放").Style(style.FontSize(13), style.TextColor(pal.TextMuted))
-					})
-					return
-				}
-				ui.ScrollView().Key("desk-queue-scroll").Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
-					ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
-						for i, tr := range snap.Queue {
-							i, tr := i, tr
-							active := i == snap.QueueIndex
-							baseBg := style.Transparent
-							titleColor := pal.Text
-							if active {
-								baseBg = pal.AccentSoft
-								titleColor = pal.Accent
-							}
-							row := ui.Row().Key(fmt.Sprintf("q-item-%d-%s", i, tr.Key())).Style(
-								style.Width(style.Fill),
-								style.Padding(7, 8),
-								style.Radius(9),
-								style.Align(style.Center),
-								style.Gap(10),
-								style.Cursor(style.CursorPointer),
-								style.Background(baseBg),
-								func() style.Attr {
-									if active {
-										return style.Of()
-									}
-									return style.Hover(style.Background(pal.Hover))
-								}(),
-								ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond}}),
-							)
-							row.Children(func() {
-								ui.Box().Key(fmt.Sprintf("q-cov-%d-%s", i, tr.Key())).Style(style.Width(36), style.Height(36), 
-									style.Radius(7),
-									style.Overflow(style.Clip),
-									style.NoShrink(true),
-									style.Background(pal.SurfaceRaised),
-								).Children(func() {
-									renderFadeCover(
-										func() *ui.Bitmap { return a.coverBitmap(tr.CoverURL) },
-										13,
-										func() style.Color { return a.palette().TextMuted },
-									)
-								})
-								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-									ui.Text(tr.DisplayTitle()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(titleColor), style.SingleLine(true))
-									ui.Text(tr.Subtitle()).Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
-								})
-								iconButton(iconClose, 13, pal.TextMuted, "移除").Key(fmt.Sprintf("q-rm-%d", i)).OnClick(func() {
-									a.player.RemoveFromQueue(i)
-								})
-							})
-							row.OnClick(func() {
-								a.player.PlayAt(i)
-							})
+				return fmt.Sprintf("待播队列 (%d)", len(a.player.Snapshot().Queue))
+			}).Style(
+				style.FontSize(16),
+				style.FontWeight(700),
+				style.TextColor(tokText),
+			)
+			iconButtonSecondary(iconClose, 15, "关闭队列").Key("desk-queue-close").OnClick(func() {
+				a.queueDrawerOpen.Set(false)
+			})
+		})
+
+		queueItems := ui.NewMemoFunc(func() []queueRowItem {
+			a.playerVer.Get()
+			return a.buildQueueRowItems()
+		}, slices.Equal)
+		hasQueue := ui.NewMemo(func() bool {
+			return len(queueItems.Get()) > 0
+		})
+		queueIdx := ui.NewMemo(func() int {
+			a.playerVer.Get()
+			return a.player.Snapshot().QueueIndex
+		})
+		queueSel := ui.NewSelector(queueIdx)
+
+		ui.Show(func() bool { return !hasQueue.Get() }, func() {
+			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+				ui.Icon(iconQueue).Style(style.Width(28), style.Height(28), style.TextColor(tokTextMuted))
+				ui.Text("队列还是空的，点选任意歌曲开始播放").Style(style.FontSize(13), style.TextColor(tokTextMuted))
+			})
+		})
+		ui.Show(hasQueue.Get, func() {
+			qList := ui.List(queueItems.Get, func(it queueRowItem) string {
+				return fmt.Sprintf("%d:%s", it.Index, it.Track.Key())
+			}, func(it queueRowItem, _ ui.ListRow) {
+				isAct := func() bool { return queueSel.Is(it.Index) }
+				tr := it.Track
+				row := ui.Row().Key(fmt.Sprintf("q-item-%d-%s", it.Index, tr.Key())).Style(
+					queueRowBaseStyle,
+					style.Dynamic(func() style.Attr {
+						if isAct() {
+							return trackRowActiveStyle
 						}
+						return trackRowIdleStyle
+					}),
+					ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond}}),
+				)
+				row.Children(func() {
+					ui.Box().Key(fmt.Sprintf("q-cov-%d-%s", it.Index, tr.Key())).Style(queueCoverBoxStyle).Children(func() {
+						renderFadeCover(
+							func() *ui.Bitmap { return a.coverBitmap(tr.CoverURL) },
+							13,
+							func() style.Color { return tokTextMuted },
+						)
+					})
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Text(tr.DisplayTitle()).Style(
+							style.FontSize(13),
+							style.FontWeight(600),
+							style.TextColor(func() style.Color {
+								if isAct() {
+									return tokAccent
+								}
+								return tokText
+							}),
+							style.SingleLine(true),
+						)
+						ui.Text(tr.Subtitle()).Style(
+							style.FontSize(11),
+							style.TextColor(tokTextMuted),
+							style.SingleLine(true),
+						)
+					})
+					iconButtonMuted(iconClose, 13, "移除").Key(fmt.Sprintf("q-rm-%d", it.Index)).OnClick(func() {
+						a.player.RemoveFromQueue(it.Index)
 					})
 				})
-			})
+				row.OnClick(func() {
+					a.player.PlayAt(it.Index)
+				})
+			}).RowHeight(54)
+			qList.Key("desk-queue-scroll").Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Width(style.Fill))
 		})
 	})
 }
@@ -1719,140 +1671,129 @@ func (a *App) renderQueueDrawer() {
 func (a *App) renderLoginModal() {
 	c := ui.Current()
 
-	ui.Box().Key("desk-login-layer").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Children(func() {
-		ui.ButtonBase().Key("desk-login-scrim").FocusRing(false).Label("关闭登录遮罩").Style(
-			style.Position(style.Absolute),
-			style.Top(0),
-			style.Left(0),
-			style.Right(0),
-			style.Bottom(0),
-			style.Background(func() style.Color { return a.palette().Overlay }),
-		).OnClick(func() {
-			a.CloseLoginModal()
+	ui.DialogBase(a.loginModalOpen, func(backdrop, panel ui.Element) {
+		ui.OnCleanup(a.cancelLoginPolling)
+
+		backdrop.Style(style.Background(tokOverlay))
+
+		cardAttrs := []style.Attr{
+			style.Width(func() float32 {
+				winW := c.Size().Get().Width
+				if winW > 0 && winW-28 < 396 {
+					return max(float32(280), winW-28)
+				}
+				return 396
+			}),
+			style.Padding(22),
+			style.Align(style.Center),
+			style.Gap(14),
+			deskCard18,
+			style.Shadow(style.BoxShadow{X: 0, Y: 20, Blur: 56, Spread: -8, Color: style.RGBA(0, 0, 0, 0.36)}),
+		}
+		if !a.isHeadless {
+			cardAttrs = append(cardAttrs,
+				style.Enter(style.Y(14), style.Scale(0.96), style.Opacity(0.45)),
+				style.Exit(style.Y(10), style.Scale(0.96), style.Opacity(0)),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}, Pose: true, Opacity: true}),
+			)
+		}
+		panel.Key("desk-login-card").Style(cardAttrs...)
+
+		ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(4)).Children(func() {
+			ui.Text("登录 B 站账号").Style(style.FontSize(18), style.FontWeight(800), style.TextColor(func() style.Color { return a.palette().Text }))
+			ui.Text("登录后同步个人收藏夹、订阅合集、稍后再看与高音质").Style(style.FontSize(12), style.TextColor(func() style.Color { return a.palette().TextMuted }), style.TextAlign(style.Center))
 		})
 
-		// 居中容器与遮罩同为 Absolute 兄弟节点，确保弹窗严格绘制并命中在半透明遮罩之上
-		ui.Column().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0), style.Align(style.Center), style.Justify(style.Center)).PassThrough(true).Children(func() {
-			cardAttrs := []style.Attr{
-				style.Width(func() float32 {
-					winW := c.Size().Get().Width
-					if winW > 0 && winW-28 < 396 {
-						return max(float32(280), winW-28)
-					}
-					return 396
-				}),
-				style.Padding(22),
-				style.Align(style.Center),
-				style.Gap(14),
-				style.Dynamic(func() style.Attr { return deskCardStyle(a.palette(), 18) }),
-				style.Shadow(style.BoxShadow{X: 0, Y: 20, Blur: 56, Spread: -8, Color: style.RGBA(0, 0, 0, 0.36)}),
-			}
-			if !a.isHeadless {
-				cardAttrs = append(cardAttrs, style.Enter(style.Y(14), style.Scale(0.96), style.Opacity(0.45)), ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}}))
-			}
-			card := ui.Column().Key("desk-login-card").Style(cardAttrs...)
-			card.OnClick(func() {}) // 拦截弹窗内空白点击，避免误触背板关闭
-			card.OnShortcut(0, ui.KeyEscape, func() {
-				a.CloseLoginModal()
-			})
-			card.Children(func() {
-				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(4)).Children(func() {
-					ui.Text("登录 B 站账号").Style(style.FontSize(18), style.FontWeight(800), style.TextColor(func() style.Color { return a.palette().Text }))
-					ui.Text("登录后同步个人收藏夹、订阅合集、稍后再看与高音质").Style(style.FontSize(12), style.TextColor(func() style.Color { return a.palette().TextMuted }), style.TextAlign(style.Center))
-				})
+		deskSpringSegmented(
+			"desk-login-tab",
+			[]string{"扫码登录", "粘贴 Cookie"},
+			a.loginTab.Get,
+			a.palette,
+			false,
+			func(idx int) { a.loginTab.Set(idx) },
+		).Style(style.Width(style.Fill))
 
-				deskSpringSegmented(
-					"desk-login-tab",
-					[]string{"扫码登录", "粘贴 Cookie"},
-					a.loginTab.Get,
-					a.palette,
-					false,
-					func(idx int) { a.loginTab.Set(idx) },
-				).Style(style.Width(style.Fill))
+		ui.DynamicOn(a.loginTab.Get, func(tab int) {
+			if tab == 0 {
+				ui.Dynamic(func() {
+					a.accountVer.Get()
+					pal := a.palette()
+					a.dataMu.RLock()
+					qr := a.loginQRBmp
+					qrURL := a.loginQRURL
+					status := a.loginStatus
+					a.dataMu.RUnlock()
 
-				ui.DynamicOn(a.loginTab.Get, func(tab int) {
-					if tab == 0 {
-						ui.Dynamic(func() {
-							a.accountVer.Get()
-							pal := a.palette()
-							a.dataMu.RLock()
-							qr := a.loginQRBmp
-							qrURL := a.loginQRURL
-							status := a.loginStatus
-							a.dataMu.RUnlock()
-
-							ui.Box().Style(style.Width(200), style.Height(200), style.Radius(14), style.Background(colorWhite), style.Padding(10), style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 16, Spread: 0, Color: style.RGBA(0, 0, 0, 0.08)})).Children(func() {
-								if qr != nil {
-									ui.Image(qr).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill))
-								} else {
-									ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-										ui.Text("正在加载二维码…").Style(style.FontSize(13), style.TextColor(style.Hex("#333333")))
-									})
-								}
+					ui.Box().Style(style.Width(200), style.Height(200), style.Radius(14), style.Background(colorWhite), style.Padding(10), style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 16, Spread: 0, Color: style.RGBA(0, 0, 0, 0.08)})).Children(func() {
+						if qr != nil {
+							ui.Image(qr).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill))
+						} else {
+							ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+								loadingNotice("正在加载二维码…", style.Hex("#333333"), lightPal.Accent)
 							})
+						}
+					})
 
-							ui.Text(status).Style(style.FontSize(12.5), style.TextColor(pal.Accent), style.TextAlign(style.Center))
+					ui.Text(status).Style(style.FontSize(12.5), style.TextColor(pal.Accent), style.TextAlign(style.Center))
 
-							ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.Center)).Children(func() {
-								if qrURL != "" && !a.isHeadless {
-									ui.Button("复制扫码链接").Key("qr-copy").OnClick(func() {
-										mygo.Clipboard.WriteText(qrURL)
-										a.showToast("已复制登录链接，可发给另一台设备打开")
-									})
-								}
-								ui.Button("刷新二维码").Key("qr-refresh").OnClick(func() {
-									a.OpenLoginModal()
-								})
-								ui.PrimaryButton("关闭").Key("qr-close").OnClick(func() {
-									a.CloseLoginModal()
-								})
+					ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.Center)).Children(func() {
+						if qrURL != "" && !a.isHeadless {
+							ui.Button("复制扫码链接").Key("qr-copy").OnClick(func() {
+								mygo.Clipboard.WriteText(qrURL)
+								a.showToast("已复制登录链接，可发给另一台设备打开")
 							})
+						}
+						ui.Button("刷新二维码").Key("qr-refresh").OnClick(func() {
+							a.OpenLoginModal()
 						})
-					} else {
-						ui.Text("在浏览器登录 bilibili.com 后复制 Cookie 或 SESSDATA 粘贴到下方：").Style(
-							style.FontSize(12),
-							style.TextColor(func() style.Color { return a.palette().TextSecondary }),
-							style.TextAlign(style.Center),
-						)
-						inp := ui.TextInput(a.cookieInput).
-							Placeholder("SESSDATA=...; bili_jct=...; DedeUserID=...").
-							OnSubmit(func() {
-								a.dataMu.RLock()
-								busy := a.cookieBusy
-								a.dataMu.RUnlock()
-								if !busy {
-									a.LoginWithCookie(a.cookieInput.Peek())
-								}
-							})
-						inp.Key("cookie-input").Style(style.Width(style.Fill))
-
-						ui.Dynamic(func() {
-							a.accountVer.Get()
-							pal := a.palette()
-							a.dataMu.RLock()
-							cookieStatus := a.cookieStatus
-							cookieBusy := a.cookieBusy
-							a.dataMu.RUnlock()
-
-							if cookieStatus != "" {
-								ui.Text(cookieStatus).Style(style.FontSize(12.5), style.TextColor(pal.Accent), style.TextAlign(style.Center))
-							}
-							ui.Row().Style(style.Gap(8)).Children(func() {
-								lbl := "验证并登录"
-								if cookieBusy {
-									lbl = "校验中…"
-								}
-								ui.PrimaryButton(lbl).Key("cookie-submit").Disabled(cookieBusy).OnClick(func() {
-									a.LoginWithCookie(a.cookieInput.Peek())
-								})
-								ui.Button("关闭").Key("cookie-close").OnClick(func() {
-									a.CloseLoginModal()
-								})
-							})
+						ui.PrimaryButton("关闭").Key("qr-close").OnClick(func() {
+							a.CloseLoginModal()
 						})
-					}
+					})
 				})
-			})
+			} else {
+				ui.Text("在浏览器登录 bilibili.com 后复制 Cookie 或 SESSDATA 粘贴到下方：").Style(
+					style.FontSize(12),
+					style.TextColor(func() style.Color { return a.palette().TextSecondary }),
+					style.TextAlign(style.Center),
+				)
+				inp := ui.TextInput(a.cookieInput).
+					Placeholder("SESSDATA=...; bili_jct=...; DedeUserID=...").
+					OnSubmit(func() {
+						a.dataMu.RLock()
+						busy := a.cookieBusy
+						a.dataMu.RUnlock()
+						if !busy {
+							a.LoginWithCookie(a.cookieInput.Peek())
+						}
+					})
+				inp.Key("cookie-input").Style(style.Width(style.Fill))
+
+				ui.Dynamic(func() {
+					a.accountVer.Get()
+					pal := a.palette()
+					a.dataMu.RLock()
+					cookieStatus := a.cookieStatus
+					cookieBusy := a.cookieBusy
+					a.dataMu.RUnlock()
+
+					if cookieStatus != "" {
+						ui.Text(cookieStatus).Style(style.FontSize(12.5), style.TextColor(pal.Accent), style.TextAlign(style.Center))
+					}
+					ui.Row().Style(style.Gap(8)).Children(func() {
+						lbl := "验证并登录"
+						if cookieBusy {
+							lbl = "校验中…"
+						}
+						ui.PrimaryButton(lbl).Key("cookie-submit").Disabled(cookieBusy).OnClick(func() {
+							a.LoginWithCookie(a.cookieInput.Peek())
+						})
+						ui.Button("关闭").Key("cookie-close").OnClick(func() {
+							a.CloseLoginModal()
+						})
+					})
+				})
+			}
 		})
 	})
 }
@@ -1866,149 +1807,142 @@ func (a *App) renderLyricSearchModal() {
 		return paletteFor(getModalDark())
 	}
 
-	ui.Box().Key("desk-lrc-layer").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Children(func() {
-		ui.ButtonBase().Key("desk-lrc-scrim").FocusRing(false).Label("关闭搜词遮罩").Style(
-			style.Position(style.Absolute),
-			style.Top(0),
-			style.Left(0),
-			style.Right(0),
-			style.Bottom(0),
-			style.Background(func() style.Color { return getModalPal().Overlay }),
-		).OnClick(func() {
-			a.lyricModalOpen.Set(false)
-			a.lyricModalNetEaseOnly.Set(false)
-		})
+	ui.DialogBase(a.lyricModalOpen, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(func() style.Color { return getModalPal().Overlay }))
 
-		// 居中容器与遮罩同为 Absolute 兄弟节点，确保弹窗严格绘制并命中在半透明遮罩之上
-		ui.Column().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0), style.Align(style.Center), style.Justify(style.Center)).PassThrough(true).Children(func() {
-			themedAttrs := []style.Attr{
-				style.Radius(16),
-				style.Overflow(style.Clip),
-				style.Background(style.Transparent),
-				style.Shadow(style.BoxShadow{X: 0, Y: 20, Blur: 56, Spread: -8, Color: style.RGBA(0, 0, 0, 0.38)}),
-			}
-			if !a.isHeadless {
-				themedAttrs = append(themedAttrs, style.Enter(style.Y(14), style.Scale(0.96), style.Opacity(0.45)), ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}}))
-			}
-			ui.Themed(func() *ui.Theme { return buildUITheme(getModalDark()) }).Key("desk-lrc-card").Style(themedAttrs...).Children(func() {
-				card := ui.Column().Style(
-					style.Width(func() float32 {
-						winW := c.Size().Get().Width
-						if winW > 0 && winW-28 < 520 {
-							return max(float32(280), winW-28)
+		panelAttrs := []style.Attr{
+			style.Radius(16),
+			style.Overflow(style.Clip),
+			style.Background(style.Transparent),
+			style.Shadow(style.BoxShadow{X: 0, Y: 20, Blur: 56, Spread: -8, Color: style.RGBA(0, 0, 0, 0.38)}),
+		}
+		if !a.isHeadless {
+			panelAttrs = append(panelAttrs,
+				style.Enter(style.Y(14), style.Scale(0.96), style.Opacity(0.45)),
+				style.Exit(style.Y(10), style.Scale(0.96), style.Opacity(0)),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}, Pose: true, Opacity: true}),
+			)
+		}
+		panel.Key("desk-lrc-panel").Style(panelAttrs...)
+
+		ui.Themed(func() *ui.Theme { return buildUITheme(getModalDark()) }).Key("desk-lrc-card").Children(func() {
+			card := ui.Column().Style(
+				style.Width(func() float32 {
+					winW := c.Size().Get().Width
+					if winW > 0 && winW-28 < 520 {
+						return max(float32(280), winW-28)
+					}
+					return 520
+				}),
+				style.MaxHeight(func() float32 {
+					winH := c.Size().Get().Height
+					if winH > 0 && winH-80 < 520 {
+						return max(float32(300), winH-80)
+					}
+					return 520
+				}),
+				style.Padding(20),
+				style.Gap(12),
+				style.Dynamic(func() style.Attr {
+					if a.nowPlayingOpen.Get() {
+						return deskCard16Dark
+					}
+					return deskCard16
+				}),
+			)
+			card.Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
+					ui.Text(func() string {
+						if a.lyricModalNetEaseOnly.Get() {
+							return "搜索并绑定网易云歌曲"
 						}
-						return 520
-					}),
-					style.MaxHeight(func() float32 {
-						winH := c.Size().Get().Height
-						if winH > 0 && winH-80 < 520 {
-							return max(float32(300), winH-80)
-						}
-						return 520
-					}),
-					style.Padding(20),
-					style.Gap(12),
-					style.Dynamic(func() style.Attr { return deskCardStyle(getModalPal(), 16) }),
-				)
-				card.OnClick(func() {}) // 拦截弹窗内空白点击，避免误触背板关闭
-				card.OnShortcut(0, ui.KeyEscape, func() {
-					a.lyricModalOpen.Set(false)
-					a.lyricModalNetEaseOnly.Set(false)
+						return "手动搜索并更换歌词"
+					}).Style(style.FontSize(16), style.FontWeight(700), style.TextColor(func() style.Color { return getModalPal().Text }))
+					iconButtonDyn(
+						func() *ui.SVG { return iconClose },
+						15,
+						func() style.Color { return getModalPal().TextSecondary },
+						func() string { return "关闭" },
+					).Key("lrc-modal-close").Style(style.Margin(0, -6, 0, 0)).OnClick(func() {
+						a.lyricModalOpen.Set(false)
+						a.lyricModalNetEaseOnly.Set(false)
+					})
 				})
-				card.Children(func() {
-					ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
-						ui.Text(func() string {
-							if a.lyricModalNetEaseOnly.Get() {
-								return "搜索并绑定网易云歌曲"
-							}
-							return "手动搜索并更换歌词"
-						}).Style(style.FontSize(16), style.FontWeight(700), style.TextColor(func() style.Color { return getModalPal().Text }))
-						iconButtonDyn(
-							func() *ui.SVG { return iconClose },
-							15,
-							func() style.Color { return getModalPal().TextSecondary },
-							func() string { return "关闭" },
-						).Key("lrc-modal-close").Style(style.Margin(0, -6, 0, 0)).OnClick(func() {
-							a.lyricModalOpen.Set(false)
-							a.lyricModalNetEaseOnly.Set(false)
-						})
+
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					inp := ui.TextInput(a.lyricSearchInput).Placeholder("输入歌名或歌手名…").OnSubmit(func() {
+						a.SearchLyricCandidates(a.lyricSearchInput.Peek())
 					})
-
-					ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-						inp := ui.TextInput(a.lyricSearchInput).Placeholder("输入歌名或歌手名…").OnSubmit(func() {
-							a.SearchLyricCandidates(a.lyricSearchInput.Peek())
-						})
-						inp.Key("lrc-search-input").Style(style.Grow(1))
-						ui.PrimaryButton("搜索").Key("lrc-search-go").OnClick(func() {
-							a.SearchLyricCandidates(a.lyricSearchInput.Peek())
-						})
+					inp.Key("lrc-search-input").Style(style.Grow(1))
+					ui.PrimaryButton("搜索").Key("lrc-search-go").OnClick(func() {
+						a.SearchLyricCandidates(a.lyricSearchInput.Peek())
 					})
+				})
 
-					ui.Dynamic(func() {
-						a.lyricsVer.Get()
-						netEaseOnly := a.lyricModalNetEaseOnly.Get()
-						modalPal := getModalPal()
-						a.dataMu.RLock()
-						searching := a.lyricSearching
-						cands := append([]lyrics.Candidate(nil), a.lyricCandidates...)
-						a.dataMu.RUnlock()
+				ui.Dynamic(func() {
+					a.lyricsVer.Get()
+					netEaseOnly := a.lyricModalNetEaseOnly.Get()
+					modalPal := getModalPal()
+					a.dataMu.RLock()
+					searching := a.lyricSearching
+					cands := append([]lyrics.Candidate(nil), a.lyricCandidates...)
+					a.dataMu.RUnlock()
 
-						if searching {
-							searchMsg := "正在检索网易云音乐与 LRCLIB…"
-							if netEaseOnly {
-								searchMsg = "正在检索网易云音乐歌曲…"
-							}
-							ui.Text(searchMsg).Style(style.FontSize(13), style.TextColor(modalPal.TextMuted))
-							return
+					if searching {
+						searchMsg := "正在检索网易云音乐与 LRCLIB…"
+						if netEaseOnly {
+							searchMsg = "正在检索网易云音乐歌曲…"
 						}
-						if len(cands) == 0 {
-							emptyMsg := "未找到匹配歌词，试试换个更简短的歌名或歌手名"
-							if netEaseOnly {
-								emptyMsg = "未找到匹配歌曲，试试换个更简短的歌名或歌手名"
-							}
-							ui.Text(emptyMsg).Style(style.FontSize(13), style.TextColor(modalPal.TextMuted))
-							return
+						loadingNotice(searchMsg, modalPal.TextMuted, modalPal.Accent)
+						return
+					}
+					if len(cands) == 0 {
+						emptyMsg := "未找到匹配歌词，试试换个更简短的歌名或歌手名"
+						if netEaseOnly {
+							emptyMsg = "未找到匹配歌曲，试试换个更简短的歌名或歌手名"
 						}
+						ui.Text(emptyMsg).Style(style.FontSize(13), style.TextColor(modalPal.TextMuted))
+						return
+					}
 
-						// 使用显式高度，避免在自适应 MaxHeight 弹窗内 Grow(1).Basis(0) 塌缩为 0px
-						ui.ScrollView().Key("desk-lrc-cand-scroll").Style(
-							style.Height(func() float32 {
-								winH := c.Size().Get().Height
-								modalMaxH := float32(520)
-								if winH > 0 && winH-80 < modalMaxH {
-									modalMaxH = max(float32(300), winH-80)
-								}
-								return min(float32(340), max(float32(180), modalMaxH-150))
-							}),
-							style.Width(style.Fill),
-						).Children(func() {
-							ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-								for i, cand := range cands {
-									i, cand := i, cand
-									row := ui.Row().Key(fmt.Sprintf("lrc-cand-%d", i)).Style(
-										style.Width(style.Fill),
-										style.Padding(10, 12),
-										style.Radius(10),
-										style.Align(style.Center),
-										style.Justify(style.SpaceBetween),
-										style.Gap(10),
-										style.Cursor(style.CursorPointer),
-										style.Background(modalPal.Canvas),
-										style.Hover(style.Background(modalPal.SurfaceRaised)),
-										ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 110 * time.Millisecond}}),
-									)
-									row.Children(func() {
-										ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-											ui.Text(cand.Title).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(modalPal.Text), style.SingleLine(true))
-											ui.Textf("%s · %s", cand.Artist, cand.Source).Style(style.FontSize(12), style.TextColor(modalPal.TextMuted), style.SingleLine(true))
-										})
-										ui.Text(formatSeconds(cand.Duration)).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(modalPal.TextMuted), style.NoWrap(true))
+					// 使用显式高度，避免在自适应 MaxHeight 弹窗内 Grow(1).Basis(0) 塌缩为 0px
+					ui.ScrollView().Key("desk-lrc-cand-scroll").Style(
+						style.Height(func() float32 {
+							winH := c.Size().Get().Height
+							modalMaxH := float32(520)
+							if winH > 0 && winH-80 < modalMaxH {
+								modalMaxH = max(float32(300), winH-80)
+							}
+							return min(float32(340), max(float32(180), modalMaxH-150))
+						}),
+						style.Width(style.Fill),
+					).Children(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+							for i, cand := range cands {
+								i, cand := i, cand
+								row := ui.Row().Key(fmt.Sprintf("lrc-cand-%d", i)).Style(
+									style.Width(style.Fill),
+									style.Padding(10, 12),
+									style.Radius(10),
+									style.Align(style.Center),
+									style.Justify(style.SpaceBetween),
+									style.Gap(10),
+									style.Cursor(style.CursorPointer),
+									style.Background(modalPal.Canvas),
+									style.Hover(style.Background(modalPal.SurfaceRaised)),
+									ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 110 * time.Millisecond}}),
+								)
+								row.Children(func() {
+									ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+										ui.Text(cand.Title).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(modalPal.Text), style.SingleLine(true))
+										ui.Textf("%s · %s", cand.Artist, cand.Source).Style(style.FontSize(12), style.TextColor(modalPal.TextMuted), style.SingleLine(true))
 									})
-									row.OnClick(func() {
-										a.ApplyLyricCandidate(cand)
-									})
-								}
-							})
+									ui.Text(formatSeconds(cand.Duration)).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(modalPal.TextMuted), style.NoWrap(true))
+								})
+								row.OnClick(func() {
+									a.ApplyLyricCandidate(cand)
+								})
+							}
 						})
 					})
 				})
@@ -2020,212 +1954,185 @@ func (a *App) renderLyricSearchModal() {
 func (a *App) renderAddToPlaylistModal() {
 	c := ui.Current()
 
-	ui.Box().Key("desk-addpl-layer").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Children(func() {
-		ui.ButtonBase().Key("desk-addpl-scrim").FocusRing(false).Label("关闭歌单遮罩").Style(
-			style.Position(style.Absolute),
-			style.Top(0),
-			style.Left(0),
-			style.Right(0),
-			style.Bottom(0),
-			style.Background(func() style.Color { return a.palette().Overlay }),
-		).OnClick(func() {
-			a.addToPlModalOpen.Set(false)
-		})
+	ui.DialogBase(a.addToPlModalOpen, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(tokOverlay))
 
-		// 居中容器与遮罩同为 Absolute 兄弟节点，确保弹窗严格绘制并命中在半透明遮罩之上
-		ui.Column().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0), style.Align(style.Center), style.Justify(style.Center)).PassThrough(true).Children(func() {
-			cardAttrs := []style.Attr{
-				style.Width(func() float32 {
-					winW := c.Size().Get().Width
-					if winW > 0 && winW-28 < 388 {
-						return max(float32(280), winW-28)
-					}
-					return 388
-				}),
-				style.Padding(20),
-				style.Gap(12),
-				style.Dynamic(func() style.Attr { return deskCardStyle(a.palette(), 16) }),
-				style.Shadow(style.BoxShadow{X: 0, Y: 20, Blur: 56, Spread: -8, Color: style.RGBA(0, 0, 0, 0.34)}),
-			}
-			if !a.isHeadless {
-				cardAttrs = append(cardAttrs, style.Enter(style.Y(14), style.Scale(0.96), style.Opacity(0.45)), ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}}))
-			}
-			card := ui.Column().Key("desk-addpl-card").Style(cardAttrs...)
-			card.OnClick(func() {}) // 拦截弹窗内空白点击，避免误触背板关闭
-			card.OnShortcut(0, ui.KeyEscape, func() {
+		cardAttrs := []style.Attr{
+			style.Width(func() float32 {
+				winW := c.Size().Get().Width
+				if winW > 0 && winW-28 < 388 {
+					return max(float32(280), winW-28)
+				}
+				return 388
+			}),
+			style.Padding(20),
+			style.Gap(12),
+			deskCard16,
+			style.Shadow(style.BoxShadow{X: 0, Y: 20, Blur: 56, Spread: -8, Color: style.RGBA(0, 0, 0, 0.34)}),
+		}
+		if !a.isHeadless {
+			cardAttrs = append(cardAttrs,
+				style.Enter(style.Y(14), style.Scale(0.96), style.Opacity(0.45)),
+				style.Exit(style.Y(10), style.Scale(0.96), style.Opacity(0)),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}, Pose: true, Opacity: true}),
+			)
+		}
+		panel.Key("desk-addpl-card").Style(cardAttrs...)
+
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
+			ui.Text("添加到歌单").Style(style.FontSize(16), style.FontWeight(700), style.TextColor(func() style.Color { return a.palette().Text }))
+			iconButtonDyn(
+				func() *ui.SVG { return iconClose },
+				15,
+				func() style.Color { return a.palette().TextSecondary },
+				func() string { return "关闭" },
+			).Key("desk-addpl-close").OnClick(func() {
 				a.addToPlModalOpen.Set(false)
 			})
-			card.Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
-					ui.Text("添加到歌单").Style(style.FontSize(16), style.FontWeight(700), style.TextColor(func() style.Color { return a.palette().Text }))
-					iconButtonDyn(
-						func() *ui.SVG { return iconClose },
-						15,
-						func() style.Color { return a.palette().TextSecondary },
-						func() string { return "关闭" },
-					).Key("desk-addpl-close").OnClick(func() {
-						a.addToPlModalOpen.Set(false)
-					})
-				})
-				ui.Text(func() string {
-					if tr := a.addToPlTrack.Get(); tr != nil {
-						return tr.DisplayTitle()
-					}
-					return ""
-				}).Style(
-					style.FontSize(13),
-					style.TextColor(func() style.Color { return a.palette().TextSecondary }),
-					style.SingleLine(true),
-				)
+		})
+		ui.Text(func() string {
+			if tr := a.addToPlTrack.Get(); tr != nil {
+				return tr.DisplayTitle()
+			}
+			return ""
+		}).Style(
+			style.FontSize(13),
+			style.TextColor(func() style.Color { return a.palette().TextSecondary }),
+			style.SingleLine(true),
+		)
 
-				ui.Dynamic(func() {
-					a.libraryVer.Get()
-					pal := a.palette()
-					pls := a.store.Playlists()
-					trPtr := a.addToPlTrack.Get()
-					if trPtr == nil {
-						return
-					}
-					track := *trPtr
+		ui.Dynamic(func() {
+			a.libraryVer.Get()
+			pal := a.palette()
+			pls := a.store.Playlists()
+			trPtr := a.addToPlTrack.Get()
+			if trPtr == nil {
+				return
+			}
+			track := *trPtr
 
-					if len(pls) == 0 {
-						ui.Text("还没有自建歌单，请先在左侧栏输入名称新建一个歌单。").Style(style.FontSize(13), style.TextColor(pal.TextMuted))
-						return
-					}
-					listH := min(float32(300), float32(len(pls)*48))
-					ui.ScrollView().Key("desk-addpl-scroll").Style(style.Width(style.Fill), style.Height(listH)).Children(func() {
-						ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-							for _, pl := range pls {
-								pl := pl
-								btn := ui.Row().Key("pick-pl-"+pl.ID).Style(
-									style.Width(style.Fill),
-									style.Padding(10, 12),
-									style.Radius(10),
-									style.Align(style.Center),
-									style.Justify(style.SpaceBetween),
-									style.Gap(10),
-									style.Cursor(style.CursorPointer),
-									style.Background(pal.Canvas),
-									style.Hover(style.Background(pal.SurfaceRaised)),
-									ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 110 * time.Millisecond}}),
-								)
-								btn.Children(func() {
-									ui.Text(pl.Name).Style(style.FontSize(14), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true), style.Grow(1))
-									ui.Textf("%d 首", len(pl.Tracks)).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(pal.TextMuted), style.NoWrap(true))
-								})
-								btn.OnClick(func() {
-									_ = a.store.AddTrackToPlaylist(pl.ID, track)
-									bumpSig(a.libraryVer)
-									a.addToPlModalOpen.Set(false)
-									a.showToast("已添加到歌单：" + pl.Name)
-								})
-							}
+			if len(pls) == 0 {
+				ui.Text("还没有自建歌单，请先在左侧栏输入名称新建一个歌单。").Style(style.FontSize(13), style.TextColor(pal.TextMuted))
+				return
+			}
+			listH := min(float32(300), float32(len(pls)*48))
+			ui.ScrollView().Key("desk-addpl-scroll").Style(style.Width(style.Fill), style.Height(listH)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+					for _, pl := range pls {
+						pl := pl
+						btn := ui.Row().Key("pick-pl-"+pl.ID).Style(
+							style.Width(style.Fill),
+							style.Padding(10, 12),
+							style.Radius(10),
+							style.Align(style.Center),
+							style.Justify(style.SpaceBetween),
+							style.Gap(10),
+							style.Cursor(style.CursorPointer),
+							style.Background(pal.Canvas),
+							style.Hover(style.Background(pal.SurfaceRaised)),
+							ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 110 * time.Millisecond}}),
+						)
+						btn.Children(func() {
+							ui.Text(pl.Name).Style(style.FontSize(14), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true), style.Grow(1))
+							ui.Textf("%d 首", len(pl.Tracks)).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(pal.TextMuted), style.NoWrap(true))
 						})
-					})
+						btn.OnClick(func() {
+							_ = a.store.AddTrackToPlaylist(pl.ID, track)
+							bumpSig(a.libraryVer)
+							a.addToPlModalOpen.Set(false)
+							a.showToast("已添加到歌单：" + pl.Name)
+						})
+					}
 				})
 			})
 		})
 	})
 }
 
-// renderRenamePlaylistModal 桌面端歌单重命名居中弹窗：与「添加到歌单」弹窗同一卡片样式与层级结构。
+// renderRenamePlaylistModal 桌面端歌单重命名居中弹窗：基于原生 DialogBase Overlay，自带焦点捕获与 Escape 关闭。
 func (a *App) renderRenamePlaylistModal() {
 	c := ui.Current()
 
-	// 若目标歌单已被其他设备同步删除，则自动关闭弹窗
-	ui.Watch(func() bool {
-		a.libraryVer.Get()
-		a.renamePlID.Get()
-		_, ok := a.renamePlaylistTarget()
-		return ok
-	}, func(ok, _ bool) {
-		if !ok {
-			a.closeRenamePlaylist()
-		}
-	})
-
-	ui.Box().Key("desk-renamepl-layer").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Children(func() {
-		ui.ButtonBase().Key("desk-renamepl-scrim").FocusRing(false).Label("关闭重命名遮罩").Style(
-			style.Position(style.Absolute),
-			style.Top(0),
-			style.Left(0),
-			style.Right(0),
-			style.Bottom(0),
-			style.Background(func() style.Color { return a.palette().Overlay }),
-		).OnClick(func() {
-			a.closeRenamePlaylist()
+	ui.DialogBase(a.renamePlModalOpen, func(backdrop, panel ui.Element) {
+		// 若目标歌单已被其他设备同步删除，则自动关闭弹窗
+		ui.Watch(func() bool {
+			a.libraryVer.Get()
+			a.renamePlID.Get()
+			_, ok := a.renamePlaylistTarget()
+			return ok
+		}, func(ok, _ bool) {
+			if !ok {
+				a.closeRenamePlaylist()
+			}
 		})
 
-		// 居中容器与遮罩同为 Absolute 兄弟节点，确保弹窗严格绘制并命中在半透明遮罩之上
-		ui.Column().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0), style.Align(style.Center), style.Justify(style.Center)).PassThrough(true).Children(func() {
-			cardAttrs := []style.Attr{
-				style.Width(func() float32 {
-					winW := c.Size().Get().Width
-					if winW > 0 && winW-28 < 380 {
-						return max(float32(280), winW-28)
-					}
-					return 380
-				}),
-				style.Padding(20),
-				style.Gap(14),
-				style.Dynamic(func() style.Attr { return deskCardStyle(a.palette(), 16) }),
-				style.Shadow(style.BoxShadow{X: 0, Y: 20, Blur: 56, Spread: -8, Color: style.RGBA(0, 0, 0, 0.34)}),
-			}
-			if !a.isHeadless {
-				cardAttrs = append(cardAttrs, style.Enter(style.Y(14), style.Scale(0.96), style.Opacity(0.45)), ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}}))
-			}
-			card := ui.Column().Key("desk-renamepl-card").Style(cardAttrs...)
-			card.OnClick(func() {}) // 拦截弹窗内空白点击，避免误触背板关闭
-			// 输入框聚焦时窗口级快捷键会让位给文本输入，这里在卡片上单独接住 Esc 关闭
-			card.OnShortcut(0, ui.KeyEscape, func() {
+		backdrop.Style(style.Background(tokOverlay))
+
+		cardAttrs := []style.Attr{
+			style.Width(func() float32 {
+				winW := c.Size().Get().Width
+				if winW > 0 && winW-28 < 380 {
+					return max(float32(280), winW-28)
+				}
+				return 380
+			}),
+			style.Padding(20),
+			style.Gap(14),
+			deskCard16,
+			style.Shadow(style.BoxShadow{X: 0, Y: 20, Blur: 56, Spread: -8, Color: style.RGBA(0, 0, 0, 0.34)}),
+		}
+		if !a.isHeadless {
+			cardAttrs = append(cardAttrs,
+				style.Enter(style.Y(14), style.Scale(0.96), style.Opacity(0.45)),
+				style.Exit(style.Y(10), style.Scale(0.96), style.Opacity(0)),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}, Pose: true, Opacity: true}),
+			)
+		}
+		panel.Key("desk-renamepl-card").Style(cardAttrs...)
+
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
+			ui.Text("重命名歌单").Style(style.FontSize(16), style.FontWeight(700), style.TextColor(func() style.Color { return a.palette().Text }))
+			iconButtonDyn(
+				func() *ui.SVG { return iconClose },
+				15,
+				func() style.Color { return a.palette().TextSecondary },
+				func() string { return "关闭" },
+			).Key("renamepl-close").Style(style.Margin(0, -6, 0, 0)).OnClick(func() {
 				a.closeRenamePlaylist()
 			})
-			card.Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
-					ui.Text("重命名歌单").Style(style.FontSize(16), style.FontWeight(700), style.TextColor(func() style.Color { return a.palette().Text }))
-					iconButtonDyn(
-						func() *ui.SVG { return iconClose },
-						15,
-						func() style.Color { return a.palette().TextSecondary },
-						func() string { return "关闭" },
-					).Key("renamepl-close").Style(style.Margin(0, -6, 0, 0)).OnClick(func() {
-						a.closeRenamePlaylist()
-					})
-				})
+		})
 
-				ui.Text(func() string {
-					a.libraryVer.Get()
-					a.renamePlID.Get()
-					if pl, ok := a.renamePlaylistTarget(); ok {
-						return fmt.Sprintf("当前名称：%s · 共 %d 首", pl.Name, len(pl.Tracks))
-					}
-					return ""
-				}).Style(
-					style.FontSize(12.5),
-					style.TextColor(func() style.Color { return a.palette().TextMuted }),
-					style.SingleLine(true),
-				)
+		ui.Text(func() string {
+			a.libraryVer.Get()
+			a.renamePlID.Get()
+			if pl, ok := a.renamePlaylistTarget(); ok {
+				return fmt.Sprintf("当前名称：%s · 共 %d 首", pl.Name, len(pl.Tracks))
+			}
+			return ""
+		}).Style(
+			style.FontSize(12.5),
+			style.TextColor(func() style.Color { return a.palette().TextMuted }),
+			style.SingleLine(true),
+		)
 
-				inp := ui.TextInput(a.renamePlInput).Placeholder("输入新的歌单名称…").OnSubmit(func() {
-					a.submitRenamePlaylist()
-				})
-				inp.Key("renamepl-input").Label("新的歌单名称").AutoFocus().Style(style.Width(style.Fill))
-				inp.SetTextSelection(0, math.MaxInt)
-				a.renamePlInputEl = inp
-				ui.OnCleanup(func() {
-					if a.renamePlInputEl == inp {
-						a.renamePlInputEl = nil
-					}
-				})
+		inp := ui.TextInput(a.renamePlInput).Placeholder("输入新的歌单名称…").OnSubmit(func() {
+			a.submitRenamePlaylist()
+		})
+		inp.Key("renamepl-input").Label("新的歌单名称").AutoFocus().Style(style.Width(style.Fill))
+		inp.SetTextSelection(0, math.MaxInt)
+		a.renamePlInputEl = inp
+		ui.OnCleanup(func() {
+			if a.renamePlInputEl == inp {
+				a.renamePlInputEl = nil
+			}
+		})
 
-				ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8)).Children(func() {
-					ui.Button("取消").Key("renamepl-cancel").OnClick(func() {
-						a.closeRenamePlaylist()
-					})
-					ui.PrimaryButton("保存").Key("renamepl-save").OnClick(func() {
-						a.submitRenamePlaylist()
-					})
-				})
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8)).Children(func() {
+			ui.Button("取消").Key("renamepl-cancel").OnClick(func() {
+				a.closeRenamePlaylist()
+			})
+			ui.PrimaryButton("保存").Key("renamepl-save").OnClick(func() {
+				a.submitRenamePlaylist()
 			})
 		})
 	})

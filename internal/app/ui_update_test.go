@@ -131,7 +131,7 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 		})
 
 		tt.Frame()
-		if !a.isUpdateModalOpen() {
+		if !a.updateModalOpen.Peek() {
 			t.Fatalf("expected update modal to open on manual check")
 		}
 		if !tt.HasText("发现新版本") || !tt.HasText("下载安装包") {
@@ -165,7 +165,7 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 		if err := tt.Click("忽略此版本"); err != nil {
 			t.Fatalf("click 忽略此版本: %v", err)
 		}
-		if a.isUpdateModalOpen() {
+		if a.updateModalOpen.Peek() {
 			t.Fatalf("expected modal closed after ignoring update")
 		}
 		if a.hasVisibleUpdateBadge() {
@@ -199,8 +199,8 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 		})
 		a.dataMu.Lock()
 		a.updateInfo = info
-		a.updateModalOpen = true
 		a.dataMu.Unlock()
+		a.updateModalOpen.Set(true)
 		a.notifyUpdateState()
 
 		tt := ui.NewTester(a.View, 1220, 820)
@@ -320,16 +320,14 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 			}
 			a.updateLastChecked = time.Date(2026, 12, 6, 14, 50, 0, 0, time.Local)
 			a.updateStatusText = "发现新版本 0.0.3"
-			a.updateModalOpen = true
 			a.dataMu.Unlock()
+			a.updateModalOpen.Set(true)
 
 			tt := ui.NewTester(a.View, 1220, 820)
 			tt.Frame()
 			savePNG(tt, filepath.Join(dir, prefix+"-desk-modal.png"))
 
-			a.dataMu.Lock()
-			a.updateModalOpen = false
-			a.dataMu.Unlock()
+			a.updateModalOpen.Set(false)
 			a.notifyUpdateState()
 			tt.Frame()
 			// 滚动设置页到底部以展示软件更新卡片

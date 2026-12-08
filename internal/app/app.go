@@ -121,10 +121,12 @@ type App struct {
 	webdavStatusErr   bool
 	autoSyncMu        sync.Mutex
 	autoSyncTimer     *time.Timer
+	closeOnce         sync.Once
 
 	// 托盘面板折叠区与歌词滚动状态
 	traySubPanel     *ui.Signal[int] // traySubNone / traySubQuality / traySubQueue
 	lyricScroll      *ui.ScrollState
+	pageScrolls      map[string]*ui.ScrollState
 	lastScrolledKey  string
 	lastScrolledLine int
 
@@ -234,7 +236,7 @@ type App struct {
 	updateLastChecked    time.Time
 	updateStatusText     string
 	updateStatusErr      bool
-	updateModalOpen      bool
+	updateModalOpen      *ui.Signal[bool]
 	autoCheckUpdate      bool
 	ignoredUpdateVer     string
 	updateCancel         context.CancelFunc
@@ -351,6 +353,7 @@ func New(opts Options) (*App, error) {
 		webdavAutoSync:        ui.NewSignal(wdCfg.AutoSync),
 		traySubPanel:          ui.NewSignal(traySubNone),
 		lyricScroll:           ui.NewScrollState(),
+		pageScrolls:           make(map[string]*ui.ScrollState),
 		lastScrolledLine:      -2,
 		playerVer:             ui.NewSignal(0),
 		playTick:              ui.NewSignal(0),
@@ -375,6 +378,7 @@ func New(opts Options) (*App, error) {
 		lyricSearchInput:      ui.NewSignal(""),
 		commentSheetOpen:      ui.NewSignal(false),
 		commentMobileFloorID:  ui.NewSignal(""),
+		updateModalOpen:       ui.NewSignal(false),
 		updaterSvc:            updater.NewService(opts.AppVersion),
 		autoCheckUpdate:       store.AutoCheckUpdate(),
 		ignoredUpdateVer:      store.IgnoredUpdateVersion(),
@@ -472,6 +476,132 @@ func (a *App) peekPalette() Palette {
 	return paletteFor(a.darkMode.Peek())
 }
 
+// scrollStateFor 为每个主内容页面键复用独立 ScrollState，切换页面再返回时自动恢复滚动位置。
+func (a *App) scrollStateFor(key string) *ui.ScrollState {
+	if a.pageScrolls == nil {
+		a.pageScrolls = make(map[string]*ui.ScrollState)
+	}
+	if st, ok := a.pageScrolls[key]; ok {
+		return st
+	}
+	if len(a.pageScrolls) >= 64 {
+		a.pageScrolls = make(map[string]*ui.ScrollState)
+	}
+	st := ui.NewScrollState()
+	a.pageScrolls[key] = st
+	return st
+}
+
+type indexedTrack struct {
+	Index int
+	Track bilibili.Track
+}
+
+func indexTrackSlice(tracks []bilibili.Track) []indexedTrack {
+	out := make([]indexedTrack, len(tracks))
+	for i, tr := range tracks {
+		out[i] = indexedTrack{Index: i, Track: tr}
+	}
+	return out
+}
+
+func indexedTracksMemo(get func() []bilibili.Track) *ui.Memo[[]indexedTrack] {
+	return ui.NewMemoFunc(func() []indexedTrack {
+		return indexTrackSlice(get())
+	}, slices.Equal)
+}
+
+func extractTracks(items []indexedTrack) []bilibili.Track {
+	out := make([]bilibili.Track, len(items))
+	for i, it := range items {
+		out[i] = it.Track
+	}
+	return out
+}
+
+type queueRowItem struct {
+	Index int
+	Track bilibili.Track
+}
+
+func (a *App) buildQueueRowItems() []queueRowItem {
+	snap := a.player.Snapshot()
+	out := make([]queueRowItem, len(snap.Queue))
+	for i, tr := range snap.Queue {
+		out[i] = queueRowItem{Index: i, Track: tr}
+	}
+	return out
+}
+
+type dlBadgeState struct {
+	Busy   bool
+	Pct    int
+	Pinned bool
+}
+
+// trackPlaybackSelector 将曲目列表的高亮判定收敛为 O(1) 选择器：
+// 切歌只唤醒旧歌与新歌两行；播放/暂停短路只唤醒当前播放行；音量/进度/缓冲变动唤醒 0 行。
+type trackPlaybackSelector struct {
+	bvidSel *ui.Selector[string]
+	keySel  *ui.Selector[string]
+	curCID  *ui.Memo[int64]
+	playing *ui.Memo[bool]
+}
+
+func (a *App) newTrackSelector() *trackPlaybackSelector {
+	curBVID := ui.NewMemo(func() string {
+		a.playerVer.Get()
+		if tr := a.player.Snapshot().Track; tr != nil {
+			return tr.BVID
+		}
+		return ""
+	})
+	curKey := ui.NewMemo(func() string {
+		a.playerVer.Get()
+		if tr := a.player.Snapshot().Track; tr != nil {
+			return tr.Key()
+		}
+		return ""
+	})
+	curCID := ui.NewMemo(func() int64 {
+		a.playerVer.Get()
+		if tr := a.player.Snapshot().Track; tr != nil {
+			return tr.CID
+		}
+		return 0
+	})
+	playing := ui.NewMemo(func() bool {
+		a.playerVer.Get()
+		return a.player.Snapshot().Playing
+	})
+	return &trackPlaybackSelector{
+		bvidSel: ui.NewSelector(curBVID),
+		keySel:  ui.NewSelector(curKey),
+		curCID:  curCID,
+		playing: playing,
+	}
+}
+
+func (ts *trackPlaybackSelector) isCurrent(tr bilibili.Track) bool {
+	if tr.BVID == "" {
+		return false
+	}
+	if tr.CID <= 0 {
+		return ts.bvidSel.Is(tr.BVID)
+	}
+	if tr.Page > 1 {
+		return ts.keySel.Is(tr.Key())
+	}
+	if ts.keySel.Is(tr.Key()) {
+		return true
+	}
+	return ts.bvidSel.Is(tr.BVID) && ts.curCID.Get() == 0
+}
+
+func (ts *trackPlaybackSelector) isPlaying(tr bilibili.Track) bool {
+	return ts.isCurrent(tr) && ts.playing.Get()
+}
+
 // AttachWindow 绑定主窗口实例并初始化桌面悬浮歌词窗口。
 func (a *App) AttachWindow(w *mygo.Window) {
 	a.winMu.Lock()
@@ -510,48 +640,58 @@ func (a *App) HandleResume() {
 	a.postBump(a.playerVer)
 }
 
+// SetQuitting 通知附属窗口（如桌面悬浮歌词窗）当前是否处于应用退出流程，
+// 避免在 OnBeforeQuit 阶段过早销毁资源，同时保证窗口 OnClose 放行退出并支持 OnQuitCanceled 恢复。
+func (a *App) SetQuitting(quitting bool) {
+	if a.desk != nil {
+		a.desk.SetClosing(quitting)
+	}
+}
+
 // Close 释放状态栏图标与迷你播控浮层、播放器、桌面悬浮歌词、自动同步定时器和本地代理资源。
 func (a *App) Close() {
-	a.winMu.RLock()
-	tray := a.tray
-	a.winMu.RUnlock()
-	tray.Destroy()
+	a.closeOnce.Do(func() {
+		a.winMu.RLock()
+		tray := a.tray
+		a.winMu.RUnlock()
+		tray.Destroy()
 
-	a.autoSyncMu.Lock()
-	if a.autoSyncTimer != nil {
-		a.autoSyncTimer.Stop()
-		a.autoSyncTimer = nil
-	}
-	a.autoSyncMu.Unlock()
-	a.dataMu.Lock()
-	if a.startupUpdateTimer != nil {
-		a.startupUpdateTimer.Stop()
-		a.startupUpdateTimer = nil
-	}
-	if a.commentDebounceTimer != nil {
-		a.commentDebounceTimer.Stop()
-		a.commentDebounceTimer = nil
-	}
-	updCancel := a.updateCancel
-	a.updateCancel = nil
-	loginCancel := a.loginCancel
-	a.loginCancel = nil
-	a.dataMu.Unlock()
-	if updCancel != nil {
-		updCancel()
-	}
-	if loginCancel != nil {
-		loginCancel()
-	}
-	if a.desk != nil {
-		a.desk.Close()
-	}
-	if a.player != nil {
-		a.player.Close()
-	}
-	if a.hls != nil {
-		_ = a.hls.Close()
-	}
+		a.autoSyncMu.Lock()
+		if a.autoSyncTimer != nil {
+			a.autoSyncTimer.Stop()
+			a.autoSyncTimer = nil
+		}
+		a.autoSyncMu.Unlock()
+		a.dataMu.Lock()
+		if a.startupUpdateTimer != nil {
+			a.startupUpdateTimer.Stop()
+			a.startupUpdateTimer = nil
+		}
+		if a.commentDebounceTimer != nil {
+			a.commentDebounceTimer.Stop()
+			a.commentDebounceTimer = nil
+		}
+		updCancel := a.updateCancel
+		a.updateCancel = nil
+		loginCancel := a.loginCancel
+		a.loginCancel = nil
+		a.dataMu.Unlock()
+		if updCancel != nil {
+			updCancel()
+		}
+		if loginCancel != nil {
+			loginCancel()
+		}
+		if a.desk != nil {
+			a.desk.Close()
+		}
+		if a.player != nil {
+			a.player.Close()
+		}
+		if a.hls != nil {
+			_ = a.hls.Close()
+		}
+	})
 }
 
 func (a *App) showToast(msg string) {
@@ -1462,8 +1602,7 @@ func (a *App) LoginWithCookie(raw string) {
 	}()
 }
 
-// CloseLoginModal 关闭登录弹窗并停止轮询。
-func (a *App) CloseLoginModal() {
+func (a *App) cancelLoginPolling() {
 	a.dataMu.Lock()
 	cancel := a.loginCancel
 	a.loginCancel = nil
@@ -1471,6 +1610,11 @@ func (a *App) CloseLoginModal() {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+// CloseLoginModal 关闭登录弹窗并停止轮询。
+func (a *App) CloseLoginModal() {
+	a.cancelLoginPolling()
 	a.loginModalOpen.Set(false)
 }
 

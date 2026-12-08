@@ -135,7 +135,10 @@ func (s *Service) httpClient() *http.Client {
 	if s != nil && s.Client != nil {
 		return s.Client
 	}
-	return &http.Client{Timeout: 15 * time.Second}
+	return &http.Client{
+		Transport: netproxy.Transport(),
+		Timeout:   15 * time.Second,
+	}
 }
 
 func (s *Service) targetPlatform() (string, string) {

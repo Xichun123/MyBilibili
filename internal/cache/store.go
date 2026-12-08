@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/netproxy"
+
 	"mybilibili/internal/bilibili"
 )
 
@@ -350,7 +352,10 @@ func (m *Manager) DownloadPinned(ctx context.Context, client *http.Client, track
 		return PinnedItem{}, errors.New("cache: empty audio urls")
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
+		client = &http.Client{
+			Transport: netproxy.Transport(),
+			Timeout:   60 * time.Second,
+		}
 	}
 
 	var resp *http.Response

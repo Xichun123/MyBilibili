@@ -30,6 +30,13 @@ func embeddedAppVersion() string {
 }
 
 func main() {
+	isMobile := runtime.GOOS == "android" || runtime.GOOS == "ios"
+	if !isMobile && os.Getenv("MYBILI_SMOKE_EXIT") != "1" {
+		if !mygo.App.RequestSingleInstanceLock() {
+			return
+		}
+	}
+
 	application, err := app.New(app.Options{AppVersion: embeddedAppVersion()})
 	if err != nil {
 		log.Fatalf("init MyBilibili: %v", err)
@@ -41,13 +48,40 @@ func main() {
 		quitting bool
 	)
 
+	showMainWindow := func() {
+		if mainWin == nil {
+			return
+		}
+		if mainWin.IsMinimized() {
+			mainWin.Restore()
+		}
+		mainWin.Show()
+		mainWin.Focus()
+	}
+
 	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
 		quitting = true
+		application.SetQuitting(true)
+	})
+	mygo.App.OnQuitCanceled(func() {
+		quitting = false
+		application.SetQuitting(false)
+	})
+	mygo.App.OnQuit(func() {
 		application.Close()
 	})
+	if !isMobile {
+		mygo.App.OnSecondInstance(func(_ []string, _ string) {
+			showMainWindow()
+		})
+		mygo.App.OnWindowAllClosed(func() {
+			if quitting {
+				mygo.App.Quit()
+			}
+		})
+	}
 
 	mygo.App.WhenReady(func() {
-		isMobile := runtime.GOOS == "android" || runtime.GOOS == "ios"
 		if isMobile {
 			mainWin = mygo.NewWindow(mygo.WindowOptions{
 				Title:   "MyBilibili",
@@ -90,10 +124,7 @@ func main() {
 		})
 
 		mygo.App.OnActivate(func(_ bool) {
-			if mainWin != nil {
-				mainWin.Show()
-				mainWin.Focus()
-			}
+			showMainWindow()
 		})
 
 		// 系统状态栏（macOS 菜单栏 / Windows 托盘 / Linux 通知区）：左键迷你播控浮层，右键快捷菜单。
@@ -102,12 +133,7 @@ func main() {
 			MainVisible: func() bool {
 				return mainWin != nil && mainWin.IsVisible() && !mainWin.IsMinimized()
 			},
-			ShowMain: func() {
-				if mainWin != nil {
-					mainWin.Show()
-					mainWin.Focus()
-				}
-			},
+			ShowMain: showMainWindow,
 			HideMain: func() {
 				if mainWin != nil {
 					mainWin.Hide()

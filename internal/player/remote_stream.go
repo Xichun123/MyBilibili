@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/netproxy"
+
 	"mybilibili/internal/bilibili"
 	"mybilibili/internal/cache"
 )
@@ -58,7 +60,10 @@ func NewCachedRemoteReadSeeker(openCtx context.Context, client *http.Client, url
 		return nil, errors.New("player: empty audio urls")
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+		client = &http.Client{
+			Transport: netproxy.Transport(),
+			Timeout:   20 * time.Second,
+		}
 	}
 	streamCtx, cancel := context.WithCancel(context.Background())
 	rs := &RemoteReadSeeker{

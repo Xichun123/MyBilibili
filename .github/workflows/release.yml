@@ -148,6 +148,9 @@ jobs:
             echo "::error::Missing MYGO_UPDATER_PRIVATE_KEY secret; refusing to publish unsigned desktop update manifests"
             exit 1
           fi
+          if [ "${{ matrix.name }}" = "Windows" ]; then
+            export GOFLAGS="${GOFLAGS:+$GOFLAGS }-tags=mygo_nowebview"
+          fi
           go tool mygo build -platform "${{ matrix.platform }}" -version "$VERSION"
 
       - name: Verify desktop update manifests and signatures

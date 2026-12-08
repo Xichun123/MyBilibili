@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/netproxy"
+
 	"mybilibili/internal/library"
 )
 
@@ -58,7 +60,8 @@ func NewClient(cfg library.WebDAVConfig) (*Client, error) {
 	cfg.RemoteDir = cfg.NormalizedRemoteDir()
 
 	httpClient := &http.Client{
-		Timeout: 25 * time.Second,
+		Transport: netproxy.Transport(),
+		Timeout:   25 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("重定向次数过多")

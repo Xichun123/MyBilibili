@@ -788,7 +788,7 @@ func (a *App) renderDesktopCommentsPanel(pal Palette, textMain, textSub, textMut
 					if src == comments.SourceBilibili {
 						msg = "正在加载 B 站原视频评论…"
 					}
-					ui.Text(msg).Style(style.FontSize(13.5), style.TextColor(textSub))
+					loadingNotice(msg, textSub, pal.Accent)
 				})
 
 			case src == comments.SourceNetEase && matchSongID == "":
