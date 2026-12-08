@@ -663,7 +663,7 @@ func (a *App) renderMobileMainContent() {
 		scroll := ui.ScrollView().Key(key).Style(style.Width(style.Fill), style.Height(style.Fill))
 		if page == PageDiscover {
 			scroll.PullToRefresh(a.discoverRefreshing, func() {
-				go a.LoadDiscover()
+				go a.RefreshDiscover()
 			})
 		}
 
@@ -708,8 +708,10 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 		a.discoverVer.Get()
 		a.accountVer.Get()
 		mp := a.mobilePalette()
+		tab := a.discoverTab.Get()
+		st := a.discoverSnapshot(tab)
+		tracks := st.tracks
 		a.dataMu.RLock()
-		tracks := append([]bilibili.Track(nil), a.discoverTracks...)
 		user := a.user
 		a.dataMu.RUnlock()
 
@@ -719,7 +721,7 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 				if user != nil {
 					ui.Text("已登录 · "+user.Name).Style(style.FontSize(12), style.TextColor(mp.Accent), style.SingleLine(true))
 				} else {
-					ui.Text("B 站音乐热门榜单与精选").Style(style.FontSize(12), style.TextColor(mp.TextSub), style.SingleLine(true))
+					ui.Text(a.discoverSubtitle(tab, st)).Style(style.FontSize(12), style.TextColor(mp.TextSub), style.SingleLine(true))
 				}
 			})
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -728,8 +730,8 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 						a.player.PlayQueue(tracks, 0)
 					})
 				}
-				mobCircleIconBtn(iconRefresh, 16, 34, mp.TextSub, mp.SurfaceRaised, "刷新推荐").Key("mob-disc-refresh").OnClick(func() {
-					go a.LoadDiscover()
+				mobCircleIconBtn(iconRefresh, 16, 34, mp.TextSub, mp.SurfaceRaised, "换一批 / 刷新").Key("mob-disc-refresh").OnClick(func() {
+					go a.RefreshDiscover()
 				})
 			})
 		})
@@ -782,6 +784,24 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 		})
 	})
 
+	// 发现分类分段切换（猜你喜欢 / 热歌榜 / 新歌速递 / 音乐区）
+	mobSegmentedControl("mob-disc-tab", discoverTabLabels, func() int {
+		return int(a.discoverTab.Get())
+	}, a.mobilePalette, func(idx int) {
+		a.SelectDiscoverTab(DiscoverTab(idx))
+	})
+
+	ui.Dynamic(func() {
+		a.discoverVer.Get()
+		tab := a.discoverTab.Get()
+		st := a.discoverSnapshot(tab)
+		if tab != DiscoverTabForYou || st.seedSummary == "" {
+			return
+		}
+		mp := a.mobilePalette()
+		ui.Text(st.seedSummary).Style(style.FontSize(12), style.TextColor(mp.TextSub), style.Padding(0, 4), style.SingleLine(true))
+	})
+
 	// 发现列表网格
 	gridDims := ui.NewMemo(func() struct {
 		cols   int
@@ -808,20 +828,23 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 		a.discoverVer.Get()
 		mp := a.mobilePalette()
 		dims := gridDims.Get()
+		tab := a.discoverTab.Get()
+		st := a.discoverSnapshot(tab)
+		tracks := st.tracks
 
-		a.dataMu.RLock()
-		tracks := append([]bilibili.Track(nil), a.discoverTracks...)
-		loading := a.discoverLoading
-		errMsg := a.discoverErr
-		a.dataMu.RUnlock()
-
-		if loading && len(tracks) == 0 {
-			mobEmptyState(iconRefresh, "正在加载热门音乐", "马上为你呈现 B 站音乐区精选榜单…", "", "", nil, mp)
+		if st.loading && len(tracks) == 0 {
+			mobEmptyState(iconRefresh, "正在挑选音乐", "马上为你呈现推荐曲目…", "", "", nil, mp)
 			return
 		}
-		if errMsg != "" && len(tracks) == 0 {
-			mobEmptyState(iconRefresh, "加载失败", errMsg, "重试", "mob-disc-retry", func() {
-				go a.LoadDiscover()
+		if st.emptyNoSeeds && len(tracks) == 0 {
+			mobEmptyState(iconMusic, "还没有听歌记录", "多收藏或听几首歌，这里就会按你的口味推荐相似曲风。", "先去逛热歌榜", "mob-disc-goto-hot", func() {
+				a.SelectDiscoverTab(DiscoverTabHot)
+			}, mp)
+			return
+		}
+		if st.err != "" && len(tracks) == 0 {
+			mobEmptyState(iconRefresh, "加载失败", st.err, "重试", "mob-disc-retry", func() {
+				go a.RefreshDiscover()
 			}, mp)
 			return
 		}
@@ -891,20 +914,27 @@ func (a *App) renderMobileTrackCard(mp mobilePalette, tr bilibili.Track, list []
 				})
 			})
 
-			badge := formatSeconds(tr.Duration)
-			if tr.TotalPages > 1 {
-				badge = fmt.Sprintf("%dP · %s", tr.TotalPages, badge)
+			badge := ""
+			switch {
+			case tr.Duration > 0 && tr.TotalPages > 1:
+				badge = fmt.Sprintf("%dP · %s", tr.TotalPages, formatSeconds(tr.Duration))
+			case tr.Duration > 0:
+				badge = formatSeconds(tr.Duration)
+			case tr.TotalPages > 1:
+				badge = fmt.Sprintf("%dP", tr.TotalPages)
 			}
-			ui.Box().Style(
-				style.Position(style.Absolute),
-				style.Right(6),
-				style.Bottom(6),
-				style.Padding(2.5, 8),
-				style.Radius(6),
-				style.Background(style.RGBA(0, 0, 0, 0.66)),
-			).Children(func() {
-				ui.Text(badge).Style(style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(colorWhite), style.NoWrap(true))
-			})
+			if badge != "" {
+				ui.Box().Style(
+					style.Position(style.Absolute),
+					style.Right(6),
+					style.Bottom(6),
+					style.Padding(2.5, 8),
+					style.Radius(6),
+					style.Background(style.RGBA(0, 0, 0, 0.66)),
+				).Children(func() {
+					ui.Text(badge).Style(style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(colorWhite), style.NoWrap(true))
+				})
+			}
 		})
 
 		ui.Column().Style(style.Width(style.Fill), style.Padding(8, 10, 10, 10), style.Gap(4)).Children(func() {

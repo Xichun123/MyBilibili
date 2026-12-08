@@ -64,7 +64,8 @@ type App struct {
 	commentsSvc *comments.Service
 	desk        *deskLyrics
 	// trayPlayer 是迷你播控浮层使用的播放器能力（运行时即 player），便于无头测试注入假实现。
-	trayPlayer trayPlayer
+	trayPlayer  trayPlayer
+	discoverSvc discoverProvider
 
 	winMu      sync.RWMutex
 	win        *mygo.Window
@@ -83,7 +84,8 @@ type App struct {
 	mobileNPLyrics       *ui.Signal[bool]
 	mobileNewPlSheetOpen *ui.Signal[bool]
 	lastBarStyle         mygo.BarStyle
-	discoverRefreshing   *ui.Signal[bool]
+	discoverTab        *ui.Signal[DiscoverTab]
+	discoverRefreshing *ui.Signal[bool]
 	mobSheetDepth        *ui.Signal[float32] // 0..1 底部抽屉可见进度，用于驱动 Vaul 背景微缩景深
 	mobNPDepth           *ui.Signal[float32] // 0..1 移动端全屏播放页可见进度
 	queueDrawerOpen      *ui.Signal[bool]
@@ -148,10 +150,8 @@ type App struct {
 	webdavVer   *ui.Signal[int]
 
 	// 异步数据状态（由 dataMu 保护）
-	dataMu           sync.RWMutex
-	discoverTracks   []bilibili.Track
-	discoverLoading  bool
-	discoverErr      string
+	dataMu       sync.RWMutex
+	discoverTabs [discoverTabCount]discoverTabState
 	searchResults    []bilibili.Track
 	searchPageCounts map[string]int
 	searchSeq        uint64
@@ -300,12 +300,15 @@ func New(opts Options) (*App, error) {
 	dark := themePref != "light"
 	wdCfg := store.WebDAVConfig()
 
+	initialDiscoverTab := defaultDiscoverTab(len(store.Favorites()) > 0 || len(store.History()) > 0)
+
 	a := &App{
 		bili:                  bili,
 		hls:                   hlsSrv,
 		cacheMgr:              cacheMgr,
 		player:                ctrl,
 		trayPlayer:            ctrl,
+		discoverSvc:           bili,
 		store:                 store,
 		lyrics:                lyrics.NewFetcher(bili),
 		commentsSvc:           comments.NewService(bili),
@@ -323,6 +326,7 @@ func New(opts Options) (*App, error) {
 		mobileSettingsSub:     ui.NewSignal(""),
 		mobileNPLyrics:        ui.NewSignal(false),
 		mobileNewPlSheetOpen:  ui.NewSignal(false),
+		discoverTab:           ui.NewSignal(initialDiscoverTab),
 		discoverRefreshing:    ui.NewSignal(false),
 		mobSheetDepth:         ui.NewSignal(float32(0)),
 		mobNPDepth:            ui.NewSignal(float32(0)),
@@ -1142,36 +1146,6 @@ func (a *App) bootstrapAsync() {
 		})
 		a.dataMu.Unlock()
 	}
-}
-
-// LoadDiscover 加载发现页的 B 站音乐区热门内容。
-func (a *App) LoadDiscover() {
-	a.dataMu.Lock()
-	if a.discoverLoading {
-		a.dataMu.Unlock()
-		return
-	}
-	a.discoverLoading = true
-	a.discoverErr = ""
-	a.dataMu.Unlock()
-	a.postBump(a.discoverVer)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	tracks, err := a.bili.MusicRanking(ctx)
-
-	a.dataMu.Lock()
-	a.discoverLoading = false
-	if err != nil {
-		a.discoverErr = fmt.Sprintf("加载音乐推荐失败：%v", err)
-	} else {
-		a.discoverTracks = tracks
-	}
-	a.dataMu.Unlock()
-	a.postMain(func() {
-		bumpSig(a.discoverVer)
-		a.discoverRefreshing.Set(false)
-	})
 }
 
 // RunSearch 执行 B 站搜索。

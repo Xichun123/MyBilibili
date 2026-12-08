@@ -108,27 +108,26 @@ func (a *App) renderDiscoverPage() {
 	ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(16)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
 			ui.Text("发现音乐").Style(pageHeadingStyle)
-			ui.Text("B 站音乐区热门歌曲、翻唱与现场，点击即可听歌或随时切看原视频").Style(pageSubheadingStyle)
+			ui.Text(func() string {
+				a.discoverVer.Get()
+				tab := a.discoverTab.Get()
+				return a.discoverSubtitle(tab, a.discoverSnapshot(tab))
+			}).Style(pageSubheadingStyle, s.SingleLine(true))
 		})
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Show(func() bool {
 				a.discoverVer.Get()
-				a.dataMu.RLock()
-				n := len(a.discoverTracks)
-				a.dataMu.RUnlock()
-				return n > 0
+				return len(a.discoverSnapshot(a.discoverTab.Get()).tracks) > 0
 			}, func() {
 				ui.PrimaryButton("播放全部").Key("disc-play-all").OnClick(func() {
-					a.dataMu.RLock()
-					tracks := append([]bilibili.Track(nil), a.discoverTracks...)
-					a.dataMu.RUnlock()
+					tracks := a.discoverSnapshot(a.discoverTab.Peek()).tracks
 					if len(tracks) > 0 {
 						a.player.PlayQueue(tracks, 0)
 					}
 				})
 			})
-			iconButtonSecondary(iconRefresh, 16, "刷新推荐").Key("disc-refresh").OnClick(func() {
-				go a.LoadDiscover()
+			iconButtonSecondary(iconRefresh, 16, "换一批 / 刷新").Key("disc-refresh").OnClick(func() {
+				go a.RefreshDiscover()
 			})
 		})
 	})
@@ -150,6 +149,26 @@ func (a *App) renderDiscoverPage() {
 		})
 	})
 
+	// 发现分类分段切换（猜你喜欢 / 热歌榜 / 新歌速递 / 音乐区）
+	ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(12)).Children(func() {
+		deskSpringSegmented("disc-tab", discoverTabLabels, func() int {
+			return int(a.discoverTab.Get())
+		}, a.palette, false, func(idx int) {
+			a.SelectDiscoverTab(DiscoverTab(idx))
+		})
+		ui.Text(func() string {
+			a.discoverVer.Get()
+			st := a.discoverSnapshot(a.discoverTab.Get())
+			if st.loading && len(st.tracks) > 0 {
+				return "正在换一批…"
+			}
+			if len(st.tracks) > 0 {
+				return fmt.Sprintf("共 %d 首", len(st.tracks))
+			}
+			return ""
+		}).Style(s.FontSize(12), s.FontFeatures("tnum"), s.TextColor(tokTextMuted), s.NoWrap(true))
+	})
+
 	cols := ui.NewMemo(func() int {
 		w := c.Size().Get().Width
 		switch {
@@ -165,34 +184,47 @@ func (a *App) renderDiscoverPage() {
 	ts := a.newTrackSelector()
 	discoverItems := ui.NewMemoFunc(func() []indexedTrack {
 		a.discoverVer.Get()
-		a.dataMu.RLock()
-		tracks := append([]bilibili.Track(nil), a.discoverTracks...)
-		a.dataMu.RUnlock()
-		return indexTrackSlice(tracks)
+		st := a.discoverSnapshot(a.discoverTab.Get())
+		return indexTrackSlice(st.tracks)
 	}, slices.Equal)
 	discoverState := ui.NewMemo(func() string {
 		a.discoverVer.Get()
-		a.dataMu.RLock()
-		hasTracks := len(a.discoverTracks) > 0
-		loading := a.discoverLoading
-		errMsg := a.discoverErr
-		a.dataMu.RUnlock()
-		if !hasTracks && loading {
+		st := a.discoverSnapshot(a.discoverTab.Get())
+		if len(st.tracks) == 0 && st.loading {
 			return "loading"
 		}
-		if !hasTracks && errMsg != "" {
-			return "err:" + errMsg
+		if len(st.tracks) == 0 && st.emptyNoSeeds {
+			return "no_seeds"
+		}
+		if len(st.tracks) == 0 && st.err != "" {
+			return "err:" + st.err
 		}
 		return "ready"
 	})
 
 	ui.DynamicOn(discoverState.Get, func(st string) {
 		if st == "loading" {
-			loadingNotice("正在加载 B 站音乐区热门榜单…", tokTextMuted, tokAccent)
+			loadingNotice("正在为你挑选音乐…", tokTextMuted, tokAccent)
+			return
+		}
+		if st == "no_seeds" {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(44, 24), s.Align(s.Center), s.Gap(12), deskCard16).Children(func() {
+				ui.Icon(iconMusic).Style(s.Width(32), s.Height(32), s.TextColor(tokTextMuted))
+				ui.Text("还没有足够的听歌记录").Style(s.FontSize(16), s.FontWeight(700), s.TextColor(tokText))
+				ui.Text("多收藏或听几首歌，这里就会按你的口味自动推荐相似曲风").Style(s.FontSize(13), s.TextColor(tokTextMuted))
+				ui.PrimaryButton("先去逛热歌榜").Key("disc-goto-hot").OnClick(func() {
+					a.SelectDiscoverTab(DiscoverTabHot)
+				})
+			})
 			return
 		}
 		if len(st) > 4 && st[:4] == "err:" {
-			ui.Text(st[4:]).Style(s.FontSize(14), s.TextColor(tokDanger))
+			ui.Column().Style(s.Width(s.Fill), s.Padding(24), s.Gap(10), s.Align(s.Start)).Children(func() {
+				ui.Text(st[4:]).Style(s.FontSize(14), s.TextColor(tokDanger))
+				ui.PrimaryButton("重新加载").Key("disc-retry").OnClick(func() {
+					go a.RefreshDiscover()
+				})
+			})
 			return
 		}
 
@@ -296,17 +328,19 @@ func (a *App) renderTrackCard(tr bilibili.Track, getList func() []bilibili.Track
 				26,
 				func() s.Color { return tokTextMuted },
 			)
-			// 右下角纯时长角标（多 P 数由底栏独立可点击胶囊展示，避免同一卡片重复显示 2P）
-			ui.Box().Style(
-				s.Position(s.Absolute),
-				s.Right(6),
-				s.Bottom(6),
-				s.Padding(2, 6),
-				s.Radius(5),
-				s.Background(s.Hex("#000000").Alpha(0.70)),
-			).PassThrough(true).Children(func() {
-				ui.Text(formatSeconds(tr.Duration)).Style(s.FontSize(10), s.FontFeatures("tnum"), s.TextColor(colorWhite), s.NoWrap(true))
-			})
+			// 右下角纯时长角标（无时长字段的新歌条目自动隐藏，避免展示 00:00）
+			if tr.Duration > 0 {
+				ui.Box().Style(
+					s.Position(s.Absolute),
+					s.Right(6),
+					s.Bottom(6),
+					s.Padding(2, 6),
+					s.Radius(5),
+					s.Background(s.Hex("#000000").Alpha(0.70)),
+				).PassThrough(true).Children(func() {
+					ui.Text(formatSeconds(tr.Duration)).Style(s.FontSize(10), s.FontFeatures("tnum"), s.TextColor(colorWhite), s.NoWrap(true))
+				})
+			}
 			// 悬停或正在播放时浮现轻盈圆角播放指示钮
 			ui.Box().Style(s.Width(32), s.Height(32),
 				s.Position(s.Absolute),

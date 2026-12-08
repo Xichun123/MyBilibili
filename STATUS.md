@@ -42,6 +42,10 @@
 
 ## 决策日志与实测记录
 
+- **「发现音乐」多源推荐体系升级（桌面端 + 移动端）**：
+  - 移除已停更的旧版 `ranking/v2?rid=3` 与已下线的 `dynamic/region` 回退路径，在 `internal/bilibili/discover.go` 新增四个实网在更数据源及多级自动兜底：B 站官方音乐综合热歌榜（`centralization/interface/music/comprehensive/web/rank`，支持翻页换批，兜底至全站音乐周榜 `toplist` 与去噪后的新版 `ranking/v2?rid=1003`）、新歌速递（`centralization/interface/new/music`）、新版音乐分区推荐流（`region/feed/rcmd?from_region=1003`，递增 `display_id` 真换一批并过滤 60 秒以下短段子）以及免登录相关推荐（`archive/related`，优先排序音乐分区曲目）。
+  - 在 `internal/app/discover.go`、桌面端与移动端发现页同步接入四段弹簧切换（**猜你喜欢 / 热歌榜 / 新歌速递 / 音乐区**）：已有红心或播放历史的用户默认进入「猜你喜欢」（从本地红心/最近播放/歌单随机抽取最多 3 首种子并发拉取相似曲目并轮询交错去重，点刷新优先切换未用过的种子）；冷启动无记录用户默认进入「热歌榜」，切至「猜你喜欢」时提供友好引导；热歌榜与音乐区点刷新或下拉刷新真正翻页/换批；卡片对无时长字段的新歌条目自动隐藏时长角标避免显示 `00:00`。
+  - 新增 `internal/bilibili/discover_test.go` 与 `internal/app/ui_discover_test.go`，通过 `go tool mygo vet .`、`go vet ./...`、`go test -race -count=1 ./...`、`MYBILI_LIVE=1` 实网联调、macOS 打包与独立冒烟启停、macOS 真窗口 E2E（`npm run test:mac`，2/2 用例，10.28s）及 Android arm64 打包编译。
 - **macOS 菜单栏点击崩溃与移动端开关状态丢失修复**：
   - **macOS 菜单栏点击崩溃**：定位到 `internal/app/ui_tray.go` 状态栏浮层在开启毛玻璃（`Vibrancy`）或跟随系统主题时，`ui.Effect` 内读取 `c.Theme()` 后再调用 `c.SetTheme(buildUITheme(...))` 写入新主题指针，触发 MyGo 响应式自激循环（`panic: reactive: effects keep waking each other`）。改为在毛玻璃或跟随系统主题时直接调用 `c.SetThemes(lightTheme, darkTheme)` 托管系统外观切换、不再在主题副作用内读 `c.Theme()`；已在真实 macOS 打包产物上沿原路径连续验证点击菜单栏图标打开、收起、再打开均无崩溃。
   - **移动端 WebDAV 自动同步（及同根因的 MV 叠加歌词、自动检查更新）开关状态丢失**：定位到 MyGo `mobile.Switch` 仅在自身 `OnClick` 中翻转信号而不会触发 `OnChange`，导致移动端全部 3 处 `.OnChange(...)` 持久化回调均未执行；用户开启 WebDAV 自动同步时仅翻转了临时局部信号，点击保存时仍把旧的 `false` 写回磁盘。新增统一封装 `mobSwitch` 接管 `OnClick` 触发轻触反馈与业务持久化回调，移除多余临时信号并同步修复 3 处移动端开关；新增 `TestTrayPopoverVibrancyAndSystemThemeNoCycle` 与 `TestMobileSwitchesPersistOnClick`，通过 `go tool mygo vet .`、`go vet ./...`、`go test -race -count=1 ./...`、macOS 实机菜单栏点击验收与 Android arm64 打包编译。
