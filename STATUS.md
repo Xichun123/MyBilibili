@@ -42,6 +42,18 @@
 
 ## 决策日志与实测记录
 
+- **Android 模拟器全流程实测、热歌榜 `-404`（跨平台）与横屏全屏偏移修复**：
+  - 在 Android 16 arm64 模拟器（`LegCap_API36`）完成最新 APK 全新安装与端到端全流程实测，并在实测与截图视觉审计中发现并修复两处真实问题：
+    1. **发现页「热歌榜」取流 `-404`（跨平台问题）**：实网核验 B 站综合热歌榜接口（`comprehensive/web/rank`）全部 20 条记录中 `related_archive.cid` 均误填为 `related_archive.aid`，而外层 `cid` 才是真实分 P `cid`，导致新装冷启动用户在「热歌榜」点「播放全部」直接报 `code=-404`。已在 `internal/bilibili/discover.go` 拦截 `ra.cid == ra.aid` 避免覆盖真实外层 `cid`，并在 `internal/bilibili/client.go` 的 `PlayURL` 增加 `-404` 失效 CID 自动查详情自愈重试一次；补齐 `discover_test.go`、`client_test.go` 及 `TestLiveDiscoverSources` 实网 `PlayURL` 回归验证。
+    2. **Android 横屏全屏 MV 挖孔屏偏移**：`internal/app/ui_mobile.go` 中 `renderMobileVideoFullScreen` 未像竖屏播放页一样用负 `SafeArea` 抵消根容器内边距，导致横屏全屏视频舞台整体右偏、左侧多出黑边且左侧控件双重缩进。已统一改为绝对定位抵消安全区贴边铺满，竖屏与全屏视频挂载同步切为 `ui.DynamicOn(getVideo, ...)`。
+  - 修复并重打 APK 清数据复测通过：
+    - 完整 Android E2E 套件（`e2e/tests/android.e2e.ts`）首次执行即 1/1 零重试通过（40.48s），覆盖深/浅双主题、发现页、中文搜索、曲库四栏、设置页、扫码/Cookie 登录抽屉、热歌榜真播、待播队列、竖屏 MV（实帧渲染且无同步遮罩）、横屏全屏 MV（实帧渲染、无遮罩且水平左右对称居中）、全屏滚动歌词页与评论底部抽屉，20 张截图中的关键页面均完成独立视觉核验。
+    - 退后台保活与系统媒体按键实测通过：切至桌面后 `PlaybackService` 保持 `isForeground=true`（`mediaPlayback` 前台服务 + 3 按钮媒体通知栏），音频进度在后台持续推进，系统媒体键 `PAUSE` / `PLAY` / `NEXT` 在后台均可即时暂停、恢复与切换下一首并同步刷新 `MediaSession` 元数据，全程 `logcat` 零崩溃/零 ANR。
+    - 全量静态检查与交叉验证通过：`go tool mygo vet .`、`go vet ./...`、`go test -race -count=1 ./...`、`MYBILI_LIVE=1` 实网热歌榜取流、`go tool mygo native check internal/androidmedia` 及 Windows/Linux 交叉编译均通过。
+- **macOS（及跨端）原视频 MV 卡在「正在加载原视频画面…」根因修复**：
+  - 根因定位：MyGo 保留式响应式迁移后，`internal/app/ui_main.go` 将带副作用的 `SyncVideoOnMainThread()` 放入仅依赖 `playerVer` 的 `ui.NewMemo` 中，且 `internal/player/controller.go` 的 `SyncVideoOnMainThread()` 在 `videoReady`/`videoSynced`/`videoBuffering`/异常状态变更后从未触发 `notify()`；即使底层 AVFoundation 在 0.5s 内解码出首帧，memo 因返回同一 `VideoInstance` 指针而吞掉更新、`playerVer` 不递增，导致桌面与移动端加载暗幕（`curtainAlpha` / `VideoReady`）永远不会撤去，且 Android 非信号轮询与持续音画漂移纠正也受同根因影响。
+  - 根因修复：`SyncVideoOnMainThread()` 新增前后快照状态比对，仅在快照可见视频状态变化时触发 `notify()`，并在 `videoPlayer.Err() != nil` 时关闭失效实例、清理 HLS 会话并安全回退纯音频；`ui_main.go` 改为 `ui.Signal[player.VideoInstance]` + `ui.Watch` 驱动主线程同步（纯音频态零 `playTick` 开销，开启原视频后同步响应 `playTick` 与桌面端 `Ready/Buffering/Err` 信号）；`ui_nowplaying.go` 改为按 `VideoInstance` 引用 `ui.DynamicOn` 挂载视频层以支持同模式切歌替换。
+  - 实证验收：新增 `internal/app/ui_video_test.go`（覆盖桌面剧场/封面小窗、移动端全屏/封面、先播后跳 89s、非信号轮询、错误回退与 `assertCleanReactivity`）与 `MYBILI_LIVE=1` 真网 macOS AVFoundation 像素级验证（复现并修复同款多 P 歌单视频 `BV1pr6aYiE97` 01:29 播放态与暂停态切入 MV，约 0.7–1.0s 撤幕并渲染真实视频画面），同步在 `e2e/tests/app.e2e.ts` 补齐「正在加载原视频画面…」退幕断言；`go tool mygo vet .`、`go vet ./...`、`go test -race -count=1 ./...`、性能预算测试（纯音频 80 行歌词切行保持 `Made=0, Bindings=13`）、Windows/Linux 交叉编译与 `go tool mygo build` + `MYBILI_SMOKE_EXIT=1` 全部通过。
 - **国内直连更新加速通道（Cloudflare R2 + 自有域名 `dl.feralnext.com`）与双源自动回退**：
   - 在 Cloudflare 账号（APAC 区域）创建 `mybilibili-releases` R2 存储桶并绑定自定义域名 `dl.feralnext.com`，生成仅限该存储桶读写的最小权限 S3 API 凭证写入 GitHub Actions Secrets（`R2_ACCOUNT_ID` / `R2_BUCKET` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY`）。
   - 新增零外部依赖同步工具 `cmd/r2sync` 并接入 `.github/workflows/release.yml` 的 `publish` 阶段：每次发版自动将全平台安装包、桌面更新归档/增量补丁、重写下载地址后的签名 `update-*.json` 及 `latest.json` 并发同步至 `https://dl.feralnext.com/mybilibili/`，并自动保留最近 5 个版本目录、清理更早历史对象（长期占用控制在 650 MB 以内，远低于 R2 10 GB 免费额度）。

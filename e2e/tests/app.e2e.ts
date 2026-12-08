@@ -198,9 +198,10 @@ test('plays a real Bilibili track, opens now-playing lyrics, switches to MV thea
   }
   await expect(screen.getByText(/默认：/)).toBeHidden({ timeout: 5_000 });
 
-  // 4. 在窗口内切到剧场原视频 MV，验证叠加歌词默认关闭、点击右上角「歌词」可开关，再一键切回纯音频
+  // 4. 在窗口内切到剧场原视频 MV，验证加载暗幕真正退去、叠加歌词默认关闭、点击右上角「歌词」可开关，再一键切回纯音频
   await screen.getByRole('button', '剧场模式看原视频 (M)').tap();
   await expect(screen.getByRole('button', '切回纯音频 (M)')).toBeVisible({ timeout: 10_000 });
+  await expect(screen.getByText('正在加载原视频画面…')).toBeHidden({ timeout: 15_000 });
   const mvLrcToggle = screen.getByRole('button', '显示 / 隐藏 MV 叠加歌词 (L)');
   await expect(mvLrcToggle).toBeVisible({ timeout: 5_000 });
   // 默认隐藏状态下，歌词时间微调按钮不出现；点开后出现，再点关恢复隐藏

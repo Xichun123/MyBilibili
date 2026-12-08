@@ -2,6 +2,7 @@ package bilibili
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -273,5 +274,61 @@ func TestStreamSetSelectAudioAndOptions(t *testing.T) {
 	// 无 132K 音轨时，偏好 132K 应回退到不高于 132K 的 64K。
 	if sel := noHiRes.SelectAudio(AudioQuality132K); sel == nil || sel.ID != AudioQuality64K {
 		t.Fatalf("132K fallback should select 64K, got %+v", sel)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestPlayURLRecoversFromStaleCID404(t *testing.T) {
+	c := NewClient()
+	c.mu.Lock()
+	c.session.Buvid3 = "test-buvid3"
+	c.session.Buvid4 = "test-buvid4"
+	c.session.BNut = "1700000000"
+	c.session.BiliTicket = "test-ticket"
+	c.session.TicketExpireAt = time.Now().Add(24 * time.Hour)
+	c.wbiImgKey = "7cd084941338484aae1ad9425b84077c"
+	c.wbiSubKey = "4932caff0ff746eab6f01bf08b70ac45"
+	c.wbiFetchedAt = time.Now()
+	c.mu.Unlock()
+
+	var playCalls []string
+	var viewCalls int
+	c.httpClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		mk := func(body string) *http.Response {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}
+		}
+		switch req.URL.Path {
+		case "/x/player/wbi/playurl":
+			cid := req.URL.Query().Get("cid")
+			playCalls = append(playCalls, cid)
+			if cid == "885940816" {
+				return mk(`{"code":-404,"message":"啥都木有"}`), nil
+			}
+			return mk(`{"code":0,"data":{"dash":{"duration":273,"audio":[{"id":30280,"codecs":"mp4a.40.2","bandwidth":192000,"baseUrl":"https://upos-sz-mirrorcos.bilivideo.com/ok.m4s"}]}}}`), nil
+		case "/x/web-interface/wbi/view", "/x/web-interface/view":
+			viewCalls++
+			return mk(`{"code":0,"data":{"bvid":"BV1gK4y157Dx","aid":885940816,"cid":276120855,"title":"流星雨","duration":273,"pages":[{"cid":276120855,"page":1,"part":"P1","duration":273}]}}`), nil
+		default:
+			t.Fatalf("unexpected request: %s", req.URL.String())
+			return nil, nil
+		}
+	})
+
+	ss, err := c.PlayURL(context.Background(), "BV1gK4y157Dx", 885940816)
+	if err != nil {
+		t.Fatalf("PlayURL should recover from stale CID -404, got err=%v", err)
+	}
+	if ss.CID != 276120855 || ss.BestAudio == nil {
+		t.Fatalf("unexpected StreamSet: %+v", ss)
+	}
+	if viewCalls != 1 || len(playCalls) != 2 || playCalls[0] != "885940816" || playCalls[1] != "276120855" {
+		t.Fatalf("unexpected call sequence: viewCalls=%d playCalls=%v", viewCalls, playCalls)
 	}
 }

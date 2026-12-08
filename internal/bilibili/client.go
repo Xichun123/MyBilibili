@@ -1131,12 +1131,14 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64) (*StreamSe
 	if bvid == "" {
 		return nil, fmt.Errorf("bilibili: invalid bvid")
 	}
+	resolvedFromDetail := false
 	if cid <= 0 {
 		detail, err := c.VideoDetail(ctx, bvid)
 		if err != nil {
 			return nil, err
 		}
 		cid = detail.CID
+		resolvedFromDetail = true
 	}
 
 	params := map[string]string{
@@ -1152,14 +1154,19 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64) (*StreamSe
 	}
 
 	_ = c.EnsureGuestIdentity(ctx)
-	for attempt := 0; attempt < 2; attempt++ {
-		q, err := c.signWBI(ctx, params, attempt > 0)
+	wbiRetried := false
+	forceRefreshWBI := false
+	for {
+		q, err := c.signWBI(ctx, params, forceRefreshWBI)
+		forceRefreshWBI = false
 		if err != nil {
 			return nil, err
 		}
 		data, _, err := c.doRequest(ctx, http.MethodGet, "https://api.bilibili.com/x/player/wbi/playurl?"+q, nil, "")
 		if err != nil {
-			if attempt == 0 && errors.Is(err, ErrRiskControl) {
+			if !wbiRetried && errors.Is(err, ErrRiskControl) {
+				wbiRetried = true
+				forceRefreshWBI = true
 				continue
 			}
 			return nil, err
@@ -1167,12 +1174,23 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64) (*StreamSe
 		var env struct {
 			Code int `json:"code"`
 		}
-		if json.Unmarshal(data, &env) == nil && env.Code == -352 && attempt == 0 {
-			continue
+		if json.Unmarshal(data, &env) == nil {
+			if env.Code == -352 && !wbiRetried {
+				wbiRetried = true
+				forceRefreshWBI = true
+				continue
+			}
+			if env.Code == -404 && !resolvedFromDetail {
+				resolvedFromDetail = true
+				if detail, dErr := c.VideoDetail(ctx, bvid); dErr == nil && detail.CID > 0 && detail.CID != cid {
+					cid = detail.CID
+					params["cid"] = strconv.FormatInt(cid, 10)
+					continue
+				}
+			}
 		}
 		return parsePlayURLPayload(bvid, cid, data)
 	}
-	return nil, ErrRiskControl
 }
 
 // UserFolders 获取用户创建的全部收藏夹。

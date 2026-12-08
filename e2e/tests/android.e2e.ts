@@ -49,8 +49,8 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
     await expect(searchInput).toBeVisible({ timeout: 8_000 });
     await snap(app, '02-search-empty');
 
-    await searchInput.fill('周杰伦 现场');
-    await screen.getByRole('button', '搜索').tap();
+    await searchInput.pressSequentially('周杰伦 现场');
+    await screen.getByRole('button', '搜索').first().tap();
     await expect(screen.getByRole('button', '离线下载').first()).toBeVisible({ timeout: 15_000 });
     await snap(app, '03-search-results');
 
@@ -131,15 +131,35 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
     await snap(app, '15-queue-sheet');
     await screen.getByRole('button', '关闭队列').tap();
 
-    // 通过顶栏「歌曲 | MV」胶囊切换到原视频 MV
+    // 通过顶栏「歌曲 | MV」胶囊切换到原视频 MV，先确认 MV 舞台已挂载，再验证同步遮罩真正撤去（防 Android 端回归卡死）
     const mvBtn = screen.getByRole('button', '切换原视频画面');
     await expect(mvBtn).toBeVisible({ timeout: 5_000 });
     await mvBtn.tap();
-    await new Promise((r) => setTimeout(r, 2500));
+    const fsBtn = screen.getByRole('button', '横屏全屏看原视频');
+    await expect(fsBtn).toBeVisible({ timeout: 8_000 });
+    await expect(screen.getByText('正在同步原视频画面…')).toBeHidden({ timeout: 20_000 });
     await snap(app, '16-nowplaying-mv');
 
-    // 切回歌曲封面并收起播放页
+    // 切入横屏全屏原视频，验证加载暗幕已撤去并可退出全屏回到竖屏
+    await fsBtn.tap();
+    await expect(screen.getByRole('button', '退出全屏')).toBeVisible({ timeout: 8_000 });
+    await expect(screen.getByText('正在加载原视频画面…')).toBeHidden({ timeout: 15_000 });
+    await snap(app, '16b-nowplaying-mv-fullscreen');
+    await screen.getByRole('button', '退出全屏').tap();
+    await expect(screen.getByRole('button', '切回纯音频')).toBeVisible({ timeout: 8_000 });
+
+    // 切回歌曲封面，验证歌词视图与评论抽屉可用，再收起播放页
     await screen.getByRole('button', '切回纯音频').tap();
+    await screen.getByRole('button', '切换歌词').tap();
+    await expect(screen.getByRole('button', '手搜歌词')).toBeVisible({ timeout: 5_000 });
+    await snap(app, '17-nowplaying-lyrics');
+    await screen.getByRole('button', '切换歌词').tap();
+
+    await screen.getByRole('button', '查看评论').tap();
+    await expect(screen.getByRole('button', '关闭评论')).toBeVisible({ timeout: 8_000 });
+    await snap(app, '18-comments-sheet');
+    await screen.getByRole('button', '关闭评论').tap();
+
     await screen.getByRole('button', '收起播放页').tap();
     await expect(screen.getByRole('button', '播放全部')).toBeVisible({ timeout: 8_000 });
   });

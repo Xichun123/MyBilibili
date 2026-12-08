@@ -33,6 +33,20 @@ func TestDiscoverParsers(t *testing.T) {
 						}
 					},
 					{
+						"music_title": "无外层CID且关联稿件CID误填为AID",
+						"author": "歌手C",
+						"cover": "https://i0.hdslb.com/bfs/c.jpg",
+						"bvid": "BV1outer0001",
+						"aid": "111",
+						"cid": "0",
+						"related_archive": {
+							"bvid": "BV1real00001",
+							"aid": "999999",
+							"cid": "999999",
+							"duration": 210
+						}
+					},
+					{
 						"music_title": "无关联稿件但有主BV",
 						"author": "歌手B",
 						"cover": "https://i0.hdslb.com/bfs/b.jpg",
@@ -48,17 +62,20 @@ func TestDiscoverParsers(t *testing.T) {
 			t.Fatalf("unmarshal: %v", err)
 		}
 		tracks := parseComprehensiveRankItems(resp.Data.List)
-		if len(tracks) != 2 {
-			t.Fatalf("got %d tracks, want 2", len(tracks))
+		if len(tracks) != 3 {
+			t.Fatalf("got %d tracks, want 3", len(tracks))
 		}
-		if tracks[0].BVID != "BV1gK4y157Dx" || tracks[0].CID != 885940816 || tracks[0].Duration != 273 {
+		if tracks[0].BVID != "BV1gK4y157Dx" || tracks[0].AID != 885940816 || tracks[0].CID != 276120855 || tracks[0].Duration != 273 {
 			t.Fatalf("unexpected track[0]: %+v", tracks[0])
 		}
 		if tracks[0].Title != "流星雨" || tracks[0].Artist != "F4" || tracks[0].CoverURL != "https://i0.hdslb.com/bfs/music.jpg" {
 			t.Fatalf("unexpected track[0] metadata: %+v", tracks[0])
 		}
-		if tracks[1].BVID != "BV1xx411c7mD" || tracks[1].AID != 12345 || tracks[1].CID != 67890 {
-			t.Fatalf("unexpected track[1]: %+v", tracks[1])
+		if tracks[1].BVID != "BV1real00001" || tracks[1].AID != 999999 || tracks[1].CID != 0 {
+			t.Fatalf("expected bogus ra.cid==ra.aid with empty outer cid to leave CID=0, got %+v", tracks[1])
+		}
+		if tracks[2].BVID != "BV1xx411c7mD" || tracks[2].AID != 12345 || tracks[2].CID != 67890 {
+			t.Fatalf("unexpected track[2]: %+v", tracks[2])
 		}
 	})
 
@@ -136,6 +153,9 @@ func TestLiveDiscoverSources(t *testing.T) {
 	hot1, err := client.MusicHotRank(ctx, 1)
 	if err != nil || len(hot1) < 10 {
 		t.Fatalf("MusicHotRank(1): err=%v len=%d", err, len(hot1))
+	}
+	if streams, pErr := client.PlayURL(ctx, hot1[0].BVID, hot1[0].CID); pErr != nil || streams == nil || streams.BestAudio == nil {
+		t.Fatalf("PlayURL on MusicHotRank[0] (%s cid=%d) failed: err=%v", hot1[0].BVID, hot1[0].CID, pErr)
 	}
 	hot2, err := client.MusicHotRank(ctx, 2)
 	if err != nil || len(hot2) < 10 {

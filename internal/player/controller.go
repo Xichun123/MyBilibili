@@ -1084,9 +1084,35 @@ func computeVideoSync(
 	return act
 }
 
+type videoSnapshotState struct {
+	mode      VideoMode
+	loading   bool
+	ready     bool
+	synced    bool
+	buffering bool
+	duration  time.Duration
+	status    string
+	lastErr   string
+}
+
+func (c *Controller) videoSnapshotStateLocked() videoSnapshotState {
+	return videoSnapshotState{
+		mode:      c.videoMode,
+		loading:   c.videoLoading,
+		ready:     c.videoReady,
+		synced:    c.videoSynced,
+		buffering: c.videoBuffering,
+		duration:  c.videoDuration,
+		status:    c.statusText,
+		lastErr:   c.lastError,
+	}
+}
+
 // SyncVideoOnMainThread 必须在主线程（如 UI view 内）调用，安全驱动静音 VideoInstance 的打开、对齐与关闭。
+// 当快照可见的视频状态发生变化（如首帧就绪、对齐揭幕、缓冲切换或异常回退）时，会自动触发 onChange 通知界面刷新。
 func (c *Controller) SyncVideoOnMainThread() VideoInstance {
 	c.mu.Lock()
+	before := c.videoSnapshotStateLocked()
 	wantClose := c.wantCloseVideo
 	c.wantCloseVideo = false
 	pendingURL := c.pendingVideoURL
@@ -1101,6 +1127,15 @@ func (c *Controller) SyncVideoOnMainThread() VideoInstance {
 	audioPlaying := c.isPlayingLocked()
 	hasAudio := c.audioInst != nil
 	c.mu.Unlock()
+
+	notifyIfChanged := func() {
+		c.mu.Lock()
+		changed := c.videoSnapshotStateLocked() != before
+		c.mu.Unlock()
+		if changed {
+			c.notify()
+		}
+	}
 
 	if wantClose && c.videoPlayer != nil {
 		c.videoPlayer.Close()
@@ -1132,6 +1167,7 @@ func (c *Controller) SyncVideoOnMainThread() VideoInstance {
 				c.statusText = "原视频打开失败，保持纯音频播放"
 			}
 			c.mu.Unlock()
+			notifyIfChanged()
 			return nil
 		}
 		// 视频画轨全程静音，音频始终由纯音频主实例输出。
@@ -1158,13 +1194,31 @@ func (c *Controller) SyncVideoOnMainThread() VideoInstance {
 			}
 		}
 		if err := c.videoPlayer.Err(); err != nil {
+			activeGen := c.videoActiveGen
+			c.videoPlayer.Close()
+			c.videoPlayer = nil
+			c.videoActiveGen = 0
+			c.videoSeekApplied = false
+			c.videoSeekStartedAt = time.Time{}
+			c.videoAppliedRate = 0
 			c.mu.Lock()
-			if c.videoGen == c.videoActiveGen {
+			c.videoReady = false
+			c.videoSynced = false
+			c.videoBuffering = false
+			c.videoDuration = 0
+			if c.videoGen == activeGen {
+				c.videoMode = VideoOff
 				c.videoLoading = false
 				c.lastError = fmt.Sprintf("视频播放异常：%v", err)
 				c.statusText = "原视频播放异常，保持纯音频播放"
+				if c.hlsSessionID != "" && c.hlsServer != nil {
+					c.hlsServer.Remove(c.hlsSessionID)
+					c.hlsSessionID = ""
+				}
 			}
 			c.mu.Unlock()
+			notifyIfChanged()
+			return nil
 		}
 		if c.videoPlayer.Ready() {
 			vPos := c.videoPlayer.Position()
@@ -1273,6 +1327,7 @@ func (c *Controller) SyncVideoOnMainThread() VideoInstance {
 		}
 	}
 
+	notifyIfChanged()
 	return c.videoPlayer
 }
 

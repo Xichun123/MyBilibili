@@ -61,10 +61,35 @@ func (a *App) View() {
 		}
 	})
 
-	// 在主 UI 线程同步原生视频实例（只在播放器状态变化时求值）
-	videoInst := ui.NewMemo(func() player.VideoInstance {
-		a.playerVer.Get()
-		return a.player.SyncVideoOnMainThread()
+	// 在主 UI 线程同步原生视频实例与音画时钟：
+	// - 纯音频模式下仅随 playerVer 轻量检查，零额外 playTick 订阅开销；
+	// - 开启原视频期间同时响应 playTick（100ms 起播对齐 / 250ms 稳态防漂移，兼容桌面与 Android）
+	//   及桌面端 ui.VideoPlayer 的 Ready/Buffering/Err 信号，确保首帧到达即刻揭幕。
+	videoInst := ui.NewSignal[player.VideoInstance](nil)
+	type videoSyncKey struct {
+		playerVer int
+		playTick  int
+		ready     bool
+		buffering bool
+		hasErr    bool
+	}
+	ui.Watch(func() videoSyncKey {
+		pv := a.playerVer.Get()
+		snap := a.player.Snapshot()
+		vp := videoInst.Get()
+		key := videoSyncKey{playerVer: pv}
+		if snap.VideoMode != player.VideoOff || vp != nil {
+			key.playTick = a.playTick.Get()
+		}
+		if vp != nil {
+			key.ready = vp.Ready()
+			key.buffering = vp.Buffering()
+			key.hasErr = vp.Err() != nil
+		}
+		return key
+	}, func(_, _ videoSyncKey) {
+		vp := a.player.SyncVideoOnMainThread()
+		videoInst.Set(vp)
 	})
 
 	// 切入剧场/全屏视频模式时自动展开正在播放页

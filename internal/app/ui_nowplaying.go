@@ -222,9 +222,11 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 					).Children(func() {
 						ui.DynamicOn(coverVideoOn.Get, func(vidOn bool) {
 							if vidOn {
-								if vp := getVideo(); vp != nil {
-									vp.Render().Key("cover-video")
-								}
+								ui.DynamicOn(getVideo, func(vp player.VideoInstance) {
+									if vp != nil {
+										vp.Render().Key("cover-video")
+									}
+								})
 								ui.Show(func() bool {
 									a.playerVer.Get()
 									return !a.player.Snapshot().VideoReady
@@ -830,21 +832,21 @@ func (a *App) renderVideoStage(getVideo func() player.VideoInstance) {
 	})
 
 	stage.Children(func() {
-		// 底层：原生 GPU 硬件解码视频
-		hasVideo := ui.NewMemo(func() bool { return getVideo() != nil })
-		ui.Show(hasVideo, func() {
-			if vp := getVideo(); vp != nil {
-				vid := vp.Render().Key("stage-video")
-				vid.OnPointer(func(ev ui.PointerEvent) {
-					if ev.Kind == ui.PointerPress && ev.Clicks == 2 {
-						if a.player.Snapshot().VideoMode == player.VideoFullScreen {
-							a.setVideoModeWithWindow(player.VideoTheater)
-						} else {
-							a.setVideoModeWithWindow(player.VideoFullScreen)
-						}
-					}
-				})
+		// 底层：原生 GPU 硬件解码视频（按实例引用切换，支持同模式切歌无缝替换）
+		ui.DynamicOn(getVideo, func(vp player.VideoInstance) {
+			if vp == nil {
+				return
 			}
+			vid := vp.Render().Key("stage-video")
+			vid.OnPointer(func(ev ui.PointerEvent) {
+				if ev.Kind == ui.PointerPress && ev.Clicks == 2 {
+					if a.player.Snapshot().VideoMode == player.VideoFullScreen {
+						a.setVideoModeWithWindow(player.VideoTheater)
+					} else {
+						a.setVideoModeWithWindow(player.VideoFullScreen)
+					}
+				}
+			})
 		})
 
 		// 首帧定位遮罩：视频尚未真正定位到当前音频进度前保持不透明暗幕，彻底消除“先闪第一帧再快进跳转”

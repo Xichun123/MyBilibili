@@ -97,14 +97,20 @@ func parseComprehensiveRankItems(items []comprehensiveRankItem) []Track {
 		artist := strings.TrimSpace(it.Author)
 
 		if ra := it.RelatedArchive; ra != nil {
-			// 优先采用 related_archive 的 bvid/cid/duration，保证时长准确且对应有效代表稿件
+			// 优先采用 related_archive 的 bvid/aid/duration，保证时长准确且对应有效代表稿件；
+			// B 站该接口的 related_archive.cid 存在误填为 related_archive.aid 的异常（直接取流会返回 -404），
+			// 而外层 it.cid 才是真实分 P cid，因此当 ra.cid == ra.aid 时不覆盖外层 cid。
 			if rb := strings.TrimSpace(ra.BVID); rb != "" {
 				bvid = rb
-				if v := parseFlexInt64(ra.AID); v > 0 {
-					aid = v
+				raAID := parseFlexInt64(ra.AID)
+				raCID := parseFlexInt64(ra.CID)
+				if raAID > 0 {
+					aid = raAID
 				}
-				if v := parseFlexInt64(ra.CID); v > 0 {
-					cid = v
+				if raCID > 0 && raCID != raAID {
+					cid = raCID
+				} else if cid > 0 && cid == raAID {
+					cid = 0
 				}
 			}
 			if ra.Duration > 0 {

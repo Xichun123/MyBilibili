@@ -3297,8 +3297,8 @@ func (a *App) renderMobileNowPlayingCard(getVideo func() player.VideoInstance) {
 								style.Background(style.Hex("#050608")),
 								style.Shadow(style.BoxShadow{X: 0, Y: 16, Blur: 40, Spread: 0, Color: style.RGBA(0, 0, 0, 0.56)}),
 							).Children(func() {
-								ui.Dynamic(func() {
-									if vp := getVideo(); vp != nil {
+								ui.DynamicOn(getVideo, func(vp player.VideoInstance) {
+									if vp != nil {
 										vp.Render().Key("mob-cover-video")
 									}
 								})
@@ -3655,8 +3655,11 @@ func (a *App) renderMobileVideoFullScreen(getVideo func() player.VideoInstance) 
 	})
 
 	stage := ui.Box().Key("mob-video-stage").Style(
-		style.Width(style.Fill),
-		style.Height(style.Fill),
+		style.Position(style.Absolute),
+		style.Top(func() style.Length { return style.Px(-c.SafeArea().Get().Top) }),
+		style.Left(func() style.Length { return style.Px(-c.SafeArea().Get().Left) }),
+		style.Right(func() style.Length { return style.Px(-c.SafeArea().Get().Right) }),
+		style.Bottom(func() style.Length { return style.Px(-c.SafeArea().Get().Bottom) }),
 		style.Background(style.Hex("#050608")),
 	)
 	stage.OnClick(func() {
@@ -3674,8 +3677,8 @@ func (a *App) renderMobileVideoFullScreen(getVideo func() player.VideoInstance) 
 	padB := func() float32 { return max(float32(14), c.SafeArea().Get().Bottom+8) }
 
 	stage.Children(func() {
-		ui.Dynamic(func() {
-			if vp := getVideo(); vp != nil {
+		ui.DynamicOn(getVideo, func(vp player.VideoInstance) {
+			if vp != nil {
 				vp.Render().Key("stage-video")
 			}
 		})
