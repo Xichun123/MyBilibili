@@ -190,6 +190,8 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
     // 验证移动端真机「一起听」直连 comusic.ixichun.com 建房、活跃面板与退房
     await screen.getByRole('button', '一起听歌').tap();
     await expect(screen.getByRole('button', '创建并开始一起听')).toBeVisible({ timeout: 8_000 });
+    await expect(screen.getByRole('button', '粘贴并加入')).toBeVisible({ timeout: 5_000 });
+    await expect(screen.getByRole('button', '修改昵称')).toBeVisible({ timeout: 5_000 });
     await snap(app, '19-room-lobby-mobile');
     await screen.getByRole('button', '创建并开始一起听').tap();
     await expect(screen.getByRole('button', '复制邀请口令')).toBeVisible({ timeout: 12_000 });
@@ -200,6 +202,7 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
 
     await screen.getByRole('button', '收起播放页').tap();
     await expect(screen.getByRole('button', '播放全部')).toBeVisible({ timeout: 8_000 });
+    await expect(screen.getByRole('button', '打开一起听')).toBeVisible({ timeout: 5_000 });
 
     // 6. 验证首页（发现）二次返回防误触确认：首次返回停留首页并提示“再按一次返回退出到桌面”，2 秒内再按一次退出到桌面，重新打开正常恢复
     await device.back();

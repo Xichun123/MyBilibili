@@ -600,7 +600,7 @@ func (a *App) setVideoModeWithWindow(mode player.VideoMode) {
 			mygo.SetOrientations(mygo.OrientationLandscape)
 		} else {
 			mygo.SystemBars.SetHidden(false)
-			mygo.SetOrientations(mygo.OrientationAny)
+			mygo.SetOrientations(mygo.OrientationPortrait)
 		}
 	} else if w != nil {
 		if mode == player.VideoFullScreen {

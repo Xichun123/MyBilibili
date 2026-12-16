@@ -877,6 +877,7 @@ func (a *App) renderRoomAvatar(m roomproto.Member, size float32) {
 
 // renderMobileRoomSheet 移动端 Vaul 跟手底部抽屉（一起听创建/加入与房内管理）。
 func (a *App) renderMobileRoomSheet() {
+	c := ui.Current()
 	a.renderMobileBottomSheet(
 		"mob-room",
 		func() string {
@@ -888,20 +889,31 @@ func (a *App) renderMobileRoomSheet() {
 			return "一起听"
 		},
 		"关闭",
-		0.78,
+		0.82,
 		a.mobilePalette,
 		func() { a.CloseRoomModal() },
 		func() {
-			isActive := ui.NewMemo(func() bool {
-				a.roomVer.Get()
-				return a.room != nil && a.room.Snapshot().Active()
-			})
-			ui.DynamicOn(isActive.Get, func(active bool) {
-				if !active {
-					a.renderMobileRoomLobbyBody()
-					return
-				}
-				a.renderMobileRoomActiveBody()
+			ui.ScrollView().Key("mob-room-body-scroll").Style(
+				s.Width(s.Fill),
+				s.MaxHeight(func() s.Length {
+					h := c.Size().Get().Height
+					if h <= 0 {
+						h = 844
+					}
+					return s.Px(max(float32(180), h*0.82-116))
+				}),
+			).Children(func() {
+				isActive := ui.NewMemo(func() bool {
+					a.roomVer.Get()
+					return a.room != nil && a.room.Snapshot().Active()
+				})
+				ui.DynamicOn(isActive.Get, func(active bool) {
+					if !active {
+						a.renderMobileRoomLobbyBody()
+						return
+					}
+					a.renderMobileRoomActiveBody()
+				})
 			})
 		},
 	)
@@ -1122,42 +1134,40 @@ func (a *App) renderMobileRoomActiveBody() {
 				})
 			}
 
-			// 成员列表
-			ui.ScrollView().Key("mob-room-members").Style(s.Width(s.Fill), s.MaxHeight(180)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					for _, mem := range rSnap.Members {
-						m := mem
-						isMe := m.ID == rSnap.MemberID
-						ui.Row().Key("mob-room-mem-"+m.ID).Style(
-							s.Width(s.Fill),
-							s.Padding(8, 10),
-							s.Radius(12),
-							s.Background(mp.SurfaceRaised),
-							s.Justify(s.SpaceBetween),
-							s.Align(s.Center),
-							s.Gap(8),
-						).Children(func() {
-							ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(10)).Children(func() {
-								a.renderRoomAvatar(m, 30)
-								name := m.Nickname
-								if isMe {
-									name += " (我)"
-								}
-								ui.Text(name).Style(s.FontSize(13.5), s.FontWeight(600), s.TextColor(mp.Text), s.SingleLine(true))
-								if m.IsHost {
-									ui.Box().Style(s.Padding(2, 6), s.Radius(6), s.Background(s.Hex("#F59E0B").Alpha(0.18))).Children(func() {
-										ui.Text("房主").Style(s.FontSize(10.5), s.FontWeight(700), s.TextColor(s.Hex("#F59E0B")), s.NoWrap(true))
-									})
-								}
-							})
-							if rSnap.IsHost && !isMe {
-								mobActionPill(nil, "设为房主", mp.Surface, mp.Text, 28).Key("mob-room-transfer-"+m.ID).OnClick(func() {
-									a.room.TransferHost(m.ID)
+			// 成员列表（外层抽屉已包裹统一 ScrollView，避免嵌套滚动冲突）
+			ui.Column().Key("mob-room-members").Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				for _, mem := range rSnap.Members {
+					m := mem
+					isMe := m.ID == rSnap.MemberID
+					ui.Row().Key("mob-room-mem-"+m.ID).Style(
+						s.Width(s.Fill),
+						s.Padding(8, 10),
+						s.Radius(12),
+						s.Background(mp.SurfaceRaised),
+						s.Justify(s.SpaceBetween),
+						s.Align(s.Center),
+						s.Gap(8),
+					).Children(func() {
+						ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(10)).Children(func() {
+							a.renderRoomAvatar(m, 30)
+							name := m.Nickname
+							if isMe {
+								name += " (我)"
+							}
+							ui.Text(name).Style(s.FontSize(13.5), s.FontWeight(600), s.TextColor(mp.Text), s.SingleLine(true))
+							if m.IsHost {
+								ui.Box().Style(s.Padding(2, 6), s.Radius(6), s.Background(s.Hex("#F59E0B").Alpha(0.18))).Children(func() {
+									ui.Text("房主").Style(s.FontSize(10.5), s.FontWeight(700), s.TextColor(s.Hex("#F59E0B")), s.NoWrap(true))
 								})
 							}
 						})
-					}
-				})
+						if rSnap.IsHost && !isMe {
+							mobActionPill(nil, "设为房主", mp.Surface, mp.Text, 28).Key("mob-room-transfer-"+m.ID).OnClick(func() {
+								a.room.TransferHost(m.ID)
+							})
+						}
+					})
+				}
 			})
 
 			// 退出/重连按钮
