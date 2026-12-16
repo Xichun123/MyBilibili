@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MyBilibili · 原生 B 站听歌客户端</title>
+  <meta name="description" content="MyBilibili 是基于 Go 与 MyGo 打造的原生 B 站听歌客户端，支持桌面端与 Android 端，听歌与原视频 MV 随时切换，支持跨端一起听与 WebDAV 同步。">
+  <meta property="og:title" content="MyBilibili · 原生 B 站听歌客户端">
+  <meta property="og:description" content="极轻原生架构，听歌与原视频 MV 随时切换，支持好友跨端一起听。">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://mybilibili.ixichun.com/">
+  <link rel="icon" type="image/png" href="/assets/favicon.png">
+  <link rel="apple-touch-icon" href="/assets/icon.png">
+  <script>
+    (function () {
+      var saved = localStorage.getItem("mybili_theme");
+      if (saved === "light" || saved === "dark") {
+        document.documentElement.setAttribute("data-theme", saved);
+      } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+        document.documentElement.setAttribute("data-theme", "light");
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header" id="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">
+        <img src="/assets/icon.png" alt="MyBilibili" width="30" height="30">
+        <span>MyBilibili</span>
+      </a>
+      <nav class="header-nav" aria-label="主导航">
+        <div class="nav-links">
+          <a href="#features">特性</a>
+          <a href="#together">一起听</a>
+          <a href="#download">下载</a>
+        </div>
+        <button class="theme-toggle" id="theme-toggle" type="button" aria-label="切换浅色或深色主题" title="切换主题">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="hero-head">
+          <h1 class="hero-title">把 B 站变成你的原生音乐播放器</h1>
+          <p class="hero-sub">极轻原生客户端，覆盖桌面与手机；听歌时随时切看原视频 MV，还能和好友跨端一起听。</p>
+          <div class="hero-cta-wrap">
+            <a class="btn-primary" id="hero-download-btn" href="#download">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              <span id="hero-download-label">下载客户端</span>
+            </a>
+            <div class="cta-meta">
+              <span id="hero-download-meta">支持 macOS · Windows · Linux · Android</span>
+              <a class="inline-link" href="#download">全部平台</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="stage-section">
+          <div class="stage-controls">
+            <div class="segmented" role="tablist" aria-label="界面预览切换">
+              <button class="segmented-item" type="button" role="tab" id="stage-tab-desktop" aria-selected="true" aria-controls="stage-panel-desktop" data-stage="desktop">桌面沉浸歌词</button>
+              <button class="segmented-item" type="button" role="tab" id="stage-tab-mv" aria-selected="false" aria-controls="stage-panel-mv" data-stage="mv">手机 MV 与歌词</button>
+              <button class="segmented-item" type="button" role="tab" id="stage-tab-room" aria-selected="false" aria-controls="stage-panel-room" data-stage="room">一起听与发现</button>
+            </div>
+          </div>
+
+          <div class="stage-frame">
+            <div class="stage-panel is-active" id="stage-panel-desktop" role="tabpanel" aria-labelledby="stage-tab-desktop">
+              <img class="stage-desktop-img" src="/assets/desk-nowplaying.webp" alt="MyBilibili 桌面端全屏播放与同步歌词界面" width="1920" height="1093">
+            </div>
+
+            <div class="stage-panel" id="stage-panel-mv" role="tabpanel" aria-labelledby="stage-tab-mv">
+              <div class="stage-phones-duo">
+                <div class="stage-phone-card">
+                  <div class="phone-shell">
+                    <img src="/assets/mob-mv.webp" alt="MyBilibili 移动端内嵌原视频 MV 播放画面" width="720" height="1475" loading="lazy">
+                  </div>
+                  <span class="stage-caption">一键切换原视频 MV</span>
+                </div>
+                <div class="stage-phone-card">
+                  <div class="phone-shell">
+                    <img src="/assets/mob-lyrics.webp" alt="MyBilibili 移动端多源滚动歌词与时间轴微调界面" width="720" height="1475" loading="lazy">
+                  </div>
+                  <span class="stage-caption">多源歌词与时间轴微调</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="stage-panel" id="stage-panel-room" role="tabpanel" aria-labelledby="stage-tab-room">
+              <div class="stage-phones-duo">
+                <div class="stage-phone-card">
+                  <div class="phone-shell">
+                    <img src="/assets/mob-room.webp" alt="MyBilibili 一起听房间管理与邀请口令界面" width="720" height="1475" loading="lazy">
+                  </div>
+                  <span class="stage-caption">跨端一起听房间</span>
+                </div>
+                <div class="stage-phone-card">
+                  <div class="phone-shell">
+                    <img src="/assets/mob-discover.webp" alt="MyBilibili 移动端发现音乐界面" width="720" height="1475" loading="lazy">
+                  </div>
+                  <span class="stage-caption">原生发现与曲库</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="container editorial-split">
+        <div>
+          <h2 class="section-heading">听歌顺手，看 MV 也不用离开播放器</h2>
+          <p class="section-intro">告别臃肿网页与高占用套壳。MyBilibili 使用原生渲染与底层音频引擎，专注把 B 站海量音乐现场、翻唱与 MV 整理成顺手的日常听歌工具。</p>
+          <ul class="feature-list">
+            <li class="feature-item">
+              <h3>音画即时切换，声音不断流</h3>
+              <p>听歌时随时切入封面小窗、剧场模式或横屏全屏看原视频 MV，切回纯音频同样平滑衔接，支持高音质与 Hi-Res 无损。</p>
+            </li>
+            <li class="feature-item">
+              <h3>多源滚动歌词与 B 站字幕兜底</h3>
+              <p>自动清洗合集标题与噪声词，聚合网易云音乐、LRCLIB 与原视频字幕，支持单曲时间轴微调与桌面悬浮歌词。</p>
+            </li>
+            <li class="feature-item">
+              <h3>收藏夹直连、缓存与 WebDAV 同步</h3>
+              <p>扫码或 Cookie 登录同步个人收藏夹、订阅合集与多 P 曲目；内置边听边存与离线下载，歌单与设置支持 WebDAV 多端双向同步。</p>
+            </li>
+          </ul>
+        </div>
+
+        <div class="visual-duo" aria-label="移动端实机画面">
+          <div class="phone-shell">
+            <img src="/assets/mob-mv.webp" alt="播放页随时切换原视频 MV" width="720" height="1475" loading="lazy">
+          </div>
+          <div class="phone-shell">
+            <img src="/assets/mob-lyrics.webp" alt="全屏滚动歌词与手搜换词" width="720" height="1475" loading="lazy">
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-band" id="together">
+      <div class="container together-split">
+        <div class="together-visual">
+          <div class="phone-shell">
+            <img src="/assets/mob-room.webp" alt="一起听房间号、模式切换与在线成员列表" width="720" height="1475" loading="lazy">
+          </div>
+        </div>
+
+        <div>
+          <h2 class="section-heading">和朋友跨端一起听，音量与画面各看各的</h2>
+          <p class="section-intro">电脑与手机自由组房，支持双人同听与多人小房间。服务端只同步播放指令与共享队列，音视频流仍由各自设备直接从 B 站拉取。</p>
+          <ul class="together-points">
+            <li>
+              <strong>自由共控与房主主控</strong>
+              <span>熟人同听全员可切歌调进度；多人房间可切房主主控，听众依然能随时点歌进队。</span>
+            </li>
+            <li>
+              <strong>独立音质与 MV 视角</strong>
+              <span>每个人各自选择纯音频或原视频 MV、独立调节音量和音质，画面与进度自动对齐。</span>
+            </li>
+            <li>
+              <strong>6 位房号与邀请口令</strong>
+              <span>一键复制中文邀请口令或直达链接，打开客户端即刻加入当前共享队列。</span>
+            </li>
+            <li>
+              <strong>支持自建房间节点</strong>
+              <span>默认连接官方轻中继节点，也支持在设置中填写自建 roomserver 地址。</span>
+            </li>
+          </ul>
+
+          <form class="quick-join-form" id="home-join-form" novalidate>
+            <label class="quick-join-label" for="home-room-code">已经有好友发来的房间号或邀请口令？</label>
+            <div class="quick-join-row">
+              <input class="text-input tnum" id="home-room-code" name="code" type="text" autocomplete="off" spellcheck="false" placeholder="输入 6 位房间号或粘贴口令">
+              <button class="btn-primary" type="submit">前往加入</button>
+            </div>
+            <p class="form-hint" id="home-join-error" role="alert" aria-live="polite"></p>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="download">
+      <div class="container">
+        <div class="download-head">
+          <div>
+            <h2 class="section-heading">全平台原生客户端</h2>
+            <p class="section-intro">安装包直连国内加速镜像，下载后自动接收后续增量更新。</p>
+          </div>
+          <div class="segmented" role="tablist" aria-label="选择操作系统">
+            <button class="segmented-item" type="button" role="tab" id="os-tab-macos" aria-selected="true" data-os="macos">macOS</button>
+            <button class="segmented-item" type="button" role="tab" id="os-tab-windows" aria-selected="false" data-os="windows">Windows</button>
+            <button class="segmented-item" type="button" role="tab" id="os-tab-linux" aria-selected="false" data-os="linux">Linux</button>
+            <button class="segmented-item" type="button" role="tab" id="os-tab-android" aria-selected="false" data-os="android">Android</button>
+          </div>
+        </div>
+
+        <div class="download-list" id="download-list" aria-live="polite">
+          <div class="download-status">正在获取最新安装包信息…</div>
+        </div>
+
+        <div class="download-foot">
+          <span>桌面端安装包通常仅 6 至 9 MB，开箱即用。</span>
+          <a class="inline-link" id="github-releases-link" href="https://github.com/Xichun123/MyBilibili/releases/latest" target="_blank" rel="noopener noreferrer">前往 GitHub Releases 查看全部文件</a>
+        </div>
+
+        <div class="changelog-block" id="changelog-block" hidden>
+          <div class="changelog-meta">
+            <h3>最新更新内容</h3>
+            <p class="changelog-date tnum" id="changelog-date"></p>
+          </div>
+          <ul class="changelog-items" id="changelog-items"></ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-inner">
+        <a class="brand" href="/">
+          <img src="/assets/icon.png" alt="MyBilibili" width="26" height="26">
+          <span>MyBilibili</span>
+        </a>
+        <div class="footer-links">
+          <a href="/join">加入一起听房间</a>
+          <a href="https://github.com/Xichun123/MyBilibili" target="_blank" rel="noopener noreferrer">GitHub 开源仓库</a>
+          <a href="https://github.com/Xichun123/MyBilibili/releases/latest" target="_blank" rel="noopener noreferrer">历史发布</a>
+        </div>
+      </div>
+      <p class="footer-note">仅供个人学习与日常听歌使用。所有音频与视频均直接来自 B 站公开接口，客户端不上传任何登录凭据。</p>
+    </div>
+  </footer>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

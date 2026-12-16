@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>加入一起听 · MyBilibili</title>
+  <meta name="description" content="打开 MyBilibili 加入好友的一起听房间，跨端同步听歌与原视频 MV。">
+  <link rel="icon" type="image/png" href="/assets/favicon.png">
+  <link rel="apple-touch-icon" href="/assets/icon.png">
+  <script>
+    (function () {
+      var saved = localStorage.getItem("mybili_theme");
+      if (saved === "light" || saved === "dark") {
+        document.documentElement.setAttribute("data-theme", saved);
+      } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+        document.documentElement.setAttribute("data-theme", "light");
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body class="join-page" data-page="join">
+  <header class="site-header is-scrolled" id="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">
+        <img src="/assets/icon.png" alt="MyBilibili" width="30" height="30">
+        <span>MyBilibili</span>
+      </a>
+      <nav class="header-nav" aria-label="快捷导航">
+        <div class="nav-links">
+          <a href="/#download">下载客户端</a>
+        </div>
+        <button class="theme-toggle" id="theme-toggle" type="button" aria-label="切换浅色或深色主题" title="切换主题">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="join-main">
+    <section class="join-surface" aria-labelledby="join-heading">
+      <div class="join-brand-row">
+        <img src="/assets/icon.png" alt="MyBilibili" width="44" height="44">
+        <div>
+          <h1 class="join-title" id="join-heading">加入一起听房间</h1>
+          <p class="join-subtitle" id="join-subtitle">与好友同步听歌，共享待播队列。</p>
+        </div>
+      </div>
+
+      <!-- 有有效房间号时的即刻加入态 -->
+      <div id="join-ready-view" hidden>
+        <div class="room-code-display">
+          <div class="room-code-label">房间号</div>
+          <div class="room-code-value" id="join-code-value">------</div>
+          <div class="room-track-line" id="join-track-line" hidden></div>
+        </div>
+
+        <div class="join-notice" id="join-inapp-notice" hidden>
+          当前处于社交应用内置浏览器，直接唤起客户端可能被拦截。请点击下方「复制邀请口令」，切回 MyBilibili 即可一键加入。
+        </div>
+
+        <div class="join-actions">
+          <button class="btn-primary" id="join-open-app-btn" type="button">在 MyBilibili 中打开</button>
+          <button class="btn-secondary" id="join-copy-btn" type="button">复制邀请口令</button>
+          <div class="copy-feedback" id="join-feedback" role="status" aria-live="polite"></div>
+        </div>
+      </div>
+
+      <!-- 未携带房间号时的输入态 -->
+      <form class="join-manual-form" id="join-manual-form" hidden novalidate>
+        <label class="quick-join-label" for="join-manual-input">输入 6 位房间号或粘贴好友发来的邀请口令</label>
+        <input class="text-input tnum" id="join-manual-input" type="text" autocomplete="off" spellcheck="false" placeholder="例如：A7K9P2">
+        <button class="btn-primary" type="submit">识别房间号</button>
+        <p class="form-hint" id="join-manual-error" role="alert" aria-live="polite"></p>
+      </form>
+
+      <div class="join-install-bar">
+        <span>还没安装 MyBilibili？</span>
+        <div class="join-install-links">
+          <a class="inline-link" id="join-download-link" href="/#download">立即下载</a>
+          <a class="inline-link" href="/">了解产品</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>
