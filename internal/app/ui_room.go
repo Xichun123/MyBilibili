@@ -1,0 +1,1060 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"runtime"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"mybilibili/internal/library"
+	"mybilibili/internal/room"
+	"mybilibili/internal/roomproto"
+)
+
+func (a *App) onRoomChanged() {
+	a.postBump(a.roomVer)
+}
+
+func (a *App) onRoomNotice(msg string, _ bool) {
+	if strings.TrimSpace(msg) != "" {
+		a.showToast(msg)
+	}
+}
+
+func (a *App) effectiveRoomProfile() (nickname, avatar string) {
+	nick := strings.TrimSpace(a.roomNickInput.Peek())
+	if nick == "" && a.store != nil {
+		nick = strings.TrimSpace(a.store.RoomConfig().Nickname)
+	}
+	a.dataMu.RLock()
+	if a.user != nil {
+		if nick == "" {
+			nick = strings.TrimSpace(a.user.Name)
+		}
+		avatar = strings.TrimSpace(a.user.Avatar)
+	}
+	a.dataMu.RUnlock()
+	return roomproto.SanitizeNickname(nick), roomproto.SanitizeAvatarURL(avatar)
+}
+
+func (a *App) effectiveRoomServerURL() string {
+	raw := strings.TrimSpace(a.roomServerURL.Peek())
+	if raw == "" && a.store != nil {
+		raw = strings.TrimSpace(a.store.RoomConfig().ServerURL)
+	}
+	if raw == "" {
+		return roomproto.DefaultServerURL
+	}
+	return raw
+}
+
+// OpenRoomModal 打开「一起听」房间面板（桌面端居中弹窗 / 移动端底部抽屉）。
+func (a *App) OpenRoomModal() {
+	a.roomErrMsg.Set("")
+	if strings.TrimSpace(a.roomNickInput.Peek()) == "" {
+		nick := ""
+		if a.store != nil {
+			nick = strings.TrimSpace(a.store.RoomConfig().Nickname)
+		}
+		if nick == "" {
+			a.dataMu.RLock()
+			if a.user != nil {
+				nick = strings.TrimSpace(a.user.Name)
+			}
+			a.dataMu.RUnlock()
+		}
+		if nick != "" {
+			a.roomNickInput.Set(nick)
+		}
+	}
+	a.roomModalOpen.Set(true)
+}
+
+// CloseRoomModal 关闭「一起听」房间面板。
+func (a *App) CloseRoomModal() {
+	a.roomModalOpen.Set(false)
+}
+
+// SaveRoomSettings 保存默认昵称与自定义房间服务器地址，在房内时同步更新成员名片。
+func (a *App) SaveRoomSettings() {
+	nick := strings.TrimSpace(a.roomNickInput.Peek())
+	srv := strings.TrimSpace(a.roomServerURL.Peek())
+	if srv != "" {
+		if _, _, err := roomproto.NormalizeServerURL(srv); err != nil {
+			a.showToast(err.Error())
+			return
+		}
+	}
+	if a.store != nil {
+		_ = a.store.SaveRoomConfig(library.RoomConfig{
+			Nickname:  nick,
+			ServerURL: srv,
+		})
+	}
+	effNick, effAvatar := a.effectiveRoomProfile()
+	if a.room != nil {
+		a.room.UpdateProfile(effNick, effAvatar)
+	}
+	bumpSig(a.roomVer)
+	a.showToast("已保存一起听设置")
+}
+
+// CreateRoomAction 创建一起听房间并带入当前播放队列。
+func (a *App) CreateRoomAction() {
+	if a.room == nil || a.roomBusy.Peek() {
+		return
+	}
+	nick, avatar := a.effectiveRoomProfile()
+	srvURL := a.effectiveRoomServerURL()
+	if _, _, err := roomproto.NormalizeServerURL(srvURL); err != nil {
+		a.roomErrMsg.Set(err.Error())
+		return
+	}
+	if a.store != nil {
+		_ = a.store.SaveRoomConfig(library.RoomConfig{
+			Nickname:  strings.TrimSpace(a.roomNickInput.Peek()),
+			ServerURL: strings.TrimSpace(a.roomServerURL.Peek()),
+		})
+	}
+	mode := roomproto.ControlModeFree
+	if a.roomCreateMode.Peek() == 1 {
+		mode = roomproto.ControlModeHost
+	}
+
+	a.roomErrMsg.Set("")
+	a.roomBusy.Set(true)
+	go func() {
+		code, err := a.room.CreateRoom(context.Background(), srvURL, nick, avatar, mode)
+		a.postMain(func() {
+			a.roomBusy.Set(false)
+			if err != nil {
+				a.roomErrMsg.Set(err.Error())
+				return
+			}
+			a.roomErrMsg.Set("")
+			a.showToast("已创建一起听房间：" + code)
+		})
+	}()
+}
+
+// JoinRoomAction 通过 6 位房间号或邀请口令加入房间。
+func (a *App) JoinRoomAction() {
+	if a.room == nil || a.roomBusy.Peek() {
+		return
+	}
+	rawCode := strings.TrimSpace(a.roomCodeInput.Peek())
+	code := roomproto.ParseRoomCode(rawCode)
+	if code == "" {
+		a.roomErrMsg.Set("请输入有效的 6 位房间号或完整邀请口令")
+		return
+	}
+	nick, avatar := a.effectiveRoomProfile()
+	srvURL := a.effectiveRoomServerURL()
+	if _, _, err := roomproto.NormalizeServerURL(srvURL); err != nil {
+		a.roomErrMsg.Set(err.Error())
+		return
+	}
+	if a.store != nil {
+		_ = a.store.SaveRoomConfig(library.RoomConfig{
+			Nickname:  strings.TrimSpace(a.roomNickInput.Peek()),
+			ServerURL: strings.TrimSpace(a.roomServerURL.Peek()),
+		})
+	}
+
+	a.roomCodeInput.Set(code)
+	a.roomErrMsg.Set("")
+	a.roomBusy.Set(true)
+	go func() {
+		joined, err := a.room.JoinRoom(context.Background(), srvURL, code, nick, avatar)
+		a.postMain(func() {
+			a.roomBusy.Set(false)
+			if err != nil {
+				a.roomErrMsg.Set(err.Error())
+				return
+			}
+			a.roomCodeInput.Set("")
+			a.roomErrMsg.Set("")
+			a.showToast("已加入一起听房间：" + joined)
+		})
+	}()
+}
+
+// PasteRoomCodeAction 从系统剪贴板读取并自动识别 6 位房间号。
+func (a *App) PasteRoomCodeAction() {
+	clip := strings.TrimSpace(mygo.Clipboard.ReadText())
+	if clip == "" {
+		a.showToast("剪贴板为空")
+		return
+	}
+	if code := roomproto.ParseRoomCode(clip); code != "" {
+		a.roomCodeInput.Set(code)
+		a.roomErrMsg.Set("")
+		a.showToast("已识别房间号：" + code)
+		return
+	}
+	a.roomCodeInput.Set(clip)
+	a.roomErrMsg.Set("未识别到有效的 6 位房间号")
+}
+
+// CopyRoomCodeAction 复制当前房间号到剪贴板。
+func (a *App) CopyRoomCodeAction() {
+	if a.room == nil {
+		return
+	}
+	code := a.room.Snapshot().Code
+	if code == "" {
+		return
+	}
+	mygo.Clipboard.WriteText(code)
+	a.showToast("已复制房间号：" + code)
+}
+
+// CopyRoomInviteAction 复制包含当前歌曲的中文邀请口令到剪贴板。
+func (a *App) CopyRoomInviteAction() {
+	if a.room == nil {
+		return
+	}
+	code := a.room.Snapshot().Code
+	if code == "" {
+		return
+	}
+	title := ""
+	if tr := a.player.Snapshot().Track; tr != nil {
+		title = tr.DisplayTitle()
+	}
+	mygo.Clipboard.WriteText(roomproto.FormatInviteText(code, title))
+	a.showToast("已复制邀请口令，发给好友粘贴即可加入")
+}
+
+// LeaveRoomAction 退出当前一起听房间。
+func (a *App) LeaveRoomAction() {
+	if a.room == nil {
+		return
+	}
+	a.room.LeaveRoom()
+	a.roomErrMsg.Set("")
+	a.showToast("已退出一起听房间")
+}
+
+func roomQueueSubtitle(trSubtitle, addedBy string) string {
+	if strings.TrimSpace(addedBy) == "" {
+		return trSubtitle
+	}
+	if strings.TrimSpace(trSubtitle) == "" {
+		return "点歌：" + addedBy
+	}
+	return trSubtitle + " · 点歌：" + addedBy
+}
+
+func memberInitial(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "听"
+	}
+	r, _ := utf8.DecodeRuneInString(name)
+	return strings.ToUpper(string(r))
+}
+
+func memberBadgeColor(id string) s.Color {
+	colors := []s.Color{
+		s.Hex("#FB7299"),
+		s.Hex("#3B82F6"),
+		s.Hex("#10B981"),
+		s.Hex("#8B5CF6"),
+		s.Hex("#F59E0B"),
+		s.Hex("#06B6D4"),
+	}
+	var sum int
+	for i := 0; i < len(id); i++ {
+		sum += int(id[i])
+	}
+	return colors[sum%len(colors)]
+}
+
+// renderDesktopRoomButton 渲染桌面端底部播控栏或全屏播放页顶栏的「一起听」入口。
+func (a *App) renderDesktopRoomButton(darkOverlay bool) {
+	keyPrefix := "bar-room"
+	if darkOverlay {
+		keyPrefix = "np-room"
+	}
+	ui.Dynamic(func() {
+		a.roomVer.Get()
+		var rSnap room.Snapshot
+		if a.room != nil {
+			rSnap = a.room.Snapshot()
+		}
+		if !rSnap.Active() {
+			if darkOverlay {
+				iconButton(iconListenTogether, 16, colorWhite.Alpha(0.76), "一起听歌").Key(keyPrefix).OnClick(func() {
+					a.OpenRoomModal()
+				})
+				return
+			}
+			iconButtonDyn(
+				func() *ui.SVG { return iconListenTogether },
+				16,
+				func() s.Color {
+					if a.roomModalOpen.Get() {
+						return a.palette().Accent
+					}
+					return a.palette().TextSecondary
+				},
+				func() string { return "一起听歌" },
+			).Key(keyPrefix).OnClick(func() {
+				a.OpenRoomModal()
+			})
+			return
+		}
+
+		label := fmt.Sprintf("一起听 · %d人", len(rSnap.Members))
+		if rSnap.Status == room.StatusReconnecting {
+			label = "重连中…"
+		}
+		if darkOverlay {
+			glassPill(label, "查看或管理一起听房间", true, func() {
+				a.OpenRoomModal()
+			}).Key(keyPrefix)
+			return
+		}
+		pal := a.palette()
+		btn := ui.ButtonBase().Key(keyPrefix).Role(ui.RoleButton).Label("一起听房间：" + rSnap.Code).Tooltip("查看或管理一起听房间").Style(
+			s.Height(26),
+			s.Padding(0, 9),
+			s.Radius(13),
+			s.Align(s.Center),
+			s.Gap(5),
+			s.Cursor(s.CursorPointer),
+			s.Background(pal.Accent.Alpha(0.16)),
+			s.Hover(s.Background(pal.Accent.Alpha(0.24))),
+		).FocusRing(false)
+		btn.Children(func() {
+			ui.Icon(iconListenTogether).Style(s.Width(13), s.Height(13), s.TextColor(pal.Accent))
+			ui.Text(label).Style(
+				s.FontSize(11.5),
+				s.FontWeight(600),
+				s.FontFeatures("tnum"),
+				s.TextColor(pal.Accent),
+				s.NoWrap(true),
+			)
+		})
+		btn.OnClick(func() {
+			a.OpenRoomModal()
+		})
+	})
+}
+
+// renderMobileRoomButton 渲染移动端全屏播放页辅助操作行的「一起听」入口。
+func (a *App) renderMobileRoomButton(textSub, accent s.Color) {
+	ui.Dynamic(func() {
+		a.roomVer.Get()
+		var rSnap room.Snapshot
+		if a.room != nil {
+			rSnap = a.room.Snapshot()
+		}
+		if !rSnap.Active() {
+			mobCircleIconBtn(iconListenTogether, 18, 34, textSub, s.Transparent, "一起听歌").Key("mob-np-room").OnClick(func() {
+				a.OpenRoomModal()
+			})
+			return
+		}
+		lbl := fmt.Sprintf("%d人", len(rSnap.Members))
+		if rSnap.Status == room.StatusReconnecting {
+			lbl = "重连"
+		}
+		mobActionPill(iconListenTogether, lbl, accent.Alpha(0.22), colorWhite, 28).Key("mob-np-room").OnClick(func() {
+			a.OpenRoomModal()
+		})
+	})
+}
+
+// renderDesktopRoomModal 桌面端「一起听」居中弹窗（支持建房、口令进房、模式切换与成员管理）。
+func (a *App) renderDesktopRoomModal() {
+	c := ui.Current()
+	ui.DialogBase(a.roomModalOpen, func(backdrop, panel ui.Element) {
+		backdrop.Style(s.Background(tokOverlay))
+
+		cardAttrs := []s.Attr{
+			s.Width(func() float32 {
+				winW := c.Size().Get().Width
+				if winW > 0 && winW-32 < 448 {
+					return max(float32(300), winW-32)
+				}
+				return 448
+			}),
+			s.Padding(20),
+			s.Gap(14),
+			deskCard16,
+			s.Shadow(s.BoxShadow{X: 0, Y: 20, Blur: 56, Spread: -8, Color: s.RGBA(0, 0, 0, 0.34)}),
+		}
+		if !a.isHeadless {
+			cardAttrs = append(cardAttrs,
+				s.Enter(s.Y(14), s.Scale(0.96), s.Opacity(0.45)),
+				s.Exit(s.Y(10), s.Scale(0.96), s.Opacity(0)),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}, Pose: true, Opacity: true}),
+			)
+		}
+		panel.Key("desk-room-card").Style(cardAttrs...)
+
+		// 标题栏
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Icon(iconListenTogether).Style(s.Width(18), s.Height(18), s.TextColor(tokAccent))
+				ui.Text("一起听").Style(s.FontSize(16), s.FontWeight(700), s.TextColor(tokText))
+				ui.Dynamic(func() {
+					a.roomVer.Get()
+					if a.room == nil {
+						return
+					}
+					rSnap := a.room.Snapshot()
+					if !rSnap.Active() {
+						return
+					}
+					bg := s.Hex("#10B981").Alpha(0.16)
+					fg := s.Hex("#10B981")
+					lbl := "已连接"
+					if rSnap.Status == room.StatusReconnecting {
+						bg = s.Hex("#F59E0B").Alpha(0.18)
+						fg = s.Hex("#F59E0B")
+						lbl = fmt.Sprintf("重连中 (%d)", rSnap.ReconnectAttempt)
+					}
+					ui.Box().Style(s.Padding(2, 8), s.Radius(10), s.Background(bg)).Children(func() {
+						ui.Text(lbl).Style(s.FontSize(11), s.FontWeight(600), s.TextColor(fg), s.NoWrap(true))
+					})
+				})
+			})
+			iconButtonDyn(
+				func() *ui.SVG { return iconClose },
+				15,
+				func() s.Color { return a.palette().TextSecondary },
+				func() string { return "关闭" },
+			).Key("room-close").Style(s.Margin(0, -6, 0, 0)).OnClick(func() {
+				a.CloseRoomModal()
+			})
+		})
+
+		isActive := ui.NewMemo(func() bool {
+			a.roomVer.Get()
+			return a.room != nil && a.room.Snapshot().Active()
+		})
+
+		ui.DynamicOn(isActive.Get, func(active bool) {
+			if !active {
+				a.renderDesktopRoomLobbyBody()
+				return
+			}
+			a.renderDesktopRoomActiveBody()
+		})
+	})
+}
+
+func (a *App) renderDesktopRoomLobbyBody() {
+	ui.Text("与好友跨端同步听歌、共享待播队列，各自自由决定纯音频或观看原视频 MV。").Style(
+		s.FontSize(12.5),
+		s.TextColor(tokTextMuted),
+	)
+
+	// 昵称输入
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+		ui.Text("我的昵称").Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(tokTextSecondary), s.Width(64), s.NoWrap(true))
+		nickInp := a.bindTextInput(ui.TextInput(a.roomNickInput).Placeholder("留空默认使用 B 站昵称"))
+		nickInp.Key("room-nick-input").Label("我的昵称").Style(s.Grow(1))
+	})
+
+	// 加入房间卡片
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Padding(12, 14),
+		s.Gap(10),
+		s.Radius(12),
+		s.Background(func() s.Color { return a.palette().SurfaceRaised }),
+	).Children(func() {
+		ui.Text("加入已有房间").Style(s.FontSize(13), s.FontWeight(700), s.TextColor(tokText))
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			codeInp := a.bindTextInput(ui.TextInput(a.roomCodeInput).Placeholder("输入 6 位房间号或粘贴邀请口令").OnSubmit(func() {
+				a.JoinRoomAction()
+			}))
+			codeInp.Key("room-code-input").Label("房间号或邀请口令").Style(s.Grow(1))
+			ui.Button("粘贴").Key("room-paste-btn").OnClick(func() {
+				a.PasteRoomCodeAction()
+			})
+			ui.PrimaryButton(func() string {
+				if a.roomBusy.Get() {
+					return "连接中…"
+				}
+				return "加入"
+			}).Key("room-join-btn").Disabled(a.roomBusy.Get).OnClick(func() {
+				a.JoinRoomAction()
+			})
+		})
+	})
+
+	// 创建房间卡片
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Padding(12, 14),
+		s.Gap(10),
+		s.Radius(12),
+		s.Background(func() s.Color { return a.palette().SurfaceRaised }),
+	).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(10)).Children(func() {
+			ui.Text("创建新房间").Style(s.FontSize(13), s.FontWeight(700), s.TextColor(tokText))
+			ui.Box().Style(s.Radius(11), s.Padding(2), s.Background(func() s.Color { return a.palette().Card })).Children(func() {
+				deskSpringSegmented(
+					"room-create-mode",
+					[]string{"自由共控", "房主主控"},
+					a.roomCreateMode.Get,
+					a.palette,
+					false,
+					func(i int) { a.roomCreateMode.Set(i) },
+					"全员均可切歌、暂停、拖进度与点歌",
+					"仅房主可播控，听众可点歌加入共享队列",
+				).Style(s.Width(176))
+			})
+		})
+		ui.Text(func() string {
+			if a.roomCreateMode.Get() == 1 {
+				return "适合多人小房间：仅房主控制播放与切歌，其他成员可自由点歌加入队列。"
+			}
+			return "适合熟人同听：房内所有成员均可自由点歌、切歌、暂停与调整进度。"
+		}).Style(s.FontSize(12), s.TextColor(tokTextMuted))
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+			ui.PrimaryButton(func() string {
+				if a.roomBusy.Get() {
+					return "正在创建…"
+				}
+				return "创建并开始一起听"
+			}).Key("room-create-btn").Disabled(a.roomBusy.Get).OnClick(func() {
+				a.CreateRoomAction()
+			})
+		})
+	})
+
+	// 错误提示
+	ui.Show(func() bool { return a.roomErrMsg.Get() != "" }, func() {
+		ui.Text(func() string { return a.roomErrMsg.Get() }).Style(
+			s.FontSize(12),
+			s.TextColor(s.Hex("#EF4444")),
+		)
+	})
+}
+
+func (a *App) renderDesktopRoomActiveBody() {
+	ui.Dynamic(func() {
+		a.roomVer.Get()
+		a.avatarVer.Get()
+		pal := a.palette()
+		if a.room == nil {
+			return
+		}
+		rSnap := a.room.Snapshot()
+
+		// 房间号与邀请操作横幅
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Padding(14, 16),
+			s.Radius(12),
+			s.Background(pal.SurfaceRaised),
+			s.Justify(s.SpaceBetween),
+			s.Align(s.Center),
+			s.Gap(12),
+		).Children(func() {
+			ui.Column().Style(s.Gap(2)).Children(func() {
+				ui.Text("房间号").Style(s.FontSize(11.5), s.TextColor(pal.TextMuted))
+				ui.Text(rSnap.Code).Key("room-active-code").Style(
+					s.FontSize(22),
+					s.FontWeight(800),
+					s.LetterSpacing(2.5),
+					s.FontFeatures("tnum"),
+					s.TextColor(pal.Accent),
+					s.NoWrap(true),
+				)
+			})
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Button("复制房间号").Key("room-copy-code").OnClick(func() {
+					a.CopyRoomCodeAction()
+				})
+				ui.PrimaryButton("复制邀请口令").Key("room-copy-invite").OnClick(func() {
+					a.CopyRoomInviteAction()
+				})
+			})
+		})
+
+		// 权限模式区
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(10)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Text("播控模式").Style(s.FontSize(13), s.FontWeight(600), s.TextColor(pal.Text))
+				desc := "全员均可点歌与播控"
+				if rSnap.ControlMode == roomproto.ControlModeHost {
+					if rSnap.IsHost {
+						desc = "仅你可播控，其他成员可点歌加入队列"
+					} else {
+						desc = "房主控播中，你仍可自由点歌加入队列"
+					}
+				}
+				ui.Text(desc).Style(s.FontSize(11.5), s.TextColor(pal.TextMuted))
+			})
+			if rSnap.IsHost {
+				deskSpringSegmented(
+					"room-live-mode",
+					[]string{"自由共控", "房主主控"},
+					func() int {
+						a.roomVer.Get()
+						if a.room != nil && a.room.Snapshot().ControlMode == roomproto.ControlModeHost {
+							return 1
+						}
+						return 0
+					},
+					a.palette,
+					false,
+					func(i int) {
+						if i == 1 {
+							a.room.SetControlMode(roomproto.ControlModeHost)
+						} else {
+							a.room.SetControlMode(roomproto.ControlModeFree)
+						}
+					},
+					"全员均可播控与点歌",
+					"仅房主播控，听众可点歌",
+				).Style(s.Width(176))
+			} else {
+				ui.Box().Style(s.Padding(4, 10), s.Radius(10), s.Background(pal.SurfaceRaised)).Children(func() {
+					ui.Text(rSnap.ControlMode.Label()).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(pal.TextSecondary), s.NoWrap(true))
+				})
+			}
+		})
+
+		// 成员列表
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			ui.Text(fmt.Sprintf("在线成员 (%d/%d)", len(rSnap.Members), rSnap.MaxMembers)).Style(
+				s.FontSize(12.5),
+				s.FontWeight(600),
+				s.TextColor(pal.TextSecondary),
+			)
+			ui.ScrollView().Key("desk-room-members").Style(
+				s.Width(s.Fill),
+				s.MaxHeight(196),
+			).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					for _, mem := range rSnap.Members {
+						m := mem
+						isMe := m.ID == rSnap.MemberID
+						ui.Row().Key("room-mem-"+m.ID).Style(
+							s.Width(s.Fill),
+							s.Padding(8, 10),
+							s.Radius(10),
+							s.Background(pal.SurfaceRaised),
+							s.Justify(s.SpaceBetween),
+							s.Align(s.Center),
+							s.Gap(10),
+						).Children(func() {
+							ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(10)).Children(func() {
+								a.renderRoomAvatar(m, 30)
+								ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
+									name := m.Nickname
+									if isMe {
+										name += " (我)"
+									}
+									ui.Text(name).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(pal.Text), s.SingleLine(true))
+									if m.IsHost {
+										ui.Row().Style(s.Padding(2, 6), s.Radius(6), s.Background(s.Hex("#F59E0B").Alpha(0.18)), s.Align(s.Center), s.Gap(3)).Children(func() {
+											ui.Icon(iconCrown).Style(s.Width(11), s.Height(11), s.TextColor(s.Hex("#F59E0B")))
+											ui.Text("房主").Style(s.FontSize(10.5), s.FontWeight(700), s.TextColor(s.Hex("#F59E0B")), s.NoWrap(true))
+										})
+									}
+								})
+							})
+							if rSnap.IsHost && !isMe {
+								ui.Button("设为房主").Key("room-transfer-"+m.ID).OnClick(func() {
+									a.room.TransferHost(m.ID)
+								})
+							}
+						})
+					}
+				})
+			})
+		})
+
+		// 底部操作栏
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+			if rSnap.Status == room.StatusReconnecting {
+				ui.Button("立即重连").Key("room-retry-btn").OnClick(func() {
+					a.room.ReconnectNow()
+				})
+			} else {
+				ui.Text("音质、音量与原视频 MV 各自独立").Style(s.FontSize(11.5), s.TextColor(pal.TextMuted))
+			}
+			leaveBtn := ui.ButtonBase().Key("room-leave-btn").Role(ui.RoleButton).Label("退出房间").Style(
+				s.Height(32),
+				s.Padding(0, 12),
+				s.Radius(8),
+				s.Background(s.Hex("#EF4444").Alpha(0.14)),
+				s.Hover(s.Background(s.Hex("#EF4444").Alpha(0.22))),
+				s.Align(s.Center),
+				s.Gap(5),
+				s.Cursor(s.CursorPointer),
+			).FocusRing(false)
+			leaveBtn.Children(func() {
+				ui.Icon(iconLogOut).Style(s.Width(14), s.Height(14), s.TextColor(s.Hex("#EF4444")))
+				ui.Text("退出房间").Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(s.Hex("#EF4444")), s.NoWrap(true))
+			})
+			leaveBtn.OnClick(func() {
+				a.LeaveRoomAction()
+			})
+		})
+	})
+}
+
+func (a *App) renderRoomAvatar(m roomproto.Member, size float32) {
+	var bmp *ui.Bitmap
+	if m.AvatarURL != "" {
+		bmp = a.getCommentAvatar(m.AvatarURL)
+	}
+	if bmp != nil {
+		ui.Image(bmp).Fit(ui.Cover).Style(s.Width(size), s.Height(size), s.Radius(size/2), s.NoShrink(true))
+		return
+	}
+	ui.Box().Style(
+		s.Width(size),
+		s.Height(size),
+		s.Radius(size/2),
+		s.Background(memberBadgeColor(m.ID)),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.NoShrink(true),
+	).Children(func() {
+		ui.Text(memberInitial(m.Nickname)).Style(
+			s.FontSize(size*0.44),
+			s.FontWeight(700),
+			s.TextColor(colorWhite),
+			s.NoWrap(true),
+		)
+	})
+}
+
+// renderMobileRoomSheet 移动端 Vaul 跟手底部抽屉（一起听创建/加入与房内管理）。
+func (a *App) renderMobileRoomSheet() {
+	a.renderMobileBottomSheet(
+		"mob-room",
+		func() string {
+			a.roomVer.Get()
+			if a.room != nil && a.room.Snapshot().Active() {
+				rSnap := a.room.Snapshot()
+				return fmt.Sprintf("一起听 · %d/%d人", len(rSnap.Members), rSnap.MaxMembers)
+			}
+			return "一起听"
+		},
+		"关闭",
+		0.78,
+		a.mobilePalette,
+		func() { a.CloseRoomModal() },
+		func() {
+			isActive := ui.NewMemo(func() bool {
+				a.roomVer.Get()
+				return a.room != nil && a.room.Snapshot().Active()
+			})
+			ui.DynamicOn(isActive.Get, func(active bool) {
+				if !active {
+					a.renderMobileRoomLobbyBody()
+					return
+				}
+				a.renderMobileRoomActiveBody()
+			})
+		},
+	)
+}
+
+func (a *App) renderMobileRoomLobbyBody() {
+	ui.Dynamic(func() {
+		mp := a.mobilePalette()
+		busy := a.roomBusy.Get()
+		errMsg := a.roomErrMsg.Get()
+		joinLbl := "加入房间"
+		createLbl := "创建并开始一起听"
+		if busy {
+			joinLbl = "连接中…"
+			createLbl = "正在创建…"
+		}
+		ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+			ui.Text("跨端同步听歌、共享待播队列，各自自由选择纯音频或看 MV。").Style(s.FontSize(12.5), s.TextColor(mp.TextSub))
+
+			// 昵称
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Text("我的昵称").Style(s.FontSize(12), s.FontWeight(600), s.TextColor(mp.TextMuted))
+				nickInp := a.bindTextInput(ui.TextInput(a.roomNickInput).Placeholder("留空默认使用 B 站昵称"))
+				nickInp.Key("mob-room-nick").Style(s.Width(s.Fill))
+			})
+
+			// 加入房间
+			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14), s.Radius(14), s.Background(mp.SurfaceRaised), s.Gap(10)).Children(func() {
+				ui.Text("加入已有房间").Style(s.FontSize(13.5), s.FontWeight(700), s.TextColor(mp.Text))
+				codeInp := a.bindTextInput(ui.TextInput(a.roomCodeInput).Placeholder("输入 6 位房间号或邀请口令").OnSubmit(func() {
+					a.JoinRoomAction()
+				}))
+				codeInp.Key("mob-room-code").Style(s.Width(s.Fill))
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+					mobActionPill(iconClipboard, "粘贴口令", mp.Surface, mp.Text, 36).Key("mob-room-paste").Style(s.Grow(1)).OnClick(func() {
+						a.PasteRoomCodeAction()
+					})
+					mobActionPill(nil, joinLbl, mp.Accent, colorWhite, 36).Key("mob-room-join").Style(s.Grow(1)).OnClick(func() {
+						a.JoinRoomAction()
+					})
+				})
+			})
+
+			// 创建房间
+			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14), s.Radius(14), s.Background(mp.SurfaceRaised), s.Gap(10)).Children(func() {
+				ui.Text("创建新房间").Style(s.FontSize(13.5), s.FontWeight(700), s.TextColor(mp.Text))
+				ui.Box().Style(s.Width(s.Fill), s.Radius(13), s.Padding(2), s.Background(mp.Surface)).Children(func() {
+					mobSegmentedControl(
+						"mob-room-create-mode",
+						[]string{"自由共控", "房主主控"},
+						a.roomCreateMode.Get,
+						a.mobilePalette,
+						func(i int) { a.roomCreateMode.Set(i) },
+					)
+				})
+				mobActionPill(iconListenTogether, createLbl, mp.Accent, colorWhite, 40).Key("mob-room-create").Style(s.Width(s.Fill)).OnClick(func() {
+					a.CreateRoomAction()
+				})
+			})
+
+			if errMsg != "" {
+				ui.Text(errMsg).Style(s.FontSize(12), s.TextColor(s.Hex("#EF4444")))
+			}
+		})
+	})
+}
+
+func (a *App) renderMobileRoomActiveBody() {
+	ui.Dynamic(func() {
+		a.roomVer.Get()
+		a.avatarVer.Get()
+		mp := a.mobilePalette()
+		if a.room == nil {
+			return
+		}
+		rSnap := a.room.Snapshot()
+
+		ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+			// 房间号卡片
+			ui.Column().Style(s.Width(s.Fill), s.Padding(14, 16), s.Radius(14), s.Background(mp.SurfaceRaised), s.Gap(10)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+					ui.Column().Style(s.Gap(2)).Children(func() {
+						ui.Text("房间号").Style(s.FontSize(11.5), s.TextColor(mp.TextMuted))
+						ui.Text(rSnap.Code).Key("mob-room-active-code").Style(
+							s.FontSize(22),
+							s.FontWeight(800),
+							s.LetterSpacing(2.5),
+							s.FontFeatures("tnum"),
+							s.TextColor(mp.Accent),
+						)
+					})
+					statusLbl := "已连接"
+					statusColor := s.Hex("#10B981")
+					if rSnap.Status == room.StatusReconnecting {
+						statusLbl = "重连中…"
+						statusColor = s.Hex("#F59E0B")
+					}
+					ui.Box().Style(s.Padding(4, 10), s.Radius(12), s.Background(statusColor.Alpha(0.16))).Children(func() {
+						ui.Text(statusLbl).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(statusColor), s.NoWrap(true))
+					})
+				})
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+					mobActionPill(iconCopy, "复制房间号", mp.Surface, mp.Text, 34).Key("mob-room-copy-code").Style(s.Grow(1)).OnClick(func() {
+						a.CopyRoomCodeAction()
+					})
+					mobActionPill(nil, "复制邀请口令", mp.Accent, colorWhite, 34).Key("mob-room-copy-invite").Style(s.Grow(1)).OnClick(func() {
+						a.CopyRoomInviteAction()
+					})
+				})
+			})
+
+			// 播控模式
+			if rSnap.IsHost {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					ui.Text("播控模式").Style(s.FontSize(12), s.FontWeight(600), s.TextColor(mp.TextMuted))
+					mobSegmentedControl(
+						"mob-room-live-mode",
+						[]string{"自由共控", "房主主控"},
+						func() int {
+							a.roomVer.Get()
+							if a.room != nil && a.room.Snapshot().ControlMode == roomproto.ControlModeHost {
+								return 1
+							}
+							return 0
+						},
+						a.mobilePalette,
+						func(i int) {
+							if runtime.GOOS == "android" || runtime.GOOS == "ios" {
+								mygo.Haptics.Selection()
+							}
+							if i == 1 {
+								a.room.SetControlMode(roomproto.ControlModeHost)
+							} else {
+								a.room.SetControlMode(roomproto.ControlModeFree)
+							}
+						},
+					)
+				})
+			} else {
+				hint := "自由共控：所有人可点歌和播控"
+				if rSnap.ControlMode == roomproto.ControlModeHost {
+					hint = "房主主控：仅房主播控，你仍可自由点歌"
+				}
+				ui.Box().Style(s.Width(s.Fill), s.Padding(10, 12), s.Radius(12), s.Background(mp.SurfaceRaised)).Children(func() {
+					ui.Text(hint).Style(s.FontSize(12.5), s.TextColor(mp.TextSub))
+				})
+			}
+
+			// 成员列表
+			ui.ScrollView().Key("mob-room-members").Style(s.Width(s.Fill), s.MaxHeight(180)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					for _, mem := range rSnap.Members {
+						m := mem
+						isMe := m.ID == rSnap.MemberID
+						ui.Row().Key("mob-room-mem-"+m.ID).Style(
+							s.Width(s.Fill),
+							s.Padding(8, 10),
+							s.Radius(12),
+							s.Background(mp.SurfaceRaised),
+							s.Justify(s.SpaceBetween),
+							s.Align(s.Center),
+							s.Gap(8),
+						).Children(func() {
+							ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(10)).Children(func() {
+								a.renderRoomAvatar(m, 30)
+								name := m.Nickname
+								if isMe {
+									name += " (我)"
+								}
+								ui.Text(name).Style(s.FontSize(13.5), s.FontWeight(600), s.TextColor(mp.Text), s.SingleLine(true))
+								if m.IsHost {
+									ui.Box().Style(s.Padding(2, 6), s.Radius(6), s.Background(s.Hex("#F59E0B").Alpha(0.18))).Children(func() {
+										ui.Text("房主").Style(s.FontSize(10.5), s.FontWeight(700), s.TextColor(s.Hex("#F59E0B")), s.NoWrap(true))
+									})
+								}
+							})
+							if rSnap.IsHost && !isMe {
+								mobActionPill(nil, "设为房主", mp.Surface, mp.Text, 28).Key("mob-room-transfer-"+m.ID).OnClick(func() {
+									a.room.TransferHost(m.ID)
+								})
+							}
+						})
+					}
+				})
+			})
+
+			// 退出/重连按钮
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				if rSnap.Status == room.StatusReconnecting {
+					mobActionPill(iconRefresh, "立即重连", mp.SurfaceRaised, mp.Text, 38).Key("mob-room-retry").Style(s.Grow(1)).OnClick(func() {
+						a.room.ReconnectNow()
+					})
+				}
+				mobActionPill(iconLogOut, "退出房间", s.Hex("#EF4444").Alpha(0.16), s.Hex("#EF4444"), 38).Key("mob-room-leave").Style(s.Grow(1)).OnClick(func() {
+					a.LeaveRoomAction()
+				})
+			})
+		})
+	})
+}
+
+// renderRoomSettingsCard 渲染桌面端设置页「一起听」分组卡片。
+func (a *App) renderRoomSettingsCard() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.Text("一起听房间").Style(
+			s.FontSize(12.5),
+			s.FontWeight(700),
+			s.TextColor(func() s.Color { return a.palette().TextMuted }),
+			s.Padding(0, 0, 0, 4),
+		)
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Padding(16, 20),
+			s.Gap(12),
+			deskCard16,
+		).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(12)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Text("跨端同步听歌与原视频 MV").Style(s.FontSize(14), s.FontWeight(600), s.TextColor(func() s.Color { return a.palette().Text }))
+					ui.Text(func() string {
+						a.roomVer.Get()
+						if a.room != nil && a.room.Snapshot().Active() {
+							rSnap := a.room.Snapshot()
+							return fmt.Sprintf("当前正在房间 %s（%d 人在线 · %s）", rSnap.Code, len(rSnap.Members), rSnap.ControlMode.Label())
+						}
+						return "仅同步队列与播放进度，不转发音频流；留空服务器地址则使用官方默认节点"
+					}).Style(s.FontSize(12), s.TextColor(func() s.Color { return a.palette().TextMuted }))
+				})
+				ui.PrimaryButton("打开一起听").Key("set-room-open").OnClick(func() {
+					a.OpenRoomModal()
+				})
+			})
+
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(func() s.Color { return a.palette().Border }))
+
+			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+				ui.Text("默认昵称").Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(func() s.Color { return a.palette().TextSecondary }), s.Width(74), s.NoWrap(true))
+				nInp := a.bindTextInput(ui.TextInput(a.roomNickInput).Placeholder("留空默认使用已登录的 B 站昵称"))
+				nInp.Key("set-room-nick").Style(s.Grow(1))
+			})
+			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+				ui.Text("房间服务器").Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(func() s.Color { return a.palette().TextSecondary }), s.Width(74), s.NoWrap(true))
+				sInp := a.bindTextInput(ui.TextInput(a.roomServerURL).Placeholder("默认：" + roomproto.DefaultServerURL))
+				sInp.Key("set-room-server").Style(s.Grow(1))
+				ui.Button("保存设置").Key("set-room-save").OnClick(func() {
+					a.SaveRoomSettings()
+				})
+			})
+		})
+	})
+}
+
+// renderMobileRoomSubPage 渲染移动端设置二级页「一起听房间」。
+func (a *App) renderMobileRoomSubPage() {
+	ui.Dynamic(func() {
+		a.roomVer.Get()
+		mp := a.mobilePalette()
+		var rSnap room.Snapshot
+		if a.room != nil {
+			rSnap = a.room.Snapshot()
+		}
+
+		ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+			// 当前状态卡片 + 快捷入口
+			ui.Column().Style(s.Width(s.Fill), s.Padding(14, 16), mobCardStyle(mp, 16), s.Gap(10)).Children(func() {
+				statusTitle := "当前未加入房间"
+				statusSub := "点击下方按钮创建房间或粘贴口令加入好友房间"
+				if rSnap.Active() {
+					statusTitle = fmt.Sprintf("正在房间 %s 中", rSnap.Code)
+					statusSub = fmt.Sprintf("%d 人在线 · %s · %s", len(rSnap.Members), rSnap.ControlMode.Label(), rSnap.Status.Label())
+				}
+				ui.Text(statusTitle).Style(s.FontSize(15), s.FontWeight(700), s.TextColor(mp.Text))
+				ui.Text(statusSub).Style(s.FontSize(12), s.TextColor(mp.TextSub))
+				mobActionPill(iconListenTogether, "打开一起听面板", mp.Accent, colorWhite, 38).Key("mob-set-room-open").Style(s.Width(s.Fill)).OnClick(func() {
+					a.OpenRoomModal()
+				})
+			})
+
+			// 昵称与自定义服务器
+			ui.Column().Style(s.Width(s.Fill), s.Padding(14, 16), mobCardStyle(mp, 16), s.Gap(12)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					ui.Text("默认昵称").Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(mp.TextSub))
+					nInp := a.bindTextInput(ui.TextInput(a.roomNickInput).Placeholder("留空默认使用 B 站昵称"))
+					nInp.Key("mob-set-room-nick").Style(s.Width(s.Fill))
+				})
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					ui.Text("房间服务器地址").Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(mp.TextSub))
+					sInp := a.bindTextInput(ui.TextInput(a.roomServerURL).Placeholder("默认：" + roomproto.DefaultServerURL))
+					sInp.Key("mob-set-room-server").Style(s.Width(s.Fill))
+					ui.Text("留空使用默认节点，也可填写自建 roomserver 地址。").Style(s.FontSize(11.5), s.TextColor(mp.TextMuted))
+				})
+			})
+		})
+	})
+}

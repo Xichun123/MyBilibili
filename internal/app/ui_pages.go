@@ -1638,6 +1638,9 @@ func (a *App) renderSettingsPage() {
 		// 6. WebDAV 多端同步卡片
 		a.renderWebDAVSettingsCard()
 
+		// 7. 一起听房间卡片
+		a.renderRoomSettingsCard()
+
 		// 7. 软件更新卡片（仅桌面端显示，移动端位于二级设置页）
 		ui.Show(func() bool { return !isMobileLayout(c) }, a.renderDesktopUpdateSettingsCard)
 

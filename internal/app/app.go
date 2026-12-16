@@ -27,6 +27,7 @@ import (
 	"mybilibili/internal/library"
 	"mybilibili/internal/lyrics"
 	"mybilibili/internal/player"
+	"mybilibili/internal/room"
 	"mybilibili/internal/updater"
 	"mybilibili/internal/webdav"
 )
@@ -59,6 +60,7 @@ type App struct {
 	hls         *dashhls.Server
 	cacheMgr    *cache.Manager
 	player      *player.Controller
+	room        *room.Manager
 	store       *library.Store
 	lyrics      *lyrics.Fetcher
 	commentsSvc *comments.Service
@@ -157,6 +159,16 @@ type App struct {
 	commentsVer *ui.Signal[int]
 	updateVer   *ui.Signal[int]
 	webdavVer   *ui.Signal[int]
+	roomVer     *ui.Signal[int]
+
+	// 一起听房间界面状态信号
+	roomModalOpen  *ui.Signal[bool]
+	roomCodeInput  *ui.Signal[string]
+	roomNickInput  *ui.Signal[string]
+	roomServerURL  *ui.Signal[string]
+	roomCreateMode *ui.Signal[int] // 0 自由共控, 1 房主主控
+	roomBusy       *ui.Signal[bool]
+	roomErrMsg     *ui.Signal[string]
 
 	// 异步数据状态（由 dataMu 保护）
 	dataMu       sync.RWMutex
@@ -309,6 +321,9 @@ func New(opts Options) (*App, error) {
 	themePref := store.ThemeMode()
 	dark := themePref != "light"
 	wdCfg := store.WebDAVConfig()
+	roomCfg := store.RoomConfig()
+	roomClientID := store.EnsureRoomClientID(room.GenerateClientID())
+	roomMgr := room.NewManager(ctrl, roomClientID)
 
 	initialDiscoverTab := defaultDiscoverTab(len(store.Favorites()) > 0 || len(store.History()) > 0)
 
@@ -317,6 +332,7 @@ func New(opts Options) (*App, error) {
 		hls:                   hlsSrv,
 		cacheMgr:              cacheMgr,
 		player:                ctrl,
+		room:                  roomMgr,
 		trayPlayer:            ctrl,
 		discoverSvc:           bili,
 		store:                 store,
@@ -393,6 +409,14 @@ func New(opts Options) (*App, error) {
 		commentsVer:           ui.NewSignal(0),
 		updateVer:             ui.NewSignal(0),
 		webdavVer:             ui.NewSignal(0),
+		roomVer:               ui.NewSignal(0),
+		roomModalOpen:         ui.NewSignal(false),
+		roomCodeInput:         ui.NewSignal(""),
+		roomNickInput:         ui.NewSignal(roomCfg.Nickname),
+		roomServerURL:         ui.NewSignal(roomCfg.ServerURL),
+		roomCreateMode:        ui.NewSignal(0),
+		roomBusy:              ui.NewSignal(false),
+		roomErrMsg:            ui.NewSignal(""),
 		loginModalOpen:        ui.NewSignal(false),
 		loginTab:              ui.NewSignal(0),
 		cookieInput:           ui.NewSignal(""),
@@ -418,6 +442,7 @@ func New(opts Options) (*App, error) {
 
 	store.SetOnLibraryChange(a.onStoreLibraryChanged)
 	ctrl.SetCallbacks(a.onPlayerChanged, a.onTrackStarted)
+	roomMgr.SetCallbacks(a.onRoomChanged, a.onRoomNotice)
 
 	if !opts.SkipAutoRefresh {
 		go a.bootstrapAsync()
@@ -552,11 +577,18 @@ type dedupPrompt struct {
 
 // SetLoopMode 直接切换并持久化播放循环模式，同时关闭模式选择浮层并轻提示。
 func (a *App) SetLoopMode(mode player.LoopMode) {
-	a.player.SetLoopMode(mode)
-	_ = a.store.SetLoopMode(int(mode))
 	a.barLoopMenuOpen.Set(false)
 	a.npLoopMenuOpen.Set(false)
 	a.mobileLoopSheetOpen.Set(false)
+	if a.room != nil && a.room.Snapshot().Active() {
+		a.player.SetLoopMode(mode)
+		if a.room.CanControl() {
+			a.showToast("房间播放模式：" + mode.Label())
+		}
+		return
+	}
+	a.player.SetLoopMode(mode)
+	_ = a.store.SetLoopMode(int(mode))
 	a.showToast("播放模式：" + mode.Label())
 }
 
@@ -691,15 +723,24 @@ func extractTracks(items []indexedTrack) []bilibili.Track {
 }
 
 type queueRowItem struct {
-	Index int
-	Track bilibili.Track
+	Index   int
+	Track   bilibili.Track
+	AddedBy string
 }
 
 func (a *App) buildQueueRowItems() []queueRowItem {
 	snap := a.player.Snapshot()
+	var rSnap room.Snapshot
+	if a.room != nil {
+		rSnap = a.room.Snapshot()
+	}
 	out := make([]queueRowItem, len(snap.Queue))
 	for i, tr := range snap.Queue {
-		out[i] = queueRowItem{Index: i, Track: tr}
+		addedBy := ""
+		if rSnap.Active() {
+			addedBy = rSnap.AddedByAt(i)
+		}
+		out[i] = queueRowItem{Index: i, Track: tr, AddedBy: addedBy}
 	}
 	return out
 }
@@ -798,9 +839,12 @@ func (a *App) HandleSuspend() {
 	}
 }
 
-// HandleResume 在移动端回到前台时按需恢复此前打开的原视频画轨。
+// HandleResume 在移动端回到前台时按需恢复此前打开的原视频画轨，并立即唤醒一起听断线重连。
 func (a *App) HandleResume() {
 	a.resetMobileExitConfirm()
+	if a.room != nil {
+		a.room.ReconnectNow()
+	}
 	if a.player == nil || a.bgVideoMode == player.VideoOff {
 		return
 	}
@@ -868,6 +912,9 @@ func (a *App) Close() {
 		}
 		if a.desk != nil {
 			a.desk.Close()
+		}
+		if a.room != nil {
+			a.room.Close()
 		}
 		if a.player != nil {
 			a.player.Close()

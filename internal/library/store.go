@@ -68,6 +68,13 @@ type NetEaseBinding struct {
 	Artist string `json:"artist,omitempty"`
 }
 
+// RoomConfig 保存本机「一起听」昵称、自定义服务器地址与稳定设备标识（不同步至 WebDAV）。
+type RoomConfig struct {
+	ClientID  string `json:"client_id,omitempty"`
+	Nickname  string `json:"nickname,omitempty"`
+	ServerURL string `json:"server_url,omitempty"`
+}
+
 // State 是应用持久化到本地的完整状态。
 type State struct {
 	Session               bilibili.Session          `json:"session"`
@@ -99,6 +106,7 @@ type State struct {
 	AutoCheckUpdate      *bool                `json:"auto_check_update,omitempty"`
 	IgnoredUpdateVersion string               `json:"ignored_update_version,omitempty"`
 	WebDAV               WebDAVConfig         `json:"webdav"`
+	Room                 RoomConfig           `json:"room,omitempty"`
 }
 
 // Store 负责线程安全地读写本地歌单、历史、偏好与登录凭据。
@@ -790,6 +798,38 @@ func (s *Store) SetFavoriteDedupEnabled(on bool) error {
 	defer s.mu.Unlock()
 	s.state.FavoriteDedup = on
 	return s.saveLocked()
+}
+
+// RoomConfig 返回当前本机「一起听」房间设置。
+func (s *Store) RoomConfig() RoomConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state.Room
+}
+
+// SaveRoomConfig 保存本机「一起听」昵称与服务器地址（保留已生成的 ClientID）。
+func (s *Store) SaveRoomConfig(cfg RoomConfig) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg.Nickname = strings.TrimSpace(cfg.Nickname)
+	cfg.ServerURL = strings.TrimSpace(cfg.ServerURL)
+	if strings.TrimSpace(cfg.ClientID) == "" {
+		cfg.ClientID = s.state.Room.ClientID
+	}
+	s.state.Room = cfg
+	return s.saveLocked()
+}
+
+// EnsureRoomClientID 返回并持久化本机「一起听」稳定成员 ID。
+func (s *Store) EnsureRoomClientID(fallback string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if strings.TrimSpace(s.state.Room.ClientID) != "" {
+		return s.state.Room.ClientID
+	}
+	s.state.Room.ClientID = strings.TrimSpace(fallback)
+	_ = s.saveLocked()
+	return s.state.Room.ClientID
 }
 
 // WebDAVConfig 返回当前的 WebDAV 同步配置。

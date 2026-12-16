@@ -17,6 +17,7 @@ import (
 	"mybilibili/internal/library"
 	"mybilibili/internal/lyrics"
 	"mybilibili/internal/player"
+	"mybilibili/internal/room"
 )
 
 // mobilePalette 定义移动端专用的分层中性表面色板，彻底去边框化、以明度层次和柔和阴影区分层级。
@@ -160,6 +161,7 @@ func (a *App) hasMobileSheetOpen() bool {
 	return a.queueDrawerOpen.Get() ||
 		a.commentSheetOpen.Get() ||
 		a.loginModalOpen.Get() ||
+		a.roomModalOpen.Get() ||
 		a.lyricModalOpen.Get() ||
 		(a.addToPlModalOpen.Get() && a.addToPlTrack.Get() != nil) ||
 		(a.dedupModalOpen.Get() && a.dedupPending.Get() != nil) ||
@@ -2162,7 +2164,15 @@ func (a *App) renderMobileSettingsOverview() {
 			updSummary = "新版本 " + st.info.LatestVersion
 		}
 
+		roomSummary := "未加入"
+		a.roomVer.Get()
+		if a.room != nil && a.room.Snapshot().Active() {
+			rs := a.room.Snapshot()
+			roomSummary = fmt.Sprintf("%s · %d人", rs.Code, len(rs.Members))
+		}
+
 		renderNavGroup("存储与同步", []settingsNavItem{
+			{"room", iconListenTogether, style.Hex("#EC4899"), "一起听房间", roomSummary},
 			{"cache", iconDownload, style.Hex("#3B82F6"), "离线缓存", cacheSummary},
 			{"webdav", iconCloud, style.Hex("#10B981"), "WebDAV 多端同步", wdSummary},
 			{"update", iconRefresh, style.Hex("#F59E0B"), "软件更新", updSummary},
@@ -2179,6 +2189,7 @@ func (a *App) renderMobileSettingsSubPage() {
 	titles := map[string]string{
 		"appearance": "外观主题",
 		"playback":   "播放与音质",
+		"room":       "一起听房间",
 		"cache":      "离线缓存",
 		"webdav":     "WebDAV 多端同步",
 		"update":     "软件更新",
@@ -2195,8 +2206,8 @@ func (a *App) renderMobileSettingsSubPage() {
 				a.mobileSettingsSub.Set("")
 			})
 			ui.Text(title).Style(style.FontSize(17), style.FontWeight(700), style.LetterSpacing(-0.2), style.TextColor(mp.Text), style.SingleLine(true))
-			if sub == "webdav" {
-				saveBtn := ui.ButtonBase().Key("mob-wd-save").Style(
+			if sub == "webdav" || sub == "room" {
+				saveBtn := ui.ButtonBase().Key("mob-" + sub + "-save").Style(
 					style.Height(32),
 					style.Padding(0, 10),
 					style.Radius(16),
@@ -2208,7 +2219,11 @@ func (a *App) renderMobileSettingsSubPage() {
 					ui.Text("保存").Style(style.FontSize(14.5), style.FontWeight(700), style.TextColor(mp.Accent), style.NoWrap(true))
 				})
 				saveBtn.OnClick(func() {
-					a.SaveWebDAVSettings()
+					if sub == "room" {
+						a.SaveRoomSettings()
+					} else {
+						a.SaveWebDAVSettings()
+					}
 				})
 			} else {
 				ui.Box().Style(style.Width(34), style.Height(34))
@@ -2221,6 +2236,8 @@ func (a *App) renderMobileSettingsSubPage() {
 		a.renderMobileAppearanceSubPage()
 	case "playback":
 		a.renderMobilePlaybackSubPage()
+	case "room":
+		a.renderMobileRoomSubPage()
 	case "cache":
 		a.renderMobileCacheSubPage()
 	case "webdav":
@@ -2829,6 +2846,7 @@ func (a *App) renderMobileMiniPlayer() {
 						style.SingleLine(true),
 					)
 					ui.Text(func() string {
+						a.roomVer.Get()
 						snap := getSnap()
 						if snap.Track == nil {
 							return ""
@@ -2836,10 +2854,15 @@ func (a *App) renderMobileMiniPlayer() {
 						if snap.StatusText != "" {
 							return snap.StatusText
 						}
+						sub := snap.Track.Artist
 						if snap.AudioQuality != "" {
-							return fmt.Sprintf("%s · %s", snap.Track.Artist, snap.AudioQuality)
+							sub = fmt.Sprintf("%s · %s", snap.Track.Artist, snap.AudioQuality)
 						}
-						return snap.Track.Artist
+						if a.room != nil && a.room.Snapshot().Active() {
+							rs := a.room.Snapshot()
+							sub = fmt.Sprintf("一起听 %d人 · %s", len(rs.Members), sub)
+						}
+						return sub
 					}).Style(
 						style.FontSize(11.5),
 						style.TextColor(func() style.Color { return a.mobilePalette().TextSub }),
@@ -3615,6 +3638,7 @@ func (a *App) renderMobileNowPlayingCard(getVideo func() player.VideoInstance) {
 								})
 							})
 							ui.Row().Style(style.Align(style.Center), style.Gap(2)).Children(func() {
+								a.renderMobileRoomButton(textSub, npMobPal.Accent)
 								mobCircleIconBtn(iconComment, 18, 34, textSub, style.Transparent, "查看评论").Key("mob-np-cmt").OnClick(func() {
 									if tr := a.player.Snapshot().Track; tr != nil {
 										a.commentSheetOpen.Set(true)
@@ -4231,7 +4255,12 @@ func (a *App) renderMobileQueueSheet(getMP func() mobilePalette) {
 		"mob-q",
 		func() string {
 			a.playerVer.Get()
-			return fmt.Sprintf("待播队列 (%d)", len(a.player.Snapshot().Queue))
+			a.roomVer.Get()
+			cnt := len(a.player.Snapshot().Queue)
+			if a.room != nil && a.room.Snapshot().Active() {
+				return fmt.Sprintf("共享队列 (%d)", cnt)
+			}
+			return fmt.Sprintf("待播队列 (%d)", cnt)
 		},
 		"关闭队列",
 		0.72,
@@ -4240,8 +4269,13 @@ func (a *App) renderMobileQueueSheet(getMP func() mobilePalette) {
 		func() {
 			ui.Dynamic(func() {
 				a.playerVer.Get()
+				a.roomVer.Get()
 				mp := getMP()
 				snap := a.player.Snapshot()
+				var rSnap room.Snapshot
+				if a.room != nil {
+					rSnap = a.room.Snapshot()
+				}
 				if len(snap.Queue) == 0 {
 					mobEmptyState(iconQueue, "队列还是空的", "点选任意歌曲即可开始播放", "", "", nil, mp)
 					return
@@ -4284,7 +4318,11 @@ func (a *App) renderMobileQueueSheet(getMP func() mobilePalette) {
 								})
 								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 									ui.Text(tr.DisplayTitle()).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(titleColor), style.SingleLine(true))
-									ui.Text(tr.Subtitle()).Style(style.FontSize(11.5), style.TextColor(mp.TextSub), style.SingleLine(true))
+									addedBy := ""
+									if rSnap.Active() {
+										addedBy = rSnap.AddedByAt(idx)
+									}
+									ui.Text(roomQueueSubtitle(tr.Subtitle(), addedBy)).Style(style.FontSize(11.5), style.TextColor(mp.TextSub), style.SingleLine(true))
 								})
 								mobCircleIconBtn(iconClose, 14, 30, mp.TextMuted, style.Transparent, "移除").Key(fmt.Sprintf("mob-q-rm-%d", idx)).OnClick(func() {
 									a.player.RemoveFromQueue(idx)

@@ -79,6 +79,34 @@ type Snapshot struct {
 	LastError          string
 }
 
+// RoomInterceptor 在加入「一起听」房间时拦截本地播控操作并交由房间同步引擎处理。
+// 返回 true 表示房间已接管（不再执行本地直接变更）；返回 false 表示回退本地单人执行。
+type RoomInterceptor interface {
+	HandlePlayQueue(tracks []bilibili.Track, startIndex int) bool
+	HandlePlaySingle(track bilibili.Track) bool
+	HandleEnqueueNext(track bilibili.Track) bool
+	HandlePlayAt(index int) bool
+	HandleRemoveFromQueue(index int) bool
+	HandleSetPlaying(playing bool, pos time.Duration) bool
+	HandleSeek(pos time.Duration) bool
+	HandleNext(autoEnded bool) bool
+	HandlePrevious(pos time.Duration) bool
+	HandleSetSpeed(speed float64) bool
+	HandleSetLoopMode(mode LoopMode) bool
+}
+
+// RemotePlaybackTarget 描述房间同步引擎下发给本地播放器的目标播放状态。
+type RemotePlaybackTarget struct {
+	Queue      []bilibili.Track
+	Index      int
+	Playing    bool
+	Position   time.Duration
+	Speed      float64
+	LoopMode   LoopMode
+	ForceSeek  bool
+	DriftLimit time.Duration
+}
+
 // Controller 统筹曲目加载、队列切换、纯音频播放、原视频无缝接力与系统媒体键。
 type Controller struct {
 	client      *bilibili.Client
@@ -90,7 +118,9 @@ type Controller struct {
 	onChange    func()
 	onTrackLoad func(track bilibili.Track)
 
-	mu               sync.Mutex
+	mu                   sync.Mutex
+	roomInterceptor      RoomInterceptor
+	remoteTrackStartedAt time.Time
 	gen              uint64
 	loadCancel       context.CancelFunc
 	videoGen         uint64
@@ -317,6 +347,20 @@ func (c *Controller) SetCallbacks(onChange func(), onTrackLoad func(bilibili.Tra
 	c.mu.Unlock()
 }
 
+// SetRoomInterceptor 挂载或卸载「一起听」房间播控拦截器。
+func (c *Controller) SetRoomInterceptor(ri RoomInterceptor) {
+	c.mu.Lock()
+	c.roomInterceptor = ri
+	c.mu.Unlock()
+}
+
+func (c *Controller) getRoomInterceptor() RoomInterceptor {
+	c.mu.Lock()
+	ri := c.roomInterceptor
+	c.mu.Unlock()
+	return ri
+}
+
 // BindSystemMedia 绑定桌面系统媒体键回调（需在 App.WhenReady 之后调用）。
 func (c *Controller) BindSystemMedia() func() {
 	return c.sysMedia.OnCommand(func(cmd mygo.MediaCommand, pos time.Duration) {
@@ -418,6 +462,9 @@ func (c *Controller) PlayQueue(tracks []bilibili.Track, startIndex int) {
 	if startIndex < 0 || startIndex >= len(tracks) {
 		startIndex = 0
 	}
+	if ri := c.getRoomInterceptor(); ri != nil && ri.HandlePlayQueue(tracks, startIndex) {
+		return
+	}
 	c.mu.Lock()
 	c.queue = append([]bilibili.Track(nil), tracks...)
 	c.index = startIndex
@@ -429,6 +476,9 @@ func (c *Controller) PlayQueue(tracks []bilibili.Track, startIndex int) {
 
 // PlaySingle 如果曲目已在队列则切换播放，否则插入当前位置并播放。
 func (c *Controller) PlaySingle(track bilibili.Track) {
+	if ri := c.getRoomInterceptor(); ri != nil && ri.HandlePlaySingle(track) {
+		return
+	}
 	c.mu.Lock()
 	for i, existing := range c.queue {
 		if existing.Key() == track.Key() {
@@ -454,6 +504,9 @@ func (c *Controller) PlaySingle(track bilibili.Track) {
 
 // EnqueueNext 将曲目加入“下一首播放”。
 func (c *Controller) EnqueueNext(track bilibili.Track) {
+	if ri := c.getRoomInterceptor(); ri != nil && ri.HandleEnqueueNext(track) {
+		return
+	}
 	c.mu.Lock()
 	if len(c.queue) == 0 {
 		c.queue = []bilibili.Track{track}
@@ -476,6 +529,9 @@ func (c *Controller) EnqueueNext(track bilibili.Track) {
 
 // PlayAt 播放当前队列中指定索引的曲目。
 func (c *Controller) PlayAt(index int) {
+	if ri := c.getRoomInterceptor(); ri != nil && ri.HandlePlayAt(index) {
+		return
+	}
 	c.mu.Lock()
 	if index < 0 || index >= len(c.queue) {
 		c.mu.Unlock()
@@ -489,6 +545,9 @@ func (c *Controller) PlayAt(index int) {
 
 // RemoveFromQueue 从待播队列移除一项。
 func (c *Controller) RemoveFromQueue(index int) {
+	if ri := c.getRoomInterceptor(); ri != nil && ri.HandleRemoveFromQueue(index) {
+		return
+	}
 	c.mu.Lock()
 	if index < 0 || index >= len(c.queue) {
 		c.mu.Unlock()
@@ -578,17 +637,19 @@ func (c *Controller) startTrack(track bilibili.Track, startAt time.Duration, aut
 					c.offlineQuality = label
 					inst.SetVolume(c.effectiveVolumeLocked())
 					inst.SetSpeed(c.speed)
-					if startAt > 0 {
-						inst.Seek(startAt)
+					effPos := c.lastPos
+					effPlay := c.desiredPlay
+					if effPos > 0 {
+						inst.Seek(effPos)
 					}
 					c.audioOffEnd = inst.OnEnd(func() {
 						c.handleTrackEnded(gen)
 					})
-					if autoPlay {
+					if effPlay {
 						inst.Play()
 					}
 					c.loading = false
-					c.desiredPlay = autoPlay
+					c.desiredPlay = effPlay
 					c.statusText = ""
 					c.lastError = ""
 					c.syncSystemMediaLocked()
@@ -714,9 +775,10 @@ func (c *Controller) openAudioStream(ctx context.Context, gen uint64, track bili
 		inst.Close()
 		return
 	}
-	// 同曲目切音质时在交棒前一刻读取实时播放进度与状态，避免音频倒退。
-	effectivePos := startAt
-	effectivePlay := autoPlay
+	// 同曲目切音质时在交棒前一刻读取实时播放进度与状态，避免音频倒退；
+	// 常规加载完成时采用最新的 desiredPlay/lastPos，以兼容加载期间的远程同步暂停/跳转。
+	effectivePos := c.lastPos
+	effectivePlay := c.desiredPlay
 	if resumeLive && c.audioInst != nil {
 		effectivePos = c.audioInst.Position()
 		effectivePlay = c.audioInst.Playing()
@@ -890,10 +952,14 @@ func (c *Controller) handleTrackEnded(gen uint64) {
 		c.mu.Unlock()
 		return
 	}
+	ri := c.roomInterceptor
 	mode := c.loopMode
 	cur := c.current
 	c.mu.Unlock()
 
+	if ri != nil && ri.HandleNext(true) {
+		return
+	}
 	if mode == LoopOne && cur != nil {
 		c.startTrack(*cur, 0, true)
 		return
@@ -1345,8 +1411,184 @@ func (c *Controller) isPlayingLocked() bool {
 	return c.desiredPlay
 }
 
+// ApplyRemoteState 由「一起听」同步引擎直接驱动本地播放器对齐房间权威状态（绕过 RoomInterceptor 避免回环）。
+func (c *Controller) ApplyRemoteState(target RemotePlaybackTarget) {
+	if target.Speed < 0.5 || target.Speed > 2.0 {
+		target.Speed = 1.0
+	}
+	switch target.LoopMode {
+	case LoopList, LoopOne, LoopShuffle:
+	default:
+		target.LoopMode = LoopList
+	}
+	if target.Position < 0 {
+		target.Position = 0
+	}
+	driftLimit := target.DriftLimit
+	if driftLimit <= 0 {
+		driftLimit = 2 * time.Second
+	}
+
+	c.mu.Lock()
+	changed := false
+	if !sameTrackSlice(c.queue, target.Queue) {
+		c.queue = append([]bilibili.Track(nil), target.Queue...)
+		changed = true
+	}
+	if c.loopMode != target.LoopMode {
+		c.loopMode = target.LoopMode
+		changed = true
+	}
+	if c.speed != target.Speed {
+		c.speed = target.Speed
+		if c.audioInst != nil {
+			c.audioInst.SetSpeed(target.Speed)
+		}
+		if c.videoMode != VideoOff {
+			sp := target.Speed
+			c.pendingVideoActions = append(c.pendingVideoActions, func(vp VideoInstance) {
+				vp.SetRate(sp)
+				c.videoAppliedRate = sp
+				c.videoLastRateAt = time.Now()
+			})
+		}
+		changed = true
+	}
+
+	// 房间队列清空时停止本地播放。
+	if target.Index < 0 || target.Index >= len(target.Queue) {
+		if c.index != -1 || c.current != nil || c.audioInst != nil {
+			c.index = -1
+			c.current = nil
+			c.loading = false
+			c.desiredPlay = false
+			c.lastPos = 0
+			c.stopAudioLocked()
+			c.stopVideoOverlayLocked()
+			changed = true
+		}
+		c.mu.Unlock()
+		if changed {
+			c.notify()
+		}
+		return
+	}
+
+	if c.index != target.Index {
+		c.index = target.Index
+		changed = true
+	}
+
+	wantTrack := target.Queue[target.Index]
+	sameTrack := c.current != nil && (c.current.Key() == wantTrack.Key() || (wantTrack.CID == 0 && c.current.BVID == wantTrack.BVID))
+
+	if !sameTrack {
+		c.remoteTrackStartedAt = time.Now()
+		c.mu.Unlock()
+		c.startTrack(wantTrack, target.Position, target.Playing)
+		return
+	}
+
+	// 同一首歌：如果当前正在加载，仅更新期望状态与起始位置，加载完成后自动生效。
+	if c.loading {
+		if c.desiredPlay != target.Playing {
+			c.desiredPlay = target.Playing
+			changed = true
+		}
+		if target.ForceSeek {
+			c.lastPos = target.Position
+			changed = true
+		}
+		c.mu.Unlock()
+		if changed {
+			c.notify()
+		}
+		return
+	}
+
+	// 若当前曲目在本机加载失败（例如会员受限），不要反复重试同一首，等房内切到下一首自动恢复。
+	if c.audioInst == nil {
+		c.mu.Unlock()
+		if changed {
+			c.notify()
+		}
+		return
+	}
+
+	// 同步播放/暂停态。
+	curPlaying := c.audioInst.Playing()
+	if target.Playing && !curPlaying {
+		c.desiredPlay = true
+		c.audioInst.Play()
+		if c.videoMode != VideoOff {
+			c.pendingVideoActions = append(c.pendingVideoActions, func(vp VideoInstance) { vp.Play() })
+		}
+		c.syncSystemMediaLocked()
+		changed = true
+	} else if !target.Playing && curPlaying {
+		c.desiredPlay = false
+		c.audioInst.Pause()
+		if c.videoMode != VideoOff {
+			c.pendingVideoActions = append(c.pendingVideoActions, func(vp VideoInstance) { vp.Pause() })
+		}
+		c.syncSystemMediaLocked()
+		changed = true
+	}
+
+	// 同步进度：起播缓冲 3 秒保护期内跳过常规漂移校准；仅 ForceSeek 或偏差超限时 Seek。
+	curPos := c.audioInst.Position()
+	drift := curPos - target.Position
+	if drift < 0 {
+		drift = -drift
+	}
+	inGrace := !target.ForceSeek && !c.remoteTrackStartedAt.IsZero() && time.Since(c.remoteTrackStartedAt) < 3*time.Second
+	needSeek := false
+	if target.ForceSeek && drift > 350*time.Millisecond {
+		needSeek = true
+	} else if !inGrace && drift > driftLimit {
+		needSeek = true
+	}
+	if needSeek {
+		c.lastPos = target.Position
+		c.audioInst.Seek(target.Position)
+		if c.videoMode != VideoOff {
+			pos := target.Position
+			c.pendingVideoActions = append(c.pendingVideoActions, func(vp VideoInstance) {
+				vp.Seek(pos)
+				c.videoLastSeekAt = time.Now()
+			})
+		}
+		c.syncSystemMediaLocked()
+		changed = true
+	}
+
+	c.mu.Unlock()
+	if changed {
+		c.notify()
+	}
+}
+
+func sameTrackSlice(a, b []bilibili.Track) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Key() != b[i].Key() || a[i].Title != b[i].Title {
+			return false
+		}
+	}
+	return true
+}
+
 // Play 开始或恢复播放。
 func (c *Controller) Play() {
+	c.mu.Lock()
+	ri := c.roomInterceptor
+	pos := c.currentPositionLocked()
+	c.mu.Unlock()
+	if ri != nil && ri.HandleSetPlaying(true, pos) {
+		return
+	}
 	c.mu.Lock()
 	c.desiredPlay = true
 	if c.audioInst != nil {
@@ -1362,6 +1604,13 @@ func (c *Controller) Play() {
 
 // Pause 暂停播放。
 func (c *Controller) Pause() {
+	c.mu.Lock()
+	ri := c.roomInterceptor
+	pos := c.currentPositionLocked()
+	c.mu.Unlock()
+	if ri != nil && ri.HandleSetPlaying(false, pos) {
+		return
+	}
 	c.mu.Lock()
 	c.desiredPlay = false
 	if c.audioInst != nil {
@@ -1395,6 +1644,9 @@ func (c *Controller) TogglePlayPause() {
 func (c *Controller) Seek(d time.Duration) {
 	if d < 0 {
 		d = 0
+	}
+	if ri := c.getRoomInterceptor(); ri != nil && ri.HandleSeek(d) {
+		return
 	}
 	c.mu.Lock()
 	c.lastPos = d
@@ -1454,6 +1706,9 @@ func (c *Controller) SetSpeed(s float64) {
 	if s > 2.0 {
 		s = 2.0
 	}
+	if ri := c.getRoomInterceptor(); ri != nil && ri.HandleSetSpeed(s) {
+		return
+	}
 	c.mu.Lock()
 	c.speed = s
 	if c.audioInst != nil {
@@ -1474,7 +1729,14 @@ func (c *Controller) SetSpeed(s float64) {
 // CycleLoopMode 循环切换播放模式：列表循环 → 单曲循环 → 随机播放。
 func (c *Controller) CycleLoopMode() {
 	c.mu.Lock()
-	c.loopMode = (c.loopMode + 1) % 3
+	next := (c.loopMode + 1) % 3
+	ri := c.roomInterceptor
+	c.mu.Unlock()
+	if ri != nil && ri.HandleSetLoopMode(next) {
+		return
+	}
+	c.mu.Lock()
+	c.loopMode = next
 	c.mu.Unlock()
 	c.notify()
 }
@@ -1485,6 +1747,9 @@ func (c *Controller) SetLoopMode(mode LoopMode) {
 	case LoopList, LoopOne, LoopShuffle:
 	default:
 		mode = LoopList
+	}
+	if ri := c.getRoomInterceptor(); ri != nil && ri.HandleSetLoopMode(mode) {
+		return
 	}
 	c.mu.Lock()
 	changed := c.loopMode != mode
@@ -1497,6 +1762,9 @@ func (c *Controller) SetLoopMode(mode LoopMode) {
 
 // Next 切到下一首。
 func (c *Controller) Next() {
+	if ri := c.getRoomInterceptor(); ri != nil && ri.HandleNext(false) {
+		return
+	}
 	c.mu.Lock()
 	if len(c.queue) == 0 {
 		c.mu.Unlock()
@@ -1519,6 +1787,13 @@ func (c *Controller) Next() {
 
 // Previous 切到上一首（若当前已播超过 5 秒则先回到本曲开头）。
 func (c *Controller) Previous() {
+	c.mu.Lock()
+	ri := c.roomInterceptor
+	pos := c.currentPositionLocked()
+	c.mu.Unlock()
+	if ri != nil && ri.HandlePrevious(pos) {
+		return
+	}
 	c.mu.Lock()
 	if len(c.queue) == 0 {
 		c.mu.Unlock()

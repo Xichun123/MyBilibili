@@ -271,6 +271,7 @@ func (a *App) View() {
 			a.renderAddToPlaylistModal()
 			a.renderDesktopDedupModal()
 			a.renderRenamePlaylistModal()
+			a.renderDesktopRoomModal()
 			a.renderDesktopUpdateModal()
 		})
 
@@ -288,6 +289,7 @@ func (a *App) View() {
 			ui.Show(a.mobileLoopSheetOpen, a.renderMobileLoopModeSheet)
 			ui.Show(a.mobileNewPlSheetOpen, a.renderMobileNewPlaylistSheet)
 			ui.Show(a.renamePlModalOpen, a.renderMobileRenamePlaylistSheet)
+			ui.Show(a.roomModalOpen, a.renderMobileRoomSheet)
 			// 更新提示与桌面端一致采用原生 DialogBase 居中弹窗，自行管理挂载与退场动效
 			a.renderMobileUpdateModal()
 		})
@@ -308,6 +310,7 @@ func (a *App) registerShortcuts(c *ui.Context) {
 		addPl  bool
 		dedup  bool
 		newPl  bool
+		room   bool
 	} {
 		return struct {
 			page   PageID
@@ -317,6 +320,7 @@ func (a *App) registerShortcuts(c *ui.Context) {
 			addPl  bool
 			dedup  bool
 			newPl  bool
+			room   bool
 		}{
 			page:   a.page.Get(),
 			login:  a.loginModalOpen.Get(),
@@ -325,6 +329,7 @@ func (a *App) registerShortcuts(c *ui.Context) {
 			addPl:  a.addToPlModalOpen.Get(),
 			dedup:  a.dedupModalOpen.Get(),
 			newPl:  a.mobileNewPlSheetOpen.Get(),
+			room:   a.roomModalOpen.Get(),
 		}
 	}, func(_, _ struct {
 		page   PageID
@@ -334,6 +339,7 @@ func (a *App) registerShortcuts(c *ui.Context) {
 		addPl  bool
 		dedup  bool
 		newPl  bool
+		room   bool
 	}) {
 		if a.textInputFocused.Peek() && !c.FocusTakesText() {
 			a.textInputFocused.Set(false)
@@ -421,6 +427,7 @@ func (a *App) registerShortcuts(c *ui.Context) {
 
 func (a *App) canHandleEscapeOrBack(c *ui.Context) bool {
 	if a.loginModalOpen.Get() ||
+		a.roomModalOpen.Get() ||
 		a.dedupModalOpen.Get() ||
 		a.mobileLoopSheetOpen.Get() ||
 		a.barLoopMenuOpen.Get() ||
@@ -463,6 +470,10 @@ func (a *App) canHandleEscapeOrBack(c *ui.Context) bool {
 func (a *App) handleEscapeOrBack(c *ui.Context) {
 	if a.loginModalOpen.Peek() {
 		a.CloseLoginModal()
+		return
+	}
+	if a.roomModalOpen.Peek() {
+		a.CloseRoomModal()
 		return
 	}
 	if a.dedupModalOpen.Peek() {
@@ -1380,6 +1391,9 @@ func (a *App) renderPlayerBar() {
 				// 音量图标按钮 + 竖直弹出滑块（支持滚轮直接调节）
 				a.renderVolumePopover()
 
+				// 一起听房间入口
+				a.renderDesktopRoomButton(false)
+
 				iconButtonDyn(
 					func() *ui.SVG { return iconQueue },
 					16,
@@ -1925,7 +1939,12 @@ func (a *App) renderQueueDrawer() {
 		ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).DragWindow().Children(func() {
 			ui.Text(func() string {
 				a.playerVer.Get()
-				return fmt.Sprintf("待播队列 (%d)", len(a.player.Snapshot().Queue))
+				a.roomVer.Get()
+				cnt := len(a.player.Snapshot().Queue)
+				if a.room != nil && a.room.Snapshot().Active() {
+					return fmt.Sprintf("共享队列 (%d)", cnt)
+				}
+				return fmt.Sprintf("待播队列 (%d)", cnt)
 			}).Style(
 				style.FontSize(16),
 				style.FontWeight(700),
@@ -1938,6 +1957,7 @@ func (a *App) renderQueueDrawer() {
 
 		queueItems := ui.NewMemoFunc(func() []queueRowItem {
 			a.playerVer.Get()
+			a.roomVer.Get()
 			return a.buildQueueRowItems()
 		}, slices.Equal)
 		hasQueue := ui.NewMemo(func() bool {
@@ -1991,7 +2011,7 @@ func (a *App) renderQueueDrawer() {
 							}),
 							style.SingleLine(true),
 						)
-						ui.Text(tr.Subtitle()).Style(
+						ui.Text(roomQueueSubtitle(tr.Subtitle(), it.AddedBy)).Style(
 							style.FontSize(11),
 							style.TextColor(tokTextMuted),
 							style.SingleLine(true),

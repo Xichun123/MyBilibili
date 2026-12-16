@@ -132,6 +132,7 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 				})
 
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					a.renderDesktopRoomButton(true)
 					ui.Dynamic(func() {
 						a.playerVer.Get()
 						a.cacheVer.Get()
@@ -656,6 +657,7 @@ func (a *App) renderLyricsPanel(textMain, textSub, textMuted s.Color) {
 func (a *App) renderNowPlayingQueue(pal Palette, textMain, textMuted s.Color) {
 	queueItems := ui.NewMemoFunc(func() []queueRowItem {
 		a.playerVer.Get()
+		a.roomVer.Get()
 		return a.buildQueueRowItems()
 	}, slices.Equal)
 	queueIdx := ui.NewMemo(func() int {
@@ -698,7 +700,7 @@ func (a *App) renderNowPlayingQueue(pal Palette, textMain, textMuted s.Color) {
 					}),
 					s.SingleLine(true),
 				)
-				ui.Text(tr.Subtitle()).Style(s.FontSize(12), s.TextColor(textMuted), s.SingleLine(true))
+				ui.Text(roomQueueSubtitle(tr.Subtitle(), it.AddedBy)).Style(s.FontSize(12), s.TextColor(textMuted), s.SingleLine(true))
 			})
 			ui.Text(formatSeconds(tr.Duration)).Style(s.FontSize(12), s.FontFeatures("tnum"), s.TextColor(textMuted), s.NoWrap(true))
 		})

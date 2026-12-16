@@ -245,5 +245,17 @@ test('plays a real Bilibili track, opens now-playing lyrics, switches to MV thea
 
   await screen.getByRole('button', '收起播放页').tap();
   await expect(screen.getByRole('button', '发现音乐')).toBeVisible({ timeout: 5_000 });
+
+  // 5. 验证「一起听」真实建房、模式切换与退房流程（直连 comusic.ixichun.com）
+  await screen.getByRole('button', '一起听歌').tap();
+  await expect(screen.getByRole('button', '创建并开始一起听')).toBeVisible({ timeout: 5_000 });
+  await snap(app, '10-room-lobby-dark');
+  await screen.getByRole('button', '创建并开始一起听').tap();
+  await expect(screen.getByRole('button', '复制邀请口令')).toBeVisible({ timeout: 10_000 });
+  await expect(screen.getByText(/在线成员 \(1\//)).toBeVisible({ timeout: 5_000 });
+  await snap(app, '11-room-active-dark');
+  await screen.getByRole('button', '退出房间').tap();
+  await expect(screen.getByRole('button', '创建并开始一起听')).toBeVisible({ timeout: 5_000 });
+  await screen.getByRole('button', '关闭').tap();
 });
 });
