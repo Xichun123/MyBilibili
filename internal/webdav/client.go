@@ -66,6 +66,11 @@ func NewClient(cfg library.WebDAVConfig) (*Client, error) {
 			if len(via) >= 5 {
 				return errors.New("重定向次数过多")
 			}
+			// 跨主机重定向时显式剥离 Basic Auth（避免被 Go 的同域自动复制带到其它主机）
+			if len(via) > 0 && req.URL.Host != via[0].URL.Host {
+				req.Header.Del("Authorization")
+				return nil
+			}
 			// 同主机重定向时保留 Basic Auth（常见于目录斜杠规范化重定向）
 			if len(via) > 0 && req.URL.Host == via[0].URL.Host {
 				if auth := via[0].Header.Get("Authorization"); auth != "" {
@@ -314,6 +319,18 @@ func (c *Client) uploadConditional(ctx context.Context, payload library.SyncPayl
 	}
 	// 部分非标准 WebDAV 后端不支持 If-Match / If-None-Match 而返回 400/501，自动降级为普通 PUT 一次
 	if hasCond && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusNotImplemented) {
+		// 降级前先核对远端 ETag：若期间已被其他设备改写（或条件不满足），必须返回冲突，
+		// 不能无条件 PUT 静默覆盖。仅当远端仍与条件一致时才允许降级写入。
+		_, found, remoteETag, err := c.downloadWithETag(ctx)
+		if err != nil {
+			return err
+		}
+		if ifNoneMatch && found {
+			return errPreconditionFailed
+		}
+		if !ifNoneMatch && ifMatch != "" && (!found || strings.TrimSpace(remoteETag) != strings.TrimSpace(ifMatch)) {
+			return errPreconditionFailed
+		}
 		resp2, err := doPut(false)
 		if err != nil {
 			return fmt.Errorf("上传云端备份失败：%w", err)
