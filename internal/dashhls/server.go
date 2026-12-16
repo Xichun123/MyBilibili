@@ -61,6 +61,33 @@ type audioStream struct {
 	contentType string
 	modTime     time.Time
 	closed      bool
+	// active 记录正在处理中的 HTTP 请求数（handleAudioRequest 进出各增减一次）。
+	// close() 被调用时若仍有在途请求，先标记 closing 并等它们全部结束后再关闭底层流，
+	// 避免在途 Range 请求被截断。
+	active  int
+	closing bool
+}
+
+// acquire 表示一个 HTTP 请求开始使用该流；已关闭或正在关闭时返回 false。
+func (a *audioStream) acquire() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.closing {
+		return false
+	}
+	a.active++
+	return true
+}
+
+// release 表示一个 HTTP 请求结束使用该流；若流正在等待关闭且已无在途请求，则释放底层流。
+func (a *audioStream) release() {
+	a.mu.Lock()
+	a.active--
+	shouldClose := a.closing && a.active == 0
+	a.mu.Unlock()
+	if shouldClose {
+		a.closeUnderlying()
+	}
 }
 
 func (a *audioStream) ReadAt(p []byte, off int64) (int, error) {
@@ -77,11 +104,26 @@ func (a *audioStream) ReadAt(p []byte, off int64) (int, error) {
 
 func (a *audioStream) close() {
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	if a.closed || a.closing {
+		a.mu.Unlock()
+		return
+	}
+	a.closing = true
+	shouldClose := a.active == 0
+	a.mu.Unlock()
+	if shouldClose {
+		a.closeUnderlying()
+	}
+}
+
+func (a *audioStream) closeUnderlying() {
+	a.mu.Lock()
 	if a.closed {
+		a.mu.Unlock()
 		return
 	}
 	a.closed = true
+	a.mu.Unlock()
 	if c, ok := a.rs.(io.Closer); ok {
 		_ = c.Close()
 	}
@@ -152,6 +194,8 @@ func (s *Server) Close() error {
 	for _, st := range streams {
 		st.close()
 	}
+	// 先强制关闭所有活动连接（解除慢客户端写阻塞），再优雅收尾；避免 Shutdown 卡满超时。
+	_ = s.httpServer.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	return s.httpServer.Shutdown(ctx)
@@ -217,6 +261,11 @@ func (s *Server) handleAudioRequest(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if !st.acquire() {
+		http.Error(w, "stream closed", http.StatusGone)
+		return
+	}
+	defer st.release()
 	w.Header().Set("Content-Type", st.contentType)
 	w.Header().Set("Accept-Ranges", "bytes")
 	sr := io.NewSectionReader(st, 0, st.size)
