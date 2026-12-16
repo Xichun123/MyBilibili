@@ -2,13 +2,23 @@ package bilibili
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
 
 func TestSignWBIWithKey(t *testing.T) {
 	imgKey := "7cd084941338484aae1ad9425b84077c"
@@ -67,18 +77,88 @@ func TestCleanSearchTitleAndExtractBVID(t *testing.T) {
 }
 
 func TestResolveShortLinkRedirectAndMergeSearchTracks(t *testing.T) {
+	var evilHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "https://www.bilibili.com/video/BV1GJ411x7h7/?vd_source=test", http.StatusFound)
+		switch r.URL.Path {
+		case "/ok":
+			http.Redirect(w, r, "https://www.bilibili.com/video/BV1GJ411x7h7/?vd_source=test", http.StatusFound)
+		case "/hop1":
+			http.Redirect(w, r, "https://m.bilibili.com/hop2", http.StatusFound)
+		case "/hop2":
+			http.Redirect(w, r, "https://www.bilibili.com/video/av170001?p=1", http.StatusFound)
+		case "/evil":
+			http.Redirect(w, r, "https://evil.example.com/video/BV1GJ411x7h7", http.StatusFound)
+		case "/loopback":
+			http.Redirect(w, r, "http://127.0.0.1:18080/internal", http.StatusFound)
+		case "/downgrade":
+			http.Redirect(w, r, "http://www.bilibili.com/video/BV1GJ411x7h7", http.StatusFound)
+		case "/slowhop":
+			http.Redirect(w, r, "https://b23.tv/stall", http.StatusFound)
+		case "/stall":
+			<-r.Context().Done()
+		default:
+			if r.Header.Get("X-Test-Original-Host") != "" && !strings.HasSuffix(r.Header.Get("X-Test-Original-Host"), "bilibili.com") && r.Header.Get("X-Test-Original-Host") != "b23.tv" {
+				evilHits.Add(1)
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}
 	}))
 	defer srv.Close()
+	srvURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	c := NewClient()
-	gotURL, err := c.resolveShortLinkURL(context.Background(), srv.URL)
+	var seenSchemes []string
+	var seenMu sync.Mutex
+	c.httpClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		seenMu.Lock()
+		seenSchemes = append(seenSchemes, req.URL.Scheme+"://"+req.URL.Host+req.URL.Path)
+		seenMu.Unlock()
+		if req.URL.Host == "evil.example.com" || req.URL.Host == "127.0.0.1:18080" || req.URL.Scheme != "https" {
+			evilHits.Add(1)
+		}
+		cloned := req.Clone(req.Context())
+		cloned.Header.Set("X-Test-Original-Host", req.URL.Host)
+		cloned.URL.Scheme = srvURL.Scheme
+		cloned.URL.Host = srvURL.Host
+		return srv.Client().Transport.RoundTrip(cloned)
+	})
+
+	// 1. Plain http:// short link must upgrade to https:// before sending request.
+	if extracted := ExtractShortLink("分享 http://b23.tv/ok"); extracted != "https://b23.tv/ok" {
+		t.Fatalf("ExtractShortLink should upgrade http to https, got %q", extracted)
+	}
+	gotURL, err := c.resolveShortLinkURL(context.Background(), "http://b23.tv/ok")
 	if err != nil {
-		t.Fatalf("resolveShortLinkURL: %v", err)
+		t.Fatalf("resolveShortLinkURL ok: %v", err)
 	}
 	if bv := ExtractBVID(gotURL); bv != "BV1GJ411x7h7" {
 		t.Fatalf("expected redirected BVID BV1GJ411x7h7, got url=%q bv=%q", gotURL, bv)
+	}
+
+	// 2. Multi-hop within Bilibili whitelist resolves cleanly.
+	bvFromHop, err := c.ResolveBVID(context.Background(), "https://b23.tv/hop1")
+	if err != nil || bvFromHop != "BV17x411w7KC" {
+		t.Fatalf("ResolveBVID multi-hop av170001 got bv=%q err=%v", bvFromHop, err)
+	}
+
+	// 3. External domain, loopback, and http downgrade redirects must be blocked without making requests.
+	for _, bad := range []string{"https://b23.tv/evil", "https://b23.tv/loopback", "https://b23.tv/downgrade", "https://evil.example.com/x", "http://127.0.0.1:9999/x"} {
+		if got, err := c.resolveShortLinkURL(context.Background(), bad); err == nil {
+			t.Fatalf("expected error for disallowed target %q, got %q", bad, got)
+		}
+	}
+	if evilHits.Load() != 0 {
+		t.Fatalf("disallowed host or non-https request was sent (%d hits); seen=%v", evilHits.Load(), seenSchemes)
+	}
+
+	// 4. Context cancel after intermediate non-video hop must return error, not swallow it.
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	if got, err := c.resolveShortLinkURL(cancelCtx, "https://b23.tv/slowhop"); err == nil {
+		t.Fatalf("expected timeout error on canceled multi-hop without BV/AV, got %q", got)
 	}
 
 	merged := mergeSearchTracks(
@@ -88,6 +168,121 @@ func TestResolveShortLinkRedirectAndMergeSearchTracks(t *testing.T) {
 	)
 	if len(merged) != 3 || merged[0].BVID != "BV1USER00001" || merged[1].BVID != "BV1MAIN00002" || merged[2].BVID != "BV1EXTRA0003" {
 		t.Fatalf("unexpected merged tracks order/dedup: %+v", merged)
+	}
+}
+
+func TestAidToBVIDAndSearchPolicies(t *testing.T) {
+	// 1. Local av -> BV conversion matches known Bilibili videos without network calls.
+	cOffline := NewClient()
+	cOffline.httpClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		t.Fatalf("unexpected network call for local av->BV conversion: %s", req.URL)
+		return nil, errors.New("unexpected network")
+	})
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{"av170001", "BV17x411w7KC"},
+		{"av2", "BV1xx411c7mD"},
+	} {
+		got, err := cOffline.ResolveBVID(context.Background(), tc.input)
+		if err != nil || got != tc.want {
+			t.Fatalf("ResolveBVID(%q) got (%q, %v), want %q", tc.input, got, err, tc.want)
+		}
+	}
+
+	// 2. Search policies: 0-result WBI skips non-WBI fallback, -352/-412 wrap ErrRiskControl,
+	//    all/v2 wait is capped, and bili_user only pins when UP name matches keyword.
+	var nonWBICalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/x/frontend/finger/spi":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"b_3":"B3","b_4":"B4"}}`))
+		case "/bapis/bilibili.api.ticket.v1.Ticket/GenWebTicket":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"ticket":"TK","ttl":259200,"nav":{"img":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}`))
+		case "/x/web-interface/nav":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"isLogin":false,"wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}`))
+		case "/x/web-interface/search/type":
+			nonWBICalls.Add(1)
+			kw := r.URL.Query().Get("keyword")
+			if kw == "risk352" {
+				_, _ = w.Write([]byte(`{"code":-352,"message":"risk"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"code":0,"data":{"numResults":0,"numPages":0,"result":[]}}`))
+		case "/x/web-interface/wbi/search/type":
+			kw := r.URL.Query().Get("keyword")
+			switch kw {
+			case "zeroresult":
+				_, _ = w.Write([]byte(`{"code":0,"data":{"numResults":0,"numPages":0,"result":[]}}`))
+			case "risk352":
+				_, _ = w.Write([]byte(`{"code":-352,"message":"risk"}`))
+			case "slowallv2":
+				_, _ = w.Write([]byte(`{"code":0,"data":{"numResults":1,"numPages":1,"result":[{"bvid":"BV1FAST00001","title":"快结果","author":"UP","duration":"03:00"}]}}`))
+			default:
+				_, _ = w.Write([]byte(`{"code":0,"data":{"numResults":1,"numPages":1,"result":[{"bvid":"BV1SONG00001","title":"晴天 周杰伦","author":"音乐台","duration":"04:29"}]}}`))
+			}
+		case "/x/web-interface/wbi/search/all/v2":
+			kw := r.URL.Query().Get("keyword")
+			switch kw {
+			case "slowallv2":
+				select {
+				case <-time.After(3 * time.Second):
+				case <-r.Context().Done():
+				}
+				return
+			case "晴天 周杰伦":
+				_, _ = w.Write([]byte(`{"code":0,"data":{"result":[
+					{"result_type":"bili_user","data":[{"mid":999,"uname":"晴天小粉丝","res":[{"bvid":"BV1UNREL0001","title":"无关日常vlog","duration":"02:00"}]}]}
+				]}}`))
+			default:
+				_, _ = w.Write([]byte(`{"code":0,"data":{"result":[]}}`))
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	srvURL, _ := url.Parse(srv.URL)
+
+	c := NewClient()
+	c.httpClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		cloned := req.Clone(req.Context())
+		cloned.URL.Scheme = srvURL.Scheme
+		cloned.URL.Host = srvURL.Host
+		return srv.Client().Transport.RoundTrip(cloned)
+	})
+
+	// Clean 0-result WBI response must not trigger non-WBI fallback.
+	page0, err := c.SearchVideosPage(context.Background(), "zeroresult", 1, SearchOrderClick)
+	if err != nil || len(page0.Tracks) != 0 {
+		t.Fatalf("expected clean empty page, got (%+v, %v)", page0, err)
+	}
+	if nonWBICalls.Load() != 0 {
+		t.Fatalf("expected 0 non-WBI fallback calls on clean 0-result WBI response, got %d", nonWBICalls.Load())
+	}
+
+	// -352 business code must wrap ErrRiskControl.
+	if _, err := c.SearchVideosPage(context.Background(), "risk352", 1, SearchOrderClick); !errors.Is(err, ErrRiskControl) {
+		t.Fatalf("expected ErrRiskControl for -352, got %v", err)
+	}
+
+	// Slow all/v2 must not block page 1 for 3-4s when search/type already returned.
+	start := time.Now()
+	pFast, err := c.SearchVideosPage(context.Background(), "slowallv2", 1, SearchOrderDefault)
+	elapsed := time.Since(start)
+	if err != nil || len(pFast.Tracks) != 1 || pFast.Tracks[0].BVID != "BV1FAST00001" {
+		t.Fatalf("slowallv2 unexpected result: (%+v, %v)", pFast, err)
+	}
+	if elapsed >= 1500*time.Millisecond {
+		t.Fatalf("SearchVideosPage waited too long for slow all/v2: %v", elapsed)
+	}
+
+	// Unrelated bili_user must not hijack top of song search results.
+	pSong, err := c.SearchVideosPage(context.Background(), "晴天 周杰伦", 1, SearchOrderDefault)
+	if err != nil || len(pSong.Tracks) == 0 || pSong.Tracks[0].BVID != "BV1SONG00001" {
+		t.Fatalf("unrelated bili_user should not pin ahead of primary song result, got %+v (err=%v)", pSong.Tracks, err)
 	}
 }
 

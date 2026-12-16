@@ -28,15 +28,16 @@ var (
 	ErrNotLoggedIn = errors.New("bilibili: not logged in")
 	ErrRiskControl = errors.New("bilibili: risk control triggered")
 	ErrNoAudio     = errors.New("bilibili: no playable audio stream found")
+	ErrNoVideoID   = errors.New("bilibili: no video id found in input")
 )
 
 var (
-	reHTMLTags    = regexp.MustCompile(`<[^>]+>`)
-	reBVID        = regexp.MustCompile(`BV[0-9A-Za-z]{10}`)
-	reAVIDExact   = regexp.MustCompile(`(?i)^av(\d+)$`)
-	reAVIDInURL   = regexp.MustCompile(`(?i)(?:bilibili\.com/video/|b23\.tv/)av(\d+)`)
-	reShortLink   = regexp.MustCompile(`https?://(?:b23\.tv|bili2233\.cn)/[0-9A-Za-z_-]+`)
-	reAnyHTTPURL  = regexp.MustCompile(`https?://\S+`)
+	reHTMLTags   = regexp.MustCompile(`<[^>]+>`)
+	reBVID       = regexp.MustCompile(`BV[0-9A-Za-z]{10}`)
+	reAVIDExact  = regexp.MustCompile(`(?i)^av(\d+)$`)
+	reAVIDInURL  = regexp.MustCompile(`(?i)(?:bilibili\.com/video/|b23\.tv/)av(\d+)`)
+	reShortLink  = regexp.MustCompile(`(?i)https?://(?:b23\.tv|bili2233\.cn)/[0-9A-Za-z_-]+`)
+	reAnyHTTPURL = regexp.MustCompile(`https?://\S+`)
 )
 
 // Client 封装全部 B 站 Web API 调用、登录态与风控预热。
@@ -470,9 +471,64 @@ func ExtractAVID(input string) int64 {
 	return aid
 }
 
-// ExtractShortLink 从用户输入或 B 站 App 分享文案中提取 b23.tv / bili2233.cn 短链。
+// ExtractShortLink 从用户输入或 B 站 App 分享文案中提取 b23.tv / bili2233.cn 短链，并统一升为 https。
 func ExtractShortLink(input string) string {
-	return reShortLink.FindString(strings.TrimSpace(input))
+	matched := reShortLink.FindString(strings.TrimSpace(input))
+	if matched == "" {
+		return ""
+	}
+	return upgradeToHTTPS(matched)
+}
+
+func upgradeToHTTPS(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if len(raw) >= 7 && strings.EqualFold(raw[:7], "http://") {
+		return "https://" + raw[7:]
+	}
+	return raw
+}
+
+func isAllowedShortLinkHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	switch h {
+	case "b23.tv", "bili2233.cn", "bilibili.com", "acg.tv":
+		return true
+	}
+	return strings.HasSuffix(h, ".bilibili.com")
+}
+
+func isAllowedShortLinkURL(u *url.URL) bool {
+	if u == nil || !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		return false
+	}
+	return isAllowedShortLinkHost(u.Hostname())
+}
+
+const (
+	bvXORCode  uint64 = 23442827791579
+	bvMaxAID   uint64 = 1 << 51
+	bvAlphabet        = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
+)
+
+func aidToBVID(aid int64) (string, bool) {
+	if aid <= 0 || uint64(aid) >= bvMaxAID {
+		return "", false
+	}
+	buf := []byte{'B', 'V', '1', '0', '0', '0', '0', '0', '0', '0', '0', '0'}
+	tmp := (bvMaxAID | uint64(aid)) ^ bvXORCode
+	for idx := len(buf) - 1; idx >= 3 && tmp > 0; idx-- {
+		buf[idx] = bvAlphabet[tmp%58]
+		tmp /= 58
+	}
+	if tmp != 0 {
+		return "", false
+	}
+	buf[3], buf[9] = buf[9], buf[3]
+	buf[4], buf[7] = buf[7], buf[4]
+	return string(buf), true
 }
 
 // HasResolvableVideoLink 判断输入是否包含 BV 号、av 号或 B 站短链，可直接解析为视频。
@@ -509,17 +565,33 @@ func (c *Client) ResolveBVID(ctx context.Context, input string) (string, error) 
 	}
 
 	if aid > 0 {
+		if bv, ok := aidToBVID(aid); ok {
+			return bv, nil
+		}
 		return c.bvidByAID(ctx, aid)
 	}
-	return "", fmt.Errorf("bilibili: no video id found in input")
+	return "", ErrNoVideoID
 }
 
 func (c *Client) resolveShortLinkURL(ctx context.Context, shortURL string) (string, error) {
-	var foundURL string
+	shortURL = upgradeToHTTPS(shortURL)
+	initialURL, err := url.Parse(shortURL)
+	if err != nil || !isAllowedShortLinkURL(initialURL) {
+		return "", fmt.Errorf("bilibili: disallowed short link url")
+	}
+
+	var (
+		foundURL string
+		blocked  bool
+	)
 	redirectClient := &http.Client{
 		Transport: c.httpClient.Transport,
 		Timeout:   10 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if !isAllowedShortLinkURL(req.URL) {
+				blocked = true
+				return http.ErrUseLastResponse
+			}
 			u := req.URL.String()
 			foundURL = u
 			if ExtractBVID(u) != "" || ExtractAVID(u) > 0 {
@@ -532,14 +604,14 @@ func (c *Client) resolveShortLinkURL(ctx context.Context, shortURL string) (stri
 		},
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, shortURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, initialURL.String(), nil)
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("User-Agent", DefaultUserAgent)
 	resp, err := redirectClient.Do(req)
 	if err != nil {
-		if foundURL != "" {
+		if ExtractBVID(foundURL) != "" || ExtractAVID(foundURL) > 0 {
 			return foundURL, nil
 		}
 		return "", err
@@ -547,12 +619,22 @@ func (c *Client) resolveShortLinkURL(ctx context.Context, shortURL string) (stri
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 
+	if blocked {
+		return "", fmt.Errorf("bilibili: short link redirected to disallowed target")
+	}
 	if loc := resp.Header.Get("Location"); loc != "" {
-		if ExtractBVID(loc) != "" || ExtractAVID(loc) > 0 {
-			return loc, nil
+		base := initialURL
+		if resp.Request != nil && resp.Request.URL != nil {
+			base = resp.Request.URL
 		}
-		if foundURL == "" {
-			foundURL = loc
+		if locURL, pErr := base.Parse(loc); pErr == nil && isAllowedShortLinkURL(locURL) {
+			resolved := locURL.String()
+			if ExtractBVID(resolved) != "" || ExtractAVID(resolved) > 0 {
+				return resolved, nil
+			}
+			if foundURL == "" {
+				foundURL = resolved
+			}
 		}
 	}
 	if foundURL != "" {
@@ -561,11 +643,10 @@ func (c *Client) resolveShortLinkURL(ctx context.Context, shortURL string) (stri
 	if resp.Request != nil && resp.Request.URL != nil {
 		return resp.Request.URL.String(), nil
 	}
-	return shortURL, nil
+	return initialURL.String(), nil
 }
 
 func (c *Client) bvidByAID(ctx context.Context, aid int64) (string, error) {
-	_ = c.EnsureGuestIdentity(ctx)
 	var resp struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
@@ -573,11 +654,16 @@ func (c *Client) bvidByAID(ctx context.Context, aid int64) (string, error) {
 			BVID string `json:"bvid"`
 		} `json:"data"`
 	}
-	endpoint := "https://api.bilibili.com/x/web-interface/view?aid=" + strconv.FormatInt(aid, 10)
-	if err := c.getJSON(ctx, endpoint, &resp); err != nil {
+	params := map[string]string{
+		"aid": strconv.FormatInt(aid, 10),
+	}
+	if err := c.getWBIJSON(ctx, "https://api.bilibili.com/x/web-interface/wbi/view", params, &resp); err != nil {
 		return "", err
 	}
 	if resp.Code != 0 || resp.Data.BVID == "" {
+		if resp.Code == -352 || resp.Code == -412 {
+			return "", fmt.Errorf("%w: resolve av%d failed (code=%d %s)", ErrRiskControl, aid, resp.Code, resp.Message)
+		}
 		return "", fmt.Errorf("bilibili: resolve av%d failed (code=%d %s)", aid, resp.Code, resp.Message)
 	}
 	return resp.Data.BVID, nil
@@ -786,12 +872,16 @@ func (c *Client) SearchVideosPage(ctx context.Context, keyword string, page int,
 		userTracks  []Track
 		videoTracks []Track
 	}
-	var allCh chan allV2Result
+	var (
+		allCh     chan allV2Result
+		allCancel context.CancelFunc
+	)
 	if page == 1 && orderParam == "totalrank" {
+		var allCtx context.Context
+		allCtx, allCancel = context.WithTimeout(ctx, 2500*time.Millisecond)
+		defer allCancel()
 		allCh = make(chan allV2Result, 1)
 		go func() {
-			allCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-			defer cancel()
 			type allResp struct {
 				Code int `json:"code"`
 				Data struct {
@@ -804,20 +894,25 @@ func (c *Client) SearchVideosPage(ctx context.Context, keyword string, page int,
 			}
 			var out allResp
 			ok := false
+			wbiCleanEmpty := false
 			if wbiQ, err := c.signWBI(allCtx, map[string]string{
 				"keyword": keyword,
 				"page":    "1",
 			}, false); err == nil {
-				if err := doSearchGet(allCtx, "https://api.bilibili.com/x/web-interface/wbi/search/all/v2?"+wbiQ, &out); err == nil && out.Code == 0 && len(out.Data.Result) > 0 {
-					ok = true
+				if err := doSearchGet(allCtx, "https://api.bilibili.com/x/web-interface/wbi/search/all/v2?"+wbiQ, &out); err == nil && out.Code == 0 && out.Data.VVoucher == "" {
+					if len(out.Data.Result) > 0 {
+						ok = true
+					} else {
+						wbiCleanEmpty = true
+					}
 				}
 			}
-			if !ok {
+			if !ok && !wbiCleanEmpty {
 				q := url.Values{}
 				q.Set("keyword", keyword)
 				q.Set("page", "1")
 				var out2 allResp
-				if err := doSearchGet(allCtx, "https://api.bilibili.com/x/web-interface/search/all/v2?"+q.Encode(), &out2); err == nil && out2.Code == 0 && len(out2.Data.Result) > 0 {
+				if err := doSearchGet(allCtx, "https://api.bilibili.com/x/web-interface/search/all/v2?"+q.Encode(), &out2); err == nil && out2.Code == 0 && out2.Data.VVoucher == "" && len(out2.Data.Result) > 0 {
 					out = out2
 					ok = true
 				}
@@ -837,11 +932,13 @@ func (c *Client) SearchVideosPage(ctx context.Context, keyword string, page int,
 						Res   []searchVideoItem `json:"res"`
 					}
 					if json.Unmarshal(blk.Data, &users) == nil && len(users) > 0 {
-						// 仅取综合搜索顶部首位匹配 UP 主的最新投稿，与官网 UP 主卡片保持一致。
+						// 仅在关键词精确匹配首位 UP 主昵称时置顶其最新投稿，避免搜歌名被无关 UP 动态顶掉。
 						top := users[0]
-						for _, item := range top.Res {
-							if tr, valid := item.toTrack(top.Uname, top.MID, "搜索 · UP主"); valid {
-								res.userTracks = append(res.userTracks, tr)
+						if strings.EqualFold(strings.TrimSpace(top.Uname), keyword) {
+							for _, item := range top.Res {
+								if tr, valid := item.toTrack(top.Uname, top.MID, "搜索 · UP主"); valid {
+									res.userTracks = append(res.userTracks, tr)
+								}
 							}
 						}
 					}
@@ -860,23 +957,18 @@ func (c *Client) SearchVideosPage(ctx context.Context, keyword string, page int,
 		}()
 	}
 
-	// 优先走官网同款 WBI search/type；若遇到 -352 刷新一次 WBI key 重试；仍受阻则自动回退非 WBI 版。
+	// 优先走官网同款 WBI search/type；若遇到 -352 刷新一次 WBI key 重试；仅在出错、非 0 状态码或触发风控凭证时回退非 WBI 版。
 	resp, err := fetchSearchType(true, false)
 	if err == nil && resp.Code == -352 {
 		if respRetry, errRetry := fetchSearchType(true, true); errRetry == nil {
 			resp = respRetry
 		}
 	}
-	if err != nil || resp.Code != 0 || resp.Data.VVoucher != "" || len(resp.Data.Result) == 0 {
-		if resp2, err2 := fetchSearchType(false, false); err2 == nil && resp2.Code == 0 && len(resp2.Data.Result) > 0 {
+	if err != nil || resp == nil || resp.Code != 0 || resp.Data.VVoucher != "" {
+		if resp2, err2 := fetchSearchType(false, false); err2 == nil && resp2.Code == 0 && resp2.Data.VVoucher == "" {
 			resp = resp2
 			err = nil
 		}
-	}
-
-	var extra allV2Result
-	if allCh != nil {
-		extra = <-allCh
 	}
 
 	var primaryTracks []Track
@@ -889,12 +981,36 @@ func (c *Client) SearchVideosPage(ctx context.Context, keyword string, page int,
 		}
 	}
 
+	var extra allV2Result
+	if allCh != nil {
+		if len(primaryTracks) > 0 {
+			timer := time.NewTimer(600 * time.Millisecond)
+			select {
+			case extra = <-allCh:
+			case <-timer.C:
+				allCancel()
+			case <-ctx.Done():
+				allCancel()
+			}
+			timer.Stop()
+		} else {
+			select {
+			case extra = <-allCh:
+			case <-ctx.Done():
+				allCancel()
+			}
+		}
+	}
+
 	merged := mergeSearchTracks(extra.userTracks, primaryTracks, extra.videoTracks)
 	if len(merged) == 0 {
 		if err != nil {
 			return SearchPage{}, err
 		}
 		if resp != nil && resp.Code != 0 {
+			if resp.Code == -352 || resp.Code == -412 {
+				return SearchPage{}, fmt.Errorf("%w: search failed (code=%d %s)", ErrRiskControl, resp.Code, resp.Message)
+			}
 			return SearchPage{}, fmt.Errorf("bilibili: search failed (code=%d %s)", resp.Code, resp.Message)
 		}
 		if resp != nil && resp.Data.VVoucher != "" {
