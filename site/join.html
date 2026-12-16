@@ -23,7 +23,7 @@
   <header class="site-header is-scrolled" id="site-header">
     <div class="container header-inner">
       <a class="brand" href="/">
-        <img src="/assets/icon.png" alt="MyBilibili" width="30" height="30">
+        <img src="/assets/icon.png" alt="MyBilibili" width="32" height="32">
         <span>MyBilibili</span>
       </a>
       <nav class="header-nav" aria-label="快捷导航">
@@ -43,18 +43,24 @@
   <main class="join-main">
     <section class="join-surface" aria-labelledby="join-heading">
       <div class="join-brand-row">
-        <img src="/assets/icon.png" alt="MyBilibili" width="44" height="44">
+        <img src="/assets/icon.png" alt="MyBilibili" width="46" height="46">
         <div>
           <h1 class="join-title" id="join-heading">加入一起听房间</h1>
           <p class="join-subtitle" id="join-subtitle">与好友同步听歌，共享待播队列。</p>
         </div>
       </div>
 
-      <!-- 有有效房间号时的即刻加入态 -->
       <div id="join-ready-view" hidden>
         <div class="room-code-display">
           <div class="room-code-label">房间号</div>
-          <div class="room-code-value" id="join-code-value">------</div>
+          <div class="room-code-slots" id="join-code-value" aria-label="房间号">
+            <span class="room-code-slot">-</span>
+            <span class="room-code-slot">-</span>
+            <span class="room-code-slot">-</span>
+            <span class="room-code-slot">-</span>
+            <span class="room-code-slot">-</span>
+            <span class="room-code-slot">-</span>
+          </div>
           <div class="room-track-line" id="join-track-line" hidden></div>
         </div>
 
@@ -69,7 +75,6 @@
         </div>
       </div>
 
-      <!-- 未携带房间号时的输入态 -->
       <form class="join-manual-form" id="join-manual-form" hidden novalidate>
         <label class="quick-join-label" for="join-manual-input">输入 6 位房间号或粘贴好友发来的邀请口令</label>
         <input class="text-input tnum" id="join-manual-input" type="text" autocomplete="off" spellcheck="false" placeholder="例如：A7K9P2">

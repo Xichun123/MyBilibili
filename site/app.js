@@ -206,7 +206,13 @@
         if (nextStored) localStorage.setItem("color-scheme", nextStored);
         else localStorage.removeItem("color-scheme");
       } catch (_) {}
+      document.documentElement.classList.add("is-theme-switching");
       applyScheme(nextStored);
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () {
+          document.documentElement.classList.remove("is-theme-switching");
+        });
+      });
     });
 
     if (lightMQ && lightMQ.addEventListener) {
@@ -256,12 +262,8 @@
 
   function initHeroStage() {
     var tabs = document.querySelectorAll("[data-stage]");
-    var frame = document.querySelector(".stage-frame");
     if (!tabs.length) return;
     function select(name) {
-      if (frame) {
-        frame.classList.toggle("is-phones", name !== "desktop");
-      }
       tabs.forEach(function (tab) {
         var active = tab.getAttribute("data-stage") === name;
         tab.setAttribute("aria-selected", active ? "true" : "false");
@@ -557,7 +559,16 @@
       activeCode = code;
       if (manualForm) manualForm.hidden = true;
       if (readyView) readyView.hidden = false;
-      if (codeValueEl) codeValueEl.textContent = code;
+      if (codeValueEl) {
+        codeValueEl.setAttribute("aria-label", "房间号 " + code);
+        codeValueEl.innerHTML = "";
+        for (var i = 0; i < code.length; i++) {
+          var slot = document.createElement("span");
+          slot.className = "room-code-slot";
+          slot.textContent = code.charAt(i);
+          codeValueEl.appendChild(slot);
+        }
+      }
       if (subtitleEl) subtitleEl.textContent = "好友邀请你一起听歌，打开客户端即可同步队列与进度。";
       if (trackLineEl) {
         if (trackTitle) {

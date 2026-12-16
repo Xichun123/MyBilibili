@@ -27,7 +27,7 @@
   <header class="site-header" id="site-header">
     <div class="container header-inner">
       <a class="brand" href="/">
-        <img src="/assets/icon.png" alt="MyBilibili" width="30" height="30">
+        <img src="/assets/icon.png" alt="MyBilibili" width="32" height="32">
         <span>MyBilibili</span>
       </a>
       <nav class="header-nav" aria-label="主导航">
@@ -69,51 +69,76 @@
         </div>
 
         <div class="stage-section">
-          <div class="stage-controls">
-            <div class="segmented" role="tablist" aria-label="界面预览切换">
-              <button class="segmented-item" type="button" role="tab" id="stage-tab-desktop" aria-selected="true" tabindex="0" data-stage="desktop" data-panel="stage-panel-desktop">桌面沉浸歌词</button>
-              <button class="segmented-item" type="button" role="tab" id="stage-tab-mv" aria-selected="false" tabindex="-1" data-stage="mv" data-panel="stage-panel-mv">手机 MV 与歌词</button>
-              <button class="segmented-item" type="button" role="tab" id="stage-tab-room" aria-selected="false" tabindex="-1" data-stage="room" data-panel="stage-panel-room">一起听与发现</button>
-            </div>
-          </div>
-
-          <div class="stage-frame">
-            <div class="stage-panel is-active" id="stage-panel-desktop" role="tabpanel" aria-labelledby="stage-tab-desktop">
-              <img class="stage-desktop-img" src="/assets/desk-nowplaying.webp" alt="MyBilibili 桌面端全屏播放与同步歌词界面" width="1920" height="1093" fetchpriority="high">
+          <div class="stage-aura">
+            <div class="stage-panel is-active" id="stage-panel-overview" role="tabpanel" aria-labelledby="stage-tab-overview">
+              <div class="hero-composite">
+                <div class="mac-chassis">
+                  <div class="mac-screen">
+                    <img class="stage-desktop-img" src="/assets/desk-nowplaying.webp" alt="MyBilibili 桌面端全屏播放与同步歌词界面" width="1920" height="1093" fetchpriority="high">
+                  </div>
+                </div>
+                <div class="hero-floating-phone" aria-hidden="true">
+                  <div class="phone-chassis">
+                    <div class="phone-screen">
+                      <img src="/assets/mob-mv.webp" alt="" width="720" height="1475" fetchpriority="high">
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div class="stage-panel" id="stage-panel-mv" role="tabpanel" aria-labelledby="stage-tab-mv" hidden>
-              <div class="stage-phones-duo">
-                <div class="stage-phone-card">
-                  <div class="phone-shell">
-                    <img src="/assets/mob-mv.webp" alt="MyBilibili 移动端内嵌原视频 MV 播放画面" width="720" height="1475" fetchpriority="low" loading="lazy">
+              <div class="studio-box">
+                <div class="studio-box-inner">
+                  <div class="studio-phone-item">
+                    <div class="phone-chassis">
+                      <div class="phone-screen">
+                        <img src="/assets/mob-mv.webp" alt="MyBilibili 移动端内嵌原视频 MV 播放画面" width="720" height="1475" fetchpriority="low" loading="lazy">
+                      </div>
+                    </div>
+                    <span class="studio-caption">一键切换原视频 MV</span>
                   </div>
-                  <span class="stage-caption">一键切换原视频 MV</span>
-                </div>
-                <div class="stage-phone-card">
-                  <div class="phone-shell">
-                    <img src="/assets/mob-lyrics.webp" alt="MyBilibili 移动端多源滚动歌词与时间轴微调界面" width="720" height="1475" fetchpriority="low" loading="lazy">
+                  <div class="studio-phone-item">
+                    <div class="phone-chassis">
+                      <div class="phone-screen">
+                        <img src="/assets/mob-lyrics.webp" alt="MyBilibili 移动端多源滚动歌词与时间轴微调界面" width="720" height="1475" fetchpriority="low" loading="lazy">
+                      </div>
+                    </div>
+                    <span class="studio-caption">多源歌词与时间轴微调</span>
                   </div>
-                  <span class="stage-caption">多源歌词与时间轴微调</span>
                 </div>
               </div>
             </div>
 
             <div class="stage-panel" id="stage-panel-room" role="tabpanel" aria-labelledby="stage-tab-room" hidden>
-              <div class="stage-phones-duo">
-                <div class="stage-phone-card">
-                  <div class="phone-shell">
-                    <img src="/assets/mob-room.webp" alt="MyBilibili 一起听房间管理与邀请口令界面" width="720" height="1475" fetchpriority="low" loading="lazy">
+              <div class="studio-box">
+                <div class="studio-box-inner">
+                  <div class="studio-phone-item">
+                    <div class="phone-chassis">
+                      <div class="phone-screen">
+                        <img src="/assets/mob-room.webp" alt="MyBilibili 一起听房间管理与邀请口令界面" width="720" height="1475" fetchpriority="low" loading="lazy">
+                      </div>
+                    </div>
+                    <span class="studio-caption">跨端一起听房间</span>
                   </div>
-                  <span class="stage-caption">跨端一起听房间</span>
-                </div>
-                <div class="stage-phone-card">
-                  <div class="phone-shell">
-                    <img src="/assets/mob-discover.webp" alt="MyBilibili 移动端发现音乐界面" width="720" height="1475" fetchpriority="low" loading="lazy">
+                  <div class="studio-phone-item">
+                    <div class="phone-chassis">
+                      <div class="phone-screen">
+                        <img src="/assets/mob-discover.webp" alt="MyBilibili 移动端发现音乐界面" width="720" height="1475" fetchpriority="low" loading="lazy">
+                      </div>
+                    </div>
+                    <span class="studio-caption">原生发现与曲库</span>
                   </div>
-                  <span class="stage-caption">原生发现与曲库</span>
                 </div>
               </div>
+            </div>
+          </div>
+
+          <div class="stage-dock">
+            <div class="segmented" role="tablist" aria-label="界面预览切换">
+              <button class="segmented-item" type="button" role="tab" id="stage-tab-overview" aria-selected="true" tabindex="0" data-stage="overview" data-panel="stage-panel-overview">双端全景</button>
+              <button class="segmented-item" type="button" role="tab" id="stage-tab-mv" aria-selected="false" tabindex="-1" data-stage="mv" data-panel="stage-panel-mv">手机 MV 与歌词</button>
+              <button class="segmented-item" type="button" role="tab" id="stage-tab-room" aria-selected="false" tabindex="-1" data-stage="room" data-panel="stage-panel-room">一起听与发现</button>
             </div>
           </div>
         </div>
@@ -121,75 +146,163 @@
     </section>
 
     <section class="section" id="features">
-      <div class="container editorial-split">
-        <div>
+      <div class="container">
+        <div class="section-header">
           <h2 class="section-heading">听歌顺手，看 MV 也不用离开播放器</h2>
-          <p class="section-intro">告别臃肿网页与高占用套壳。MyBilibili 使用原生渲染与底层音频引擎，专注把 B 站海量音乐现场、翻唱与 MV 整理成顺手的日常听歌工具。</p>
-          <ul class="feature-list">
-            <li class="feature-item">
-              <h3>音画即时切换，声音不断流</h3>
-              <p>听歌时随时切入封面小窗、剧场模式或横屏全屏看原视频 MV，切回纯音频同样平滑衔接，支持高音质与 Hi-Res 无损。</p>
-            </li>
-            <li class="feature-item">
-              <h3>多源滚动歌词与 B 站字幕兜底</h3>
-              <p>自动清洗合集标题与噪声词，聚合网易云音乐、LRCLIB 与原视频字幕，支持单曲时间轴微调与桌面悬浮歌词。</p>
-            </li>
-            <li class="feature-item">
-              <h3>收藏夹直连、缓存与 WebDAV 同步</h3>
-              <p>扫码或 Cookie 登录同步个人收藏夹、订阅合集与多 P 曲目；内置边听边存与离线下载，歌单与设置支持 WebDAV 多端双向同步。</p>
-            </li>
-          </ul>
+          <p class="section-intro">原生渲染与底层音频引擎带来极低内存占用，把 B 站海量音乐现场、翻唱与 MV 整理成专注顺手的日常播放器。</p>
         </div>
 
-        <div class="visual-duo" aria-label="移动端实机画面">
-          <div class="phone-shell">
-            <img src="/assets/mob-mv.webp" alt="播放页随时切换原视频 MV" width="720" height="1475" loading="lazy">
-          </div>
-          <div class="phone-shell">
-            <img src="/assets/mob-lyrics.webp" alt="全屏滚动歌词与手搜换词" width="720" height="1475" loading="lazy">
-          </div>
+        <div class="bento-grid">
+          <article class="bento-card bento-card-mv reveal-on-scroll">
+            <div class="bento-copy">
+              <h3>音画即时切换，声音不断流</h3>
+              <p>听歌时随时切入封面小窗、剧场或横屏全屏看原视频 MV，切回纯音频同样平滑衔接，自动匹配高音质与 Hi-Res 无损。</p>
+            </div>
+            <div class="bento-phone-stage bento-phone-pair">
+              <div class="phone-chassis">
+                <div class="phone-screen">
+                  <img src="/assets/mob-mv.webp" alt="播放页内嵌原视频 MV" width="720" height="1475">
+                </div>
+              </div>
+              <div class="phone-chassis">
+                <div class="phone-screen">
+                  <img src="/assets/mob-discover.webp" alt="原生发现与曲库界面" width="720" height="1475">
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="bento-card bento-card-lyrics reveal-on-scroll">
+            <div class="bento-copy">
+              <h3>多源滚动歌词与字幕兜底</h3>
+              <p>自动清洗合集标题与噪声词，聚合网易云音乐、LRCLIB 与 B 站原视频字幕，支持时间轴微调与桌面悬浮歌词。</p>
+            </div>
+            <div class="bento-phone-stage">
+              <div class="phone-chassis">
+                <div class="phone-screen">
+                  <img src="/assets/mob-lyrics.webp" alt="多源滚动歌词与时间轴微调" width="720" height="1475">
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="bento-card bento-card-audio reveal-on-scroll">
+            <div class="bento-copy">
+              <h3>超低内存与离线边听边存</h3>
+              <p>告别臃肿套壳浏览器。内置流式磁盘分片缓存与手动固定离线下载，无网也能继续听；Android 端支持后台保活与耳机键控。</p>
+            </div>
+            <div class="craft-visual" aria-hidden="true">
+              <div class="craft-lines">
+                <strong>Hi-Res 无损与自动缓存</strong>
+                <span>流式分片复用 · 断点续传 · 坏块自愈</span>
+              </div>
+              <div class="spectrum-bars">
+                <span style="height: 36%"></span>
+                <span style="height: 68%"></span>
+                <span style="height: 92%"></span>
+                <span style="height: 54%"></span>
+                <span style="height: 100%"></span>
+                <span style="height: 76%"></span>
+                <span style="height: 44%"></span>
+                <span style="height: 82%"></span>
+                <span style="height: 58%"></span>
+              </div>
+            </div>
+          </article>
+
+          <article class="bento-card bento-card-sync reveal-on-scroll">
+            <div class="bento-copy">
+              <h3>收藏夹直连，WebDAV 双向同步</h3>
+              <p>扫码或 Cookie 登录直连个人收藏夹、订阅合集与多 P 曲目；歌单、收藏与歌词偏移通过标准 WebDAV 在多设备间合并同步。</p>
+            </div>
+            <div class="craft-visual" aria-hidden="true">
+              <div class="craft-lines">
+                <strong>跨设备曲库无损合并</strong>
+                <span>支持坚果云 · Alist · Nextcloud · NAS</span>
+              </div>
+              <div class="sync-nodes">
+                <span class="sync-node">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"></rect><path d="M2 20h20"></path></svg>
+                </span>
+                <span class="sync-link"></span>
+                <span class="sync-node is-hub">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path></svg>
+                </span>
+                <span class="sync-link"></span>
+                <span class="sync-node">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2.5"></rect><path d="M11 18h2"></path></svg>
+                </span>
+              </div>
+            </div>
+          </article>
         </div>
       </div>
     </section>
 
-    <section class="section section-band" id="together">
-      <div class="container together-split">
-        <div class="together-visual">
-          <div class="phone-shell">
-            <img src="/assets/mob-room.webp" alt="一起听房间号、模式切换与在线成员列表" width="720" height="1475" loading="lazy">
-          </div>
-        </div>
-
-        <div>
-          <h2 class="section-heading">和朋友跨端一起听，音量与画面各看各的</h2>
-          <p class="section-intro">电脑与手机自由组房，支持双人同听与多人小房间。服务端只同步播放指令与共享队列，音视频流仍由各自设备直接从 B 站拉取。</p>
-          <ul class="together-points">
-            <li>
-              <strong>自由共控与房主主控</strong>
-              <span>熟人同听全员可切歌调进度；多人房间可切房主主控，听众依然能随时点歌进队。</span>
-            </li>
-            <li>
-              <strong>独立音质与 MV 视角</strong>
-              <span>每个人各自选择纯音频或原视频 MV、独立调节音量和音质，画面与进度自动对齐。</span>
-            </li>
-            <li>
-              <strong>6 位房号与邀请口令</strong>
-              <span>一键复制中文邀请口令或直达链接，打开客户端即刻加入当前共享队列。</span>
-            </li>
-            <li>
-              <strong>支持自建房间节点</strong>
-              <span>默认连接官方轻中继节点，也支持在设置中填写自建 roomserver 地址。</span>
-            </li>
-          </ul>
-
-          <form class="quick-join-form" id="home-join-form" novalidate>
-            <label class="quick-join-label" for="home-room-code">已经有好友发来的房间号或邀请口令？</label>
-            <div class="quick-join-row">
-              <input class="text-input tnum" id="home-room-code" name="code" type="text" autocomplete="off" spellcheck="false" placeholder="输入 6 位房间号或粘贴口令">
-              <button class="btn-primary" type="submit">前往加入</button>
+    <section class="section" id="together">
+      <div class="container">
+        <div class="theater-card reveal-on-scroll">
+          <div class="together-split">
+            <div class="together-visual">
+              <div class="phone-chassis">
+                <div class="phone-screen">
+                  <img src="/assets/mob-room.webp" alt="一起听房间号、模式切换与在线成员列表" width="720" height="1475">
+                </div>
+              </div>
             </div>
-            <p class="form-hint" id="home-join-error" role="alert" aria-live="polite"></p>
-          </form>
+
+            <div>
+              <h2 class="section-heading">和朋友跨端一起听，音量与画面各看各的</h2>
+              <p class="section-intro">电脑与手机随时组房，支持双人同听与多人小房间。服务端只同步播放指令与共享队列，音视频流仍由各自设备直接从 B 站拉取。</p>
+              <ul class="together-points">
+                <li>
+                  <span class="point-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+                  </span>
+                  <div>
+                    <strong>自由共控与房主主控</strong>
+                    <span>熟人同听全员可切歌调进度；多人房间可切房主主控，听众依然能随时点歌进队。</span>
+                  </div>
+                </li>
+                <li>
+                  <span class="point-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2"></rect></svg>
+                  </span>
+                  <div>
+                    <strong>独立音质与 MV 视角</strong>
+                    <span>各自决定纯音频或观看原视频 MV，独立调音量和音质，画面进度自动对齐。</span>
+                  </div>
+                </li>
+                <li>
+                  <span class="point-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                  </span>
+                  <div>
+                    <strong>6 位房号与邀请口令</strong>
+                    <span>一键复制邀请口令或直达链接，打开客户端即刻同步当前队列与播放进度。</span>
+                  </div>
+                </li>
+                <li>
+                  <span class="point-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"></rect><rect x="2" y="14" width="20" height="8" rx="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
+                  </span>
+                  <div>
+                    <strong>官方节点与自建兼容</strong>
+                    <span>默认连接官方轻中继节点，设置页也可随时切换自建 roomserver 地址。</span>
+                  </div>
+                </li>
+              </ul>
+
+              <form class="quick-join-form" id="home-join-form" novalidate>
+                <label class="quick-join-label" for="home-room-code">已经收到好友的房间号或邀请口令？</label>
+                <div class="quick-join-row">
+                  <input class="text-input tnum" id="home-room-code" name="code" type="text" autocomplete="off" spellcheck="false" placeholder="输入 6 位房间号或粘贴口令">
+                  <button class="btn-primary" type="submit">前往加入</button>
+                </div>
+                <p class="form-hint" id="home-join-error" role="alert" aria-live="polite"></p>
+              </form>
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -202,15 +315,29 @@
             <p class="section-intro">安装包直连国内加速镜像，下载后自动接收后续增量更新。</p>
           </div>
           <div class="segmented" role="tablist" aria-label="选择操作系统">
-            <button class="segmented-item" type="button" role="tab" id="os-tab-macos" aria-selected="true" tabindex="0" data-os="macos">macOS</button>
-            <button class="segmented-item" type="button" role="tab" id="os-tab-windows" aria-selected="false" tabindex="-1" data-os="windows">Windows</button>
-            <button class="segmented-item" type="button" role="tab" id="os-tab-linux" aria-selected="false" tabindex="-1" data-os="linux">Linux</button>
-            <button class="segmented-item" type="button" role="tab" id="os-tab-android" aria-selected="false" tabindex="-1" data-os="android">Android</button>
+            <button class="segmented-item" type="button" role="tab" id="os-tab-macos" aria-selected="true" tabindex="0" data-os="macos">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83ZM15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.09-.52 2.72-1.3Z"/></svg>
+              <span>macOS</span>
+            </button>
+            <button class="segmented-item" type="button" role="tab" id="os-tab-windows" aria-selected="false" tabindex="-1" data-os="windows">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.55 10.6 4.5v7.05H3V5.55Zm8.6-1.19L21 3v8.55h-9.4V4.36ZM3 12.45h7.6v7.05L3 18.45v-6Zm8.6 0H21V21l-9.4-1.36v-7.19Z"/></svg>
+              <span>Windows</span>
+            </button>
+            <button class="segmented-item" type="button" role="tab" id="os-tab-linux" aria-selected="false" tabindex="-1" data-os="linux">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+              <span>Linux</span>
+            </button>
+            <button class="segmented-item" type="button" role="tab" id="os-tab-android" aria-selected="false" tabindex="-1" data-os="android">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17.523 15.341a.88.88 0 1 1 0-1.76.88.88 0 0 1 0 1.76Zm-11.046 0a.88.88 0 1 1 0-1.76.88.88 0 0 1 0 1.76Zm11.39-5.308 1.982-3.433a.412.412 0 0 0-.15-.563.412.412 0 0 0-.563.15l-2.008 3.478A12.33 12.33 0 0 0 12 8.58c-1.853 0-3.606.4-5.128 1.085L4.864 6.187a.412.412 0 0 0-.563-.15.412.412 0 0 0-.15.563l1.982 3.433C2.688 11.882.343 15.37 0 19.5h24c-.343-4.13-2.688-7.618-6.133-9.467Z"/></svg>
+              <span>Android</span>
+            </button>
           </div>
         </div>
 
-        <div class="download-list" id="download-list" aria-live="polite">
-          <div class="download-status">正在获取最新安装包信息…</div>
+        <div class="download-shell reveal-on-scroll">
+          <div class="download-list" id="download-list" aria-live="polite">
+            <div class="download-status">正在获取最新安装包信息…</div>
+          </div>
         </div>
 
         <div class="download-foot">
@@ -218,7 +345,7 @@
           <a class="inline-link" id="github-releases-link" href="https://github.com/Xichun123/MyBilibili/releases/latest" target="_blank" rel="noopener noreferrer">前往 GitHub Releases 查看全部文件</a>
         </div>
 
-        <div class="changelog-block" id="changelog-block" hidden>
+        <div class="changelog-block reveal-on-scroll" id="changelog-block" hidden>
           <div class="changelog-meta">
             <h3>最新更新内容</h3>
             <p class="changelog-date tnum" id="changelog-date"></p>
@@ -233,7 +360,7 @@
     <div class="container">
       <div class="footer-inner">
         <a class="brand" href="/">
-          <img src="/assets/icon.png" alt="MyBilibili" width="26" height="26">
+          <img src="/assets/icon.png" alt="MyBilibili" width="28" height="28">
           <span>MyBilibili</span>
         </a>
         <div class="footer-links">
