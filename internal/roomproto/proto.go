@@ -136,6 +136,7 @@ type ClientMessage struct {
 	Type           string           `json:"type"`
 	Code           string           `json:"code,omitempty"`
 	ClientID       string           `json:"client_id,omitempty"`
+	Secret         string           `json:"secret,omitempty"`
 	Nickname       string           `json:"nickname,omitempty"`
 	AvatarURL      string           `json:"avatar_url,omitempty"`
 	ControlMode    ControlMode      `json:"control_mode,omitempty"`
@@ -157,6 +158,7 @@ type ClientMessage struct {
 type ServerMessage struct {
 	Type      string       `json:"type"`
 	MemberID  string       `json:"member_id,omitempty"`
+	Secret    string       `json:"secret,omitempty"`
 	ServerMs  int64        `json:"server_ms,omitempty"`
 	ClientMs  int64        `json:"client_ms,omitempty"`
 	State     *RoomState   `json:"state,omitempty"`
