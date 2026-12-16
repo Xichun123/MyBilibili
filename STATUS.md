@@ -19,11 +19,12 @@
 - **「一起听」边界**：需同时兼容二人局与多人小房间（默认上限 16 人，支持自由共控 / 房主主控、房主转让与退房顺延）；**暂不做语音连麦、快捷表情与文字弹幕**。
 - **更新策略**：更新弹窗**禁止点击空白遮罩关闭**，仅由弹窗按钮关闭；Android 端保持浏览器下载完整 APK，暂不自建增量补丁或应用内安装器。
 - **发现与搜索**：发现页「热歌榜」主数据源为 B 站官方「全站音乐榜」周榜（失败时依次兜底综合热歌榜与音乐区热榜）；搜索页不设写死热词，仅保留本地最近搜索。
-- **默认体验与隐私**：原视频（MV）剧场与全屏模式默认隐藏叠加歌词（按 `L` 或按钮可临时开启）；WebDAV 同步绝不上传 B 站登录态与密码，「一起听」本机昵称/服务器配置亦仅存本机。
+- **默认体验与隐私**：原视频（MV）剧场与全屏模式默认隐藏叠加歌词（按 `L` 或按钮可临时开启）；WebDAV 同步绝不上传 B 站登录态与密码，「一起听」本机昵称配置亦仅存本机。
+- **「一起听」服务与加入体验**：固定直连官方房间中继（`https://comusic.ixichun.com`），不提供自定义房间服务器配置；支持 `mybilibili://room/<CODE>` 协议唤醒、官网邀请直达页（`https://mybilibili.ixichun.com/join/<CODE>`）、搜索框粘贴邀请链接/口令直达、打开弹窗时单次剪贴板识别一键加入与「粘贴并加入」。
 
 ### 线上基础设施与发版链路
 - **产品官网与邀请落地页**：源码在 `site/`（纯静态 HTML/CSS/JS），部署于 DMIT Caddy（`/var/www/mybilibili.ixichun.com`），绑定 `https://mybilibili.ixichun.com`（Cloudflare 双栈直连）；Caddy 同源反代 `/api/latest.json` 至 R2 镜像实现自动更新下载列表，并重写 `/join/*` 为「一起听」邀请落地页。
-- **「一起听」房间中继**：源码在 `cmd/roomserver` 与 `internal/roomserver`（纯内存、带连接/房间/IP 限流）。线上跑在 RackNerd（`mybilibili-room.service`，`127.0.0.1:8090`），经 WireGuard 由 DMIT Caddy 反代至 `https://comusic.ixichun.com`（Cloudflare 双栈直连）；客户端设置页支持改用自建节点。
+- **「一起听」房间中继**：源码在 `cmd/roomserver` 与 `internal/roomserver`（纯内存、带连接/房间/IP 限流）。线上跑在 RackNerd（`mybilibili-room.service`，`127.0.0.1:8090`），经 WireGuard 由 DMIT Caddy 反代至 `https://comusic.ixichun.com`（Cloudflare 双栈直连）；客户端固定直连该官方节点，开箱即用。
 - **国内更新镜像**：Cloudflare R2（`mybilibili-releases`）绑定 `https://dl.feralnext.com/mybilibili/`，由 `cmd/r2sync` 在发版时同步并保留近 5 个版本。`internal/updater` 优先直连镜像并自动回退 GitHub（桌面强验 Ed25519 公钥；Android 先走 GitHub Web 探测避开 API 限流）。
 - **多端发版**：GitHub Actions 产出 macOS（含签名更新清单与增量包）、Windows（`-tags=mygo_nowebview`）、Linux 与正式签名 Android arm64 APK/AAB。
 

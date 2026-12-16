@@ -6,6 +6,8 @@ import (
 	"log"
 	"os"
 	"runtime"
+	"strings"
+	"sync"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -44,8 +46,11 @@ func main() {
 	defer application.Close()
 
 	var (
-		mainWin  *mygo.Window
-		quitting bool
+		mainWin      *mygo.Window
+		quitting     bool
+		deepLinkMu   sync.Mutex
+		windowReady  bool
+		pendingLinks []string
 	)
 
 	showMainWindow := func() {
@@ -57,6 +62,45 @@ func main() {
 		}
 		mainWin.Show()
 		mainWin.Focus()
+	}
+
+	dispatchDeepLink := func(rawURL string) {
+		rawURL = strings.TrimSpace(rawURL)
+		if rawURL == "" {
+			return
+		}
+		deepLinkMu.Lock()
+		ready := windowReady
+		if !ready {
+			pendingLinks = append(pendingLinks, rawURL)
+			deepLinkMu.Unlock()
+			return
+		}
+		deepLinkMu.Unlock()
+		if !isMobile {
+			showMainWindow()
+		}
+		application.HandleDeepLink(rawURL)
+	}
+
+	flushPendingLinks := func() {
+		deepLinkMu.Lock()
+		windowReady = true
+		queued := pendingLinks
+		pendingLinks = nil
+		deepLinkMu.Unlock()
+		for _, u := range queued {
+			application.HandleDeepLink(u)
+		}
+	}
+
+	mygo.App.OnOpenURL(func(rawURL string) {
+		dispatchDeepLink(rawURL)
+	})
+	if !isMobile && os.Getenv("MYBILI_SMOKE_EXIT") != "1" {
+		if err := mygo.App.RegisterURLScheme("mybilibili"); err != nil {
+			log.Printf("register url scheme: %v", err)
+		}
 	}
 
 	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
@@ -71,8 +115,13 @@ func main() {
 		application.Close()
 	})
 	if !isMobile {
-		mygo.App.OnSecondInstance(func(_ []string, _ string) {
+		mygo.App.OnSecondInstance(func(args []string, _ string) {
 			showMainWindow()
+			for _, arg := range args {
+				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(arg)), "mybilibili://") {
+					dispatchDeepLink(arg)
+				}
+			}
 		})
 		mygo.App.OnWindowAllClosed(func() {
 			if quitting {
@@ -88,6 +137,7 @@ func main() {
 				Content: ui.View(application.View),
 			})
 			application.AttachWindow(mainWin)
+			flushPendingLinks()
 			mygo.Power.OnSuspend(func() {
 				application.HandleSuspend()
 			})
@@ -113,6 +163,7 @@ func main() {
 			Content:       ui.View(application.View),
 		})
 		application.AttachWindow(mainWin)
+		flushPendingLinks()
 
 		// 关闭窗口时隐藏到系统托盘继续听歌，仅在用户主动退出应用时结束进程。
 		mainWin.OnClose(func(e *mygo.CloseEvent) {

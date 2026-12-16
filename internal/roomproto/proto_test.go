@@ -14,6 +14,8 @@ func TestParseRoomCode(t *testing.T) {
 		{"a3k9p2", "A3K9P2"},
 		{"A3K-9P2", "A3K9P2"},
 		{"来 MyBilibili 一起听《晴天》吧！房间号：k7m2x9（复制后粘贴）", "K7M2X9"},
+		{"https://mybilibili.ixichun.com/join/a7k9p2?title=%E6%99%B4%E5%A4%A9", "A7K9P2"},
+		{"mybilibili://room/k7m2x9", "K7M2X9"},
 		{"Room: 234567", "234567"},
 		{"无效房间号 000000", ""}, // 0 is excluded from alphabet
 		{"O1I234", ""},        // O, 1, I excluded
@@ -23,6 +25,27 @@ func TestParseRoomCode(t *testing.T) {
 		if got := ParseRoomCode(tc.in); got != tc.want {
 			t.Errorf("ParseRoomCode(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestIsExplicitRoomInvite(t *testing.T) {
+	if !IsExplicitRoomInvite("mybilibili://room/A7K9P2") {
+		t.Fatal("expected deep link to be explicit invite")
+	}
+	if !IsExplicitRoomInvite("https://mybilibili.ixichun.com/join/A7K9P2") {
+		t.Fatal("expected web join link to be explicit invite")
+	}
+	if !IsExplicitRoomInvite(FormatInviteText("A7K9P2", "晴天")) {
+		t.Fatal("expected formatted invite text to be explicit invite")
+	}
+	if !IsExplicitRoomInvite("room:A7K9P2") {
+		t.Fatal("expected room: prefix to be explicit invite")
+	}
+	if IsExplicitRoomInvite("SUMMER") {
+		t.Fatal("plain 6-letter English word must not trigger explicit invite")
+	}
+	if IsExplicitRoomInvite("A7K9P2") {
+		t.Fatal("bare 6-char code without label/URL must not hijack search")
 	}
 }
 

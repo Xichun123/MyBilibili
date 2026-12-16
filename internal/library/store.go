@@ -68,11 +68,10 @@ type NetEaseBinding struct {
 	Artist string `json:"artist,omitempty"`
 }
 
-// RoomConfig 保存本机「一起听」昵称、自定义服务器地址与稳定设备标识（不同步至 WebDAV）。
+// RoomConfig 保存本机「一起听」昵称与稳定设备标识（不同步至 WebDAV）。
 type RoomConfig struct {
-	ClientID  string `json:"client_id,omitempty"`
-	Nickname  string `json:"nickname,omitempty"`
-	ServerURL string `json:"server_url,omitempty"`
+	ClientID string `json:"client_id,omitempty"`
+	Nickname string `json:"nickname,omitempty"`
 }
 
 // State 是应用持久化到本地的完整状态。
@@ -807,12 +806,11 @@ func (s *Store) RoomConfig() RoomConfig {
 	return s.state.Room
 }
 
-// SaveRoomConfig 保存本机「一起听」昵称与服务器地址（保留已生成的 ClientID）。
+// SaveRoomConfig 保存本机「一起听」昵称（保留已生成的 ClientID）。
 func (s *Store) SaveRoomConfig(cfg RoomConfig) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cfg.Nickname = strings.TrimSpace(cfg.Nickname)
-	cfg.ServerURL = strings.TrimSpace(cfg.ServerURL)
 	if strings.TrimSpace(cfg.ClientID) == "" {
 		cfg.ClientID = s.state.Room.ClientID
 	}

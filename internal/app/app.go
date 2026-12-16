@@ -28,6 +28,7 @@ import (
 	"mybilibili/internal/lyrics"
 	"mybilibili/internal/player"
 	"mybilibili/internal/room"
+	"mybilibili/internal/roomproto"
 	"mybilibili/internal/updater"
 	"mybilibili/internal/webdav"
 )
@@ -162,13 +163,16 @@ type App struct {
 	roomVer     *ui.Signal[int]
 
 	// 一起听房间界面状态信号
-	roomModalOpen  *ui.Signal[bool]
-	roomCodeInput  *ui.Signal[string]
-	roomNickInput  *ui.Signal[string]
-	roomServerURL  *ui.Signal[string]
-	roomCreateMode *ui.Signal[int] // 0 自由共控, 1 房主主控
-	roomBusy       *ui.Signal[bool]
-	roomErrMsg     *ui.Signal[string]
+	roomModalOpen      *ui.Signal[bool]
+	roomCodeInput      *ui.Signal[string]
+	roomNickInput      *ui.Signal[string]
+	roomClipCode       *ui.Signal[string]
+	roomEditNick       *ui.Signal[bool]
+	roomCreateMode     *ui.Signal[int] // 0 自由共控, 1 房主主控
+	roomBusy           *ui.Signal[bool]
+	roomErrMsg         *ui.Signal[string]
+	roomServerOverride string // 仅测试覆盖房间服务地址，生产环境固定使用官方默认服务
+	lastCopiedRoomCode string
 
 	// 异步数据状态（由 dataMu 保护）
 	dataMu       sync.RWMutex
@@ -413,7 +417,8 @@ func New(opts Options) (*App, error) {
 		roomModalOpen:         ui.NewSignal(false),
 		roomCodeInput:         ui.NewSignal(""),
 		roomNickInput:         ui.NewSignal(roomCfg.Nickname),
-		roomServerURL:         ui.NewSignal(roomCfg.ServerURL),
+		roomClipCode:          ui.NewSignal(""),
+		roomEditNick:          ui.NewSignal(false),
 		roomCreateMode:        ui.NewSignal(0),
 		roomBusy:              ui.NewSignal(false),
 		roomErrMsg:            ui.NewSignal(""),
@@ -1384,6 +1389,12 @@ func (a *App) RunSearch(keyword string) {
 	if bv := bilibili.ExtractBVID(keyword); bv != "" {
 		a.OpenVideoDetail(bv)
 		return
+	}
+	if roomproto.IsExplicitRoomInvite(keyword) {
+		if code := roomproto.ParseRoomCode(keyword); code != "" {
+			a.JoinRoomByCode(code, true)
+			return
+		}
 	}
 
 	_ = a.store.RecordSearchHistory(keyword)

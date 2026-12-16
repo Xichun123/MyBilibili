@@ -531,7 +531,6 @@
     var pathMatch = window.location.pathname.match(/^\/join\/([^/?#]+)/i);
     var rawCode = (pathMatch && decodeURIComponent(pathMatch[1])) || params.get("code") || "";
     var trackTitle = (params.get("title") || "").trim();
-    var customServer = (params.get("server") || "").trim();
     var activeCode = parseRoomCode(rawCode);
 
     var ua = navigator.userAgent || "";
@@ -541,18 +540,11 @@
       var base = trackTitle
         ? "来 MyBilibili 一起听《" + trackTitle + "》吧！房间号：" + code
         : "来 MyBilibili 一起听歌吧！房间号：" + code;
-      if (customServer) {
-        base += " 服务器：" + customServer;
-      }
-      return base + "（复制后在「一起听」中粘贴即可加入）";
+      return base + "（复制后在「一起听」中一键粘贴加入）";
     }
 
     function buildDeepLink(code) {
-      var link = "mybilibili://room/" + encodeURIComponent(code);
-      if (customServer) {
-        link += "?server=" + encodeURIComponent(customServer);
-      }
-      return link;
+      return "mybilibili://room/" + encodeURIComponent(code);
     }
 
     function showReady(code) {

@@ -15,6 +15,8 @@ import (
 const (
 	// DefaultServerURL 是官方默认一起听房间服务地址。
 	DefaultServerURL = "https://comusic.ixichun.com"
+	// DefaultInviteBaseURL 是一起听官方邀请落地页基础地址。
+	DefaultInviteBaseURL = "https://mybilibili.ixichun.com/join"
 
 	CodeLength       = 6
 	CodeAlphabet     = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
@@ -244,6 +246,7 @@ func SanitizeAvatarURL(raw string) string {
 }
 
 var (
+	roomCodeURLRe     = regexp.MustCompile(`(?i)(?:mybilibili://room/|/join/)([2-9A-HJ-NP-Z]{6})(?:[/?#\s]|$)`)
 	roomCodeLabeledRe = regexp.MustCompile(`(?i)(?:房间号|room|code)\s*[:：#]?\s*([2-9A-HJ-NP-Z]{6})\b`)
 	roomCodeTokenRe   = regexp.MustCompile(`(?i)\b([2-9A-HJ-NP-Z]{6})\b`)
 )
@@ -261,7 +264,7 @@ func IsValidRoomCode(code string) bool {
 	return true
 }
 
-// ParseRoomCode 从纯房间号或邀请口令文本中提取标准大写 6 位房间号。
+// ParseRoomCode 从纯房间号、邀请链接、deep link 或中文邀请口令中提取标准大写 6 位房间号。
 func ParseRoomCode(input string) string {
 	s := strings.TrimSpace(input)
 	if s == "" {
@@ -271,6 +274,12 @@ func ParseRoomCode(input string) string {
 	compact := strings.ToUpper(strings.NewReplacer(" ", "", "-", "", "\t", "", "\r", "", "\n", "").Replace(s))
 	if IsValidRoomCode(compact) {
 		return compact
+	}
+	if m := roomCodeURLRe.FindStringSubmatch(s); len(m) == 2 {
+		cand := strings.ToUpper(m[1])
+		if IsValidRoomCode(cand) {
+			return cand
+		}
 	}
 	if m := roomCodeLabeledRe.FindStringSubmatch(s); len(m) == 2 {
 		cand := strings.ToUpper(m[1])
@@ -287,14 +296,44 @@ func ParseRoomCode(input string) string {
 	return ""
 }
 
-// FormatInviteText 生成便于发给好友的中文邀请口令。
+// IsExplicitRoomInvite 判断文本是否为明确的一起听邀请链接或带标签的口令，避免将普通 6 位英文词误判为房间号。
+func IsExplicitRoomInvite(input string) bool {
+	s := strings.TrimSpace(input)
+	if s == "" {
+		return false
+	}
+	if m := roomCodeURLRe.FindStringSubmatch(s); len(m) == 2 && IsValidRoomCode(strings.ToUpper(m[1])) {
+		return true
+	}
+	if m := roomCodeLabeledRe.FindStringSubmatch(s); len(m) == 2 && IsValidRoomCode(strings.ToUpper(m[1])) {
+		return true
+	}
+	return false
+}
+
+// FormatInviteURL 生成可点击直达官网邀请落地页的分享链接。
+func FormatInviteURL(code string, currentTrackTitle string) string {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	base := DefaultInviteBaseURL + "/" + code
+	title := strings.TrimSpace(currentTrackTitle)
+	if title == "" {
+		return base
+	}
+	if runes := []rune(title); len(runes) > 36 {
+		title = strings.TrimSpace(string(runes[:36]))
+	}
+	return base + "?title=" + url.QueryEscape(title)
+}
+
+// FormatInviteText 生成包含官网直达链接与房间号的中文邀请口令。
 func FormatInviteText(code string, currentTrackTitle string) string {
 	code = strings.ToUpper(strings.TrimSpace(code))
 	title := strings.TrimSpace(currentTrackTitle)
+	inviteURL := FormatInviteURL(code, title)
 	if title != "" {
-		return fmt.Sprintf("来 MyBilibili 一起听《%s》吧！房间号：%s（复制后在「一起听」中粘贴即可加入）", title, code)
+		return fmt.Sprintf("来 MyBilibili 一起听《%s》吧！打开 %s 或复制本条口令打开「一起听」一键加入（房间号：%s）", title, inviteURL, code)
 	}
-	return fmt.Sprintf("来 MyBilibili 一起听歌吧！房间号：%s（复制后在「一起听」中粘贴即可加入）", code)
+	return fmt.Sprintf("来 MyBilibili 一起听歌吧！打开 %s 或复制本条口令打开「一起听」一键加入（房间号：%s）", inviteURL, code)
 }
 
 // NormalizeServerURL 规整用户填写或默认的房间服务器地址，返回 WebSocket 连接地址与健康检查地址。

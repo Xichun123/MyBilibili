@@ -870,6 +870,7 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 	ui.Dynamic(func() {
 		a.discoverVer.Get()
 		a.accountVer.Get()
+		a.roomVer.Get()
 		mp := a.mobilePalette()
 		tab := a.discoverTab.Get()
 		st := a.discoverSnapshot(tab)
@@ -877,6 +878,10 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 		a.dataMu.RLock()
 		user := a.user
 		a.dataMu.RUnlock()
+		var rSnap room.Snapshot
+		if a.room != nil {
+			rSnap = a.room.Snapshot()
+		}
 
 		ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(10)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
@@ -891,6 +896,19 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 				if len(tracks) > 0 {
 					mobActionPill(iconPlay, "播放全部", mp.Accent, colorWhite, 34).Key("mob-disc-playall").OnClick(func() {
 						a.player.PlayQueue(tracks, 0)
+					})
+				}
+				if rSnap.Active() {
+					lbl := fmt.Sprintf("%d人", len(rSnap.Members))
+					if rSnap.Status == room.StatusReconnecting {
+						lbl = "重连"
+					}
+					mobActionPill(iconListenTogether, lbl, mp.Accent.Alpha(0.18), mp.Accent, 34).Key("mob-disc-room").OnClick(func() {
+						a.OpenRoomModal()
+					})
+				} else {
+					mobCircleIconBtn(iconListenTogether, 16, 34, mp.TextSub, mp.SurfaceRaised, "打开一起听").Key("mob-disc-room").OnClick(func() {
+						a.OpenRoomModal()
 					})
 				}
 				mobCircleIconBtn(iconRefresh, 16, 34, mp.TextSub, mp.SurfaceRaised, "换一批 / 刷新").Key("mob-disc-refresh").OnClick(func() {
@@ -920,7 +938,7 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 		}),
 	).Children(func() {
 		ui.Icon(iconSearch).Style(style.Width(15), style.Height(15), style.TextColor(func() style.Color { return a.mobilePalette().TextMuted }))
-		inp := a.bindTextInput(ui.TextInputBase(a.directLinkInput).Placeholder("粘贴 BV 号或搜歌名…").OnSubmit(func() {
+		inp := a.bindTextInput(ui.TextInputBase(a.directLinkInput).Placeholder("粘贴 BV 号、房间口令或搜歌名…").OnSubmit(func() {
 			q := strings.TrimSpace(a.directLinkInput.Peek())
 			if q != "" {
 				a.directLinkInput.Set("")
@@ -936,13 +954,15 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 		ui.Show(func() bool {
 			return strings.TrimSpace(a.directLinkInput.Get()) != ""
 		}, func() {
-			mp := a.mobilePalette()
-			mobActionPill(nil, "前往", mp.Accent, colorWhite, 28).Key("mob-direct-go").OnClick(func() {
-				q := strings.TrimSpace(a.directLinkInput.Peek())
-				if q != "" {
-					a.directLinkInput.Set("")
-					a.RunSearch(q)
-				}
+			ui.Dynamic(func() {
+				mp := a.mobilePalette()
+				mobActionPill(nil, "前往", mp.Accent, colorWhite, 28).Key("mob-direct-go").OnClick(func() {
+					q := strings.TrimSpace(a.directLinkInput.Peek())
+					if q != "" {
+						a.directLinkInput.Set("")
+						a.RunSearch(q)
+					}
+				})
 			})
 		})
 	})
@@ -1173,14 +1193,16 @@ func (a *App) renderMobileSearchPage() {
 			style.MinWidth(0),
 		)
 		ui.Show(func() bool { return a.searchInput.Get() != "" }, func() {
-			mp := a.mobilePalette()
-			mobCircleIconBtn(iconClose, 12, 26, mp.Text, mp.TextMuted.Alpha(0.24), "清空搜索").Key("mob-search-clear").OnClick(func() {
-				a.searchInput.Set("")
-				a.dataMu.Lock()
-				a.searchResults = nil
-				a.searchErr = ""
-				a.dataMu.Unlock()
-				bumpSig(a.searchVer)
+			ui.Dynamic(func() {
+				mp := a.mobilePalette()
+				mobCircleIconBtn(iconClose, 12, 26, mp.Text, mp.TextMuted.Alpha(0.24), "清空搜索").Key("mob-search-clear").OnClick(func() {
+					a.searchInput.Set("")
+					a.dataMu.Lock()
+					a.searchResults = nil
+					a.searchErr = ""
+					a.dataMu.Unlock()
+					bumpSig(a.searchVer)
+				})
 			})
 		})
 		ui.Dynamic(func() {
