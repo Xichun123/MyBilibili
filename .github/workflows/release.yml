@@ -184,7 +184,6 @@ jobs:
             if [ "${{ steps.ios-sign.outputs.signed }}" = "true" ]; then
               go tool mygo build -platform ios -version "$VERSION"
             else
-              go tool mygo build -platform ios/simulator -version "$VERSION"
               chmod +x scripts/build-ios-unsigned.sh
               ./scripts/build-ios-unsigned.sh "$VERSION"
             fi

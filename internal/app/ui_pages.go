@@ -269,8 +269,8 @@ func (a *App) renderSearchPage(c *ui.Context, pal Palette, snap player.Snapshot)
 		}
 	})
 
-	// 排序切换栏
-	if activeKeyword != "" || len(results) > 0 || loading {
+	// 排序切换栏（短链解析 loading 期间不展示）
+	if activeKeyword != "" || len(results) > 0 {
 		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 			for _, opt := range searchOrderOptions {
 				if deskChip(c.Key("desk-sord-"+string(opt.order)), opt.label, order == opt.order, pal).Clicked() {
@@ -335,7 +335,7 @@ func (a *App) renderSearchPage(c *ui.Context, pal Palette, snap player.Snapshot)
 			if loadingMore {
 				lbl = "正在加载…"
 			}
-			if ui.Button(c.Key("desk-search-more"), lbl).Clicked() {
+			if ui.Button(c.Key("desk-search-more"), lbl).Disabled(loadingMore).Clicked() {
 				a.LoadMoreSearch()
 			}
 		})

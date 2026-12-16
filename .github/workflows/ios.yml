@@ -28,6 +28,9 @@ on:
       - "scripts/build-ios-unsigned.sh"
       - ".github/workflows/ios.yml"
 
+permissions:
+  contents: read
+
 jobs:
   ios:
     name: Build & Verify iOS (Simulator + Unsigned IPA)

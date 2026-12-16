@@ -80,6 +80,7 @@
   - 桌面端解码器收敛至 `!android && !ios` 构建标签（iOS 包体不再链接 `tphakala/go-aac`）；开启 iOS HE-AAC 硬件解码兜底；接入 `mygo.App.OnMemoryWarning` 在系统内存紧张时自动释放非当前封面与评论头像缓存；更新 `mygo.json` 补齐 `backgroundModes: ["audio"]`、`launchScreen` 与 `NSAppTransportSecurity.NSAllowsLocalNetworking: true`；补齐 iOS 更新包 `.ipa` 识别与移动端下载按钮文案。
   - 新增 `scripts/build-ios-unsigned.sh` 与 `.github/workflows/ios.yml`（并在 `release.yml` 接入 iOS 矩阵），支持在 macOS / GitHub Actions 上直接产出可侧载的未签名 arm64 IPA（兼容 AltStore / SideStore / Sideloadly / Impactor / TrollStore）及配置证书后的正式签名 IPA；已在 GitHub Actions `macos-latest` 跑通模拟器构建、iOS Simulator 实机拉起冒烟 E2E、arm64 IPA 打包校验，并在实体 iPhone（iOS 26.6）通过 Impactor 侧载成功运行。
   - 搜索体验与短链直达升级（桌面端 + 移动端同步）：`internal/bilibili` 升级为官网同款 WBI 搜索（每页 36 条，第 1 页综合排序并发合并 `search/all/v2` 的匹配 UP 主最新投稿与额外视频召回），支持 5 维排序（综合 / 最多播放 / 最新发布 / 最多收藏 / 最多弹幕）、无重复翻页（最多 50 页）以及 `b23.tv` / `bili2233.cn` 分享短链与 `av` 号自动解析直达；补齐移动端搜索与短链端到端交互 E2E（离线 mock + `MYBILI_LIVE=1` 真接口实测），并修复异步链接跳转时的主线程状态更新竞态。
+  - PR 评审安全与真机体验加固：短链重定向强制升级 `https` 并限制 B 站域名白名单与超时错误透传；`av` 号改走本地算法免网络往返、搜索风控统一包装 `ErrRiskControl` 并限制 `all/v2` 额外等待上限与精确 UP 置顶；`Iosmedia.swift` 修复来电/Siri 中断回声清空自动续播、补齐切歌窗口 `beginBackgroundTask("TrackTransition")` 保活、在异步派发前同步更新快照避免锁屏 NowPlaying 回写旧值、消除切音质 `pendingSeekSeconds` + `play()` 竞态并仅对 `.m3u8`/本地文件启用精确定时；`dashhls` 无锁中断关闭避免弱网切歌阻塞播放主锁，加固 64 位 MP4 box 边界与旧实例控制短路；补齐横屏全屏 MV 叠加歌词安全区避让、前台低内存保留近期封面与 `coverSem` 并发限流、异步短链 `searchSeq` 复核、iOS 更新页侧载提示及 CI 权限/精简。
 
 ## 下一步候选
 

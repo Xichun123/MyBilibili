@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -31,7 +32,7 @@ func TestAppViewNavigationAndPlaylistFlow(t *testing.T) {
 	if err := tt.Click("搜索"); err != nil {
 		t.Fatalf("click 搜索: %v", err)
 	}
-	if !tt.HasText("输入歌名、歌手或 B 站视频链接开始搜索") || tt.HasText("热门搜索") {
+	if !tt.HasText("输入歌名、UP主或粘贴 BV / b23.tv 视频链接开始搜索") || tt.HasText("热门搜索") {
 		t.Fatalf("expected clean Search page without hardcoded hot chips, got texts: %q", tt.Texts())
 	}
 
@@ -59,8 +60,10 @@ func TestAppViewNavigationAndPlaylistFlow(t *testing.T) {
 	if err := tt.Click("原视频（MV）叠加歌词"); err != nil {
 		t.Fatalf("click MV lyrics switch: %v", err)
 	}
-	if err := tt.Click("桌面悬浮歌词"); err != nil {
-		t.Fatalf("click desk lyrics switch: %v", err)
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		if err := tt.Click("桌面悬浮歌词"); err != nil {
+			t.Fatalf("click desk lyrics switch: %v", err)
+		}
 	}
 	tt.Scroll(600, 400, 0, 640)
 	tt.Frame()

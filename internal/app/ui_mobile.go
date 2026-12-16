@@ -740,8 +740,8 @@ func (a *App) renderMobileSearchPage(c *ui.Context, mp mobilePalette, snap playe
 		}
 	})
 
-	// 排序胶囊条（已有搜索词或结果时展示，与 B 站官网排序维度一致）
-	if activeKeyword != "" || len(results) > 0 || loading {
+	// 排序胶囊条（仅在已有关键词或结果时展示，短链解析 loading 期间不展示）
+	if activeKeyword != "" || len(results) > 0 {
 		ui.ScrollHorizontal(c.Key("mob-search-orders")).FillWidth().Gap(8).Children(func() {
 			for _, opt := range searchOrderOptions {
 				if mobChip(c.Key("mob-sord-"+string(opt.order)), opt.label, order == opt.order, mp).Clicked() {
@@ -812,7 +812,7 @@ func (a *App) renderMobileSearchPage(c *ui.Context, mp mobilePalette, snap playe
 			if loadingMore {
 				lbl = "正在加载…"
 			}
-			if mobActionPill(c.Key("mob-search-more"), nil, lbl, mp.SurfaceRaised, mp.Text, 38).Clicked() {
+			if mobActionPill(c.Key("mob-search-more"), nil, lbl, mp.SurfaceRaised, mp.Text, 38).Disabled(loadingMore).Clicked() {
 				a.LoadMoreSearch()
 			}
 		})
@@ -2744,11 +2744,13 @@ func (a *App) renderMobileVideoFullScreen(c *ui.Context, pal Palette, snap playe
 			if doc != nil && len(doc.Lines) > 0 {
 				if idx := lyrics.ActiveIndex(doc.Lines, snap.Position, offset); idx >= 0 {
 					ln := doc.Lines[idx]
-					lrcBot := float32(20)
+					lrcL := max(float32(24), padL)
+					lrcR := max(float32(24), padR)
+					lrcBot := padB + 6
 					if controlsVisible {
 						lrcBot = 92 + padB
 					}
-					ui.Row(c).Absolute().Left(24).Right(24).Bottom(lrcBot).Justify(ui.Center).PassThrough().Children(func() {
+					ui.Row(c).Absolute().Left(lrcL).Right(lrcR).Bottom(lrcBot).Justify(ui.Center).PassThrough().Children(func() {
 						ui.Column(c).Padding(6, 16).Radius(12).Background(ui.RGBA(0, 0, 0, 0.56)).AlignItems(ui.Center).Gap(2).Children(func() {
 							ui.Text(c, ln.Text).FontSize(17).FontWeight(700).TextColor(textMain).TextAlign(ui.Center)
 							if ln.Trans != "" {

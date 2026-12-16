@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -334,7 +335,7 @@ func TestMobileSearchAndShortLinkE2E(t *testing.T) {
 		"order=click",
 		"page=2",
 		"/ShareTest1",
-		"/x/web-interface/view?aid=170001",
+		"bvid=BV17x411w7KC",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected request log to contain %q, got:\n%s", want, joined)
@@ -424,4 +425,178 @@ func TestMobileSearchLiveE2E(t *testing.T) {
 	})
 	t.Logf("Live mobile E2E av170001 resolved to %s (%s)", a.detail.BVID, a.detail.Title)
 	_ = fmt.Sprintf("verified %d tracks", p2Count)
+}
+
+func TestSearchOrderResetHistoryGuardStaleShortLinkAndMemoryWarning(t *testing.T) {
+	tmp := t.TempDir()
+	a, err := New(Options{
+		StatePath:       filepath.Join(tmp, "state.json"),
+		CacheDir:        filepath.Join(tmp, "cache"),
+		Headless:        true,
+		SkipAutoRefresh: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(a.Close)
+
+	// 1. HandleMemoryWarning: foreground keeps recent covers (<=12), background clears non-current covers.
+	a.coverMu.Lock()
+	for i := 0; i < 20; i++ {
+		u := fmt.Sprintf("https://i0.hdslb.com/cover_%02d.jpg", i)
+		a.covers[u] = &cachedCover{}
+		a.coverOrder = append(a.coverOrder, u)
+	}
+	a.coverMu.Unlock()
+
+	a.HandleMemoryWarning()
+	a.coverMu.RLock()
+	fgCount := len(a.covers)
+	a.coverMu.RUnlock()
+	if fgCount == 0 || fgCount > 13 {
+		t.Fatalf("foreground HandleMemoryWarning should keep recent subset (1..13), got %d", fgCount)
+	}
+
+	a.HandleSuspend()
+	a.HandleMemoryWarning()
+	a.coverMu.RLock()
+	bgCount := len(a.covers)
+	a.coverMu.RUnlock()
+	if bgCount != 0 {
+		t.Fatalf("background HandleMemoryWarning with no playing track should clear all covers, got %d", bgCount)
+	}
+	a.HandleResume()
+
+	// 2. Configure single mock transport for both cover semaphore check and search/short-link tests.
+	shortUnblock := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/x/frontend/finger/spi":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"b_3":"B3","b_4":"B4"}}`))
+		case "/bapis/bilibili.api.ticket.v1.Ticket/GenWebTicket":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"ticket":"TK","ttl":259200,"nav":{"img":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}`))
+		case "/x/web-interface/wbi/search/type":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"numResults":1,"numPages":1,"result":[{"bvid":"BV1SORT00001","title":"排序测试","author":"UP","duration":"03:00"}]}}`))
+		case "/StaleLink":
+			<-shortUnblock
+			http.Redirect(w, r, "https://www.bilibili.com/video/BV1STALE0001", http.StatusFound)
+		default:
+			_, _ = w.Write([]byte(`{"code":0,"data":{"result":[]}}`))
+		}
+	}))
+	defer srv.Close()
+	srvURL, _ := url.Parse(srv.URL)
+
+	var (
+		inFlight    atomic.Int32
+		maxInFlight atomic.Int32
+		coverDone   atomic.Int32
+	)
+	blockCover := make(chan struct{})
+	a.bili.HTTPClient().Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.Host, "hdslb.com") {
+			cur := inFlight.Add(1)
+			for {
+				prev := maxInFlight.Load()
+				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			<-blockCover
+			inFlight.Add(-1)
+			coverDone.Add(1)
+			return nil, errors.New("canceled cover fetch")
+		}
+		cloned := req.Clone(req.Context())
+		cloned.URL.Scheme = srvURL.Scheme
+		cloned.URL.Host = srvURL.Host
+		return srv.Client().Transport.RoundTrip(cloned)
+	})
+
+	// ensureCover must cap concurrent fetches (<= 4).
+	for i := 0; i < 12; i++ {
+		a.ensureCover(fmt.Sprintf("https://i0.hdslb.com/c%d.jpg", i), "")
+	}
+	waitCap := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitCap) && inFlight.Load() < 4 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(40 * time.Millisecond)
+	close(blockCover)
+	waitCovers := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitCovers) && coverDone.Load() < 12 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if peak := maxInFlight.Load(); peak > 4 {
+		t.Fatalf("ensureCover concurrency exceeded cap 4: peak=%d", peak)
+	}
+
+	// 3. SetSearchOrder must not re-record search history, ClearSearchResults resets searchOrder,
+	//    and stale short-link completion must not hijack state after ClearSearchResults.
+
+	var libChanges atomic.Int32
+	a.store.SetOnLibraryChange(func() {
+		libChanges.Add(1)
+	})
+
+	a.RunSearch("周杰伦")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		a.dataMu.RLock()
+		done := !a.searchLoading
+		a.dataMu.RUnlock()
+		if done {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	changesAfterSearch := libChanges.Load()
+	a.SetSearchOrder(bilibili.SearchOrderClick)
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		a.dataMu.RLock()
+		done := !a.searchLoading
+		a.dataMu.RUnlock()
+		if done {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if libChanges.Load() != changesAfterSearch {
+		t.Fatalf("SetSearchOrder should not trigger RecordSearchHistory/libChange: before=%d after=%d", changesAfterSearch, libChanges.Load())
+	}
+
+	a.ClearSearchResults()
+	a.dataMu.RLock()
+	resetOrder := a.searchOrder
+	a.dataMu.RUnlock()
+	if resetOrder != bilibili.SearchOrderDefault {
+		t.Fatalf("ClearSearchResults should reset searchOrder to default, got %q", resetOrder)
+	}
+
+	// Short-link resolving: sort bar must be hidden while loading, and stale completion after ClearSearchResults must be ignored.
+	tt := ui.NewTester(a.View, 390, 844)
+	a.RunSearch("https://b23.tv/StaleLink")
+	tt.Frame()
+	if tt.HasText("最多播放") {
+		t.Fatalf("sort bar should be hidden during short-link resolution loading; texts=%q", tt.Texts())
+	}
+
+	// Unblock short-link so goroutine queues runOnUI(OpenVideoDetail), then clear BEFORE draining UI actions.
+	close(shortUnblock)
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		a.dataMu.RLock()
+		queued := len(a.pendingUIActions) > 0
+		a.dataMu.RUnlock()
+		if queued {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	a.ClearSearchResults()
+	a.drainPendingUIActions()
+	if a.page == PageVideoDetail {
+		t.Fatalf("stale short-link UI action hijacked page to PageVideoDetail after ClearSearchResults")
+	}
 }
