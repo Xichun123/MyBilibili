@@ -131,15 +131,23 @@ func (b *iosAudioBackend) openViaLocalHLS(rs io.ReadSeeker) (AudioInstance, erro
 	}
 
 	b.mu.Lock()
-	// 在替换全局 AVPlayer 的 currentItem 之前冻结旧实例的实时进度与播放态，
-	// 防止同曲目无感切音质时 Controller 读取旧实例进度误归零。
-	if prev := b.currentInst; prev != nil {
-		prev.freezeFromLive()
+	// 在替换全局 AVPlayer 的 currentItem 之前先采样旧实例的实时进度与播放态；
+	// 仅在 engine.OpenURL 成功后才冻结旧实例，避免打开失败把旧实例永久锁死在 frozen 状态。
+	prev := b.currentInst
+	var (
+		prevSnap  iosFrozenState
+		hasPrevOK bool
+	)
+	if prev != nil {
+		prevSnap, hasPrevOK = prev.captureLiveState()
 	}
 	if err := b.engine.OpenURL(localURL); err != nil {
 		b.mu.Unlock()
 		b.hls.RemoveAudio(audioID)
 		return nil, err
+	}
+	if prev != nil && hasPrevOK {
+		prev.applyFrozen(prevSnap)
 	}
 	b.activeToken++
 	inst := &iosAudioInstance{
@@ -197,29 +205,51 @@ type iosAudioInstance struct {
 	frozenDur     time.Duration
 }
 
-func (a *iosAudioInstance) freezeFromLive() {
+type iosFrozenState struct {
+	playing bool
+	pos     time.Duration
+	dur     time.Duration
+}
+
+func (a *iosAudioInstance) captureLiveState() (iosFrozenState, bool) {
 	if !a.active.Load() {
-		return
+		return iosFrozenState{}, false
 	}
 	st := a.engine.State()
 	playing := st.Playing
 	if !playing && !st.Ended && st.Error == "" && !a.seenPlaying.Load() && a.desiredPlay.Load() {
 		playing = true
 	}
-	pos := time.Duration(st.PositionMs) * time.Millisecond
-	dur := time.Duration(st.DurationMs) * time.Millisecond
+	return iosFrozenState{
+		playing: playing,
+		pos:     time.Duration(st.PositionMs) * time.Millisecond,
+		dur:     time.Duration(st.DurationMs) * time.Millisecond,
+	}, true
+}
+
+func (a *iosAudioInstance) applyFrozen(snap iosFrozenState) {
 	a.mu.Lock()
 	if !a.frozen {
 		a.frozen = true
-		a.frozenPlaying = playing
-		a.frozenPos = pos
-		a.frozenDur = dur
+		a.frozenPlaying = snap.playing
+		a.frozenPos = snap.pos
+		a.frozenDur = snap.dur
 	}
 	a.mu.Unlock()
 }
 
-func (a *iosAudioInstance) Play() {
+func (a *iosAudioInstance) isControlAllowed() bool {
 	if !a.active.Load() {
+		return false
+	}
+	a.mu.Lock()
+	frozen := a.frozen
+	a.mu.Unlock()
+	return !frozen
+}
+
+func (a *iosAudioInstance) Play() {
+	if !a.isControlAllowed() {
 		return
 	}
 	a.desiredPlay.Store(true)
@@ -227,7 +257,7 @@ func (a *iosAudioInstance) Play() {
 }
 
 func (a *iosAudioInstance) Pause() {
-	if !a.active.Load() {
+	if !a.isControlAllowed() {
 		return
 	}
 	a.desiredPlay.Store(false)
@@ -236,7 +266,7 @@ func (a *iosAudioInstance) Pause() {
 }
 
 func (a *iosAudioInstance) Stop() {
-	if !a.active.Load() {
+	if !a.isControlAllowed() {
 		return
 	}
 	a.desiredPlay.Store(false)
@@ -294,8 +324,8 @@ func (a *iosAudioInstance) Playing() bool {
 	if st.Ended || st.Error != "" {
 		return false
 	}
-	// AVPlayer 刚开始加载尚未进入 playing 状态时保留期望播放态，避免播放键闪烁。
-	if !a.seenPlaying.Load() && a.desiredPlay.Load() {
+	// AVPlayer 初次加载、恢复起播或中途缓冲时保留期望播放态，避免播放键闪烁与锁屏状态回写旧值。
+	if (st.Buffering || !a.seenPlaying.Load()) && a.desiredPlay.Load() {
 		return true
 	}
 	return false
@@ -330,21 +360,21 @@ func (a *iosAudioInstance) Duration() time.Duration {
 }
 
 func (a *iosAudioInstance) Seek(d time.Duration) {
-	if !a.active.Load() {
+	if !a.isControlAllowed() {
 		return
 	}
 	a.engine.Seek(d)
 }
 
 func (a *iosAudioInstance) SetVolume(v float64) {
-	if !a.active.Load() {
+	if !a.isControlAllowed() {
 		return
 	}
 	a.engine.SetVolume(v)
 }
 
 func (a *iosAudioInstance) SetSpeed(s float64) {
-	if !a.active.Load() {
+	if !a.isControlAllowed() {
 		return
 	}
 	a.engine.SetSpeed(s)
@@ -355,7 +385,7 @@ func (a *iosAudioInstance) OnEnd(fn func()) func() {
 		return func() {}
 	}
 	closer := a.engine.OnEnded(func() {
-		if a.active.Load() {
+		if a.isControlAllowed() {
 			go fn()
 		}
 	})

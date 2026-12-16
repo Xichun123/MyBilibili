@@ -55,7 +55,6 @@ type session struct {
 }
 
 type audioStream struct {
-	mu          sync.RWMutex
 	seekMu      sync.Mutex
 	rs          io.ReadSeeker
 	ra          io.ReaderAt
@@ -64,13 +63,12 @@ type audioStream struct {
 	fileExt     string
 	modTime     time.Time
 	hlsPlan     *trackPlan
-	closed      bool
+	closed      atomic.Bool
+	closeOnce   sync.Once
 }
 
 func (a *audioStream) ReadAt(p []byte, off int64) (int, error) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.closed {
+	if a.closed.Load() {
 		return 0, io.ErrClosedPipe
 	}
 	if a.ra != nil {
@@ -78,6 +76,9 @@ func (a *audioStream) ReadAt(p []byte, off int64) (int, error) {
 	}
 	a.seekMu.Lock()
 	defer a.seekMu.Unlock()
+	if a.closed.Load() {
+		return 0, io.ErrClosedPipe
+	}
 	if _, err := a.rs.Seek(off, io.SeekStart); err != nil {
 		return 0, err
 	}
@@ -85,15 +86,12 @@ func (a *audioStream) ReadAt(p []byte, off int64) (int, error) {
 }
 
 func (a *audioStream) close() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.closed {
-		return
-	}
-	a.closed = true
-	if c, ok := a.rs.(io.Closer); ok {
-		_ = c.Close()
-	}
+	a.closed.Store(true)
+	a.closeOnce.Do(func() {
+		if c, ok := a.rs.(io.Closer); ok {
+			_ = c.Close()
+		}
+	})
 }
 
 // Server 在本机回环地址提供零重封装虚拟 HLS 服务与音频 Range 代理，让系统原生音视频控件
@@ -285,11 +283,15 @@ func probeAudioContainer(rs io.ReadSeeker, totalSize int64) (plan *trackPlan, ex
 			if rn < 16 {
 				return nil, "", ""
 			}
-			boxSize = int64(binary.BigEndian.Uint64(hdr[8:16]))
+			extSize := binary.BigEndian.Uint64(hdr[8:16])
+			if extSize < 16 || extSize > uint64(totalSize-offset) {
+				return nil, "", ""
+			}
+			boxSize = int64(extSize)
 		default:
 			boxSize = int64(size32)
 		}
-		if boxSize < 8 || offset+boxSize > totalSize {
+		if boxSize < 8 || boxSize > totalSize-offset {
 			break
 		}
 		boxEnd := offset + boxSize - 1
@@ -341,11 +343,17 @@ func probeAudioContainer(rs io.ReadSeeker, totalSize int64) (plan *trackPlan, ex
 			}, ".m4a", "audio/mp4"
 		case "moof", "mdat":
 			// 已进入媒体数据区仍未遇到 sidx，说明不是标准单文件 DASH fMP4，走普通 Range 兜底。
-			return nil, ".m4a", "audio/mp4"
+			if hasFtyp || hasMoov {
+				return nil, ".m4a", "audio/mp4"
+			}
+			return nil, "", ""
 		}
 		offset += boxSize
 	}
-	return nil, ".m4a", "audio/mp4"
+	if hasFtyp || hasMoov {
+		return nil, ".m4a", "audio/mp4"
+	}
+	return nil, "", ""
 }
 
 // RemoveAudio 注销并关闭本地音频代理会话。

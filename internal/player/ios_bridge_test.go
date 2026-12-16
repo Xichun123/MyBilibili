@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 
 type fakeIOSEngine struct {
 	mu          sync.Mutex
+	openErr     error
 	openedURLs  []string
 	playCount   int
 	pauseCount  int
@@ -50,6 +52,9 @@ func (n noopCloser) Close() error {
 func (f *fakeIOSEngine) OpenURL(url string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.openErr != nil {
+		return f.openErr
+	}
 	f.openedURLs = append(f.openedURLs, url)
 	// 模拟原生 AVPlayer 替换 item 后瞬间重置状态快照。
 	f.state = iosPlaybackSnapshot{Buffering: true}
@@ -362,4 +367,79 @@ func TestIOSBackendAudioHLSQualitySwitchAndOffline(t *testing.T) {
 	if !vid.closed {
 		t.Fatalf("expected underlying iOS video view closed")
 	}
+}
+
+func TestIOSBackendFailedOpenDoesNotFreezeOldAndFrozenShortCircuitsControls(t *testing.T) {
+	fmp4 := makeTestFMP4(bytes.Repeat([]byte{0x5A}, 1024))
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "audio.m4s", time.Now(), bytes.NewReader(fmp4))
+	}))
+	defer cdn.Close()
+
+	hlsSrv, err := dashhls.NewServer(cdn.Client())
+	if err != nil {
+		t.Fatalf("dashhls.NewServer: %v", err)
+	}
+	defer hlsSrv.Close()
+
+	eng := &fakeIOSEngine{}
+	ab, _, _ := newIOSBackends(eng, nil, hlsSrv, false)
+
+	inst1, err := ab.OpenURL(context.Background(), cdn.Client(), []string{cdn.URL + "/a1.m4s"}, nil, nil, "")
+	if err != nil {
+		t.Fatalf("OpenURL #1: %v", err)
+	}
+	inst1.Play()
+	eng.mu.Lock()
+	eng.state.Playing = true
+	eng.state.PositionMs = 10000
+	eng.openErr = errors.New("avplayer open failed")
+	eng.mu.Unlock()
+
+	// Failed OpenURL #2 must leave inst1 live (not frozen).
+	if _, err := ab.OpenURL(context.Background(), cdn.Client(), []string{cdn.URL + "/a2.m4s"}, nil, nil, ""); err == nil {
+		t.Fatalf("expected OpenURL #2 error")
+	}
+	eng.mu.Lock()
+	eng.state.PositionMs = 25000
+	eng.openErr = nil
+	eng.mu.Unlock()
+	if got := inst1.Position(); got != 25000*time.Millisecond {
+		t.Fatalf("inst1 should remain live after failed OpenURL #2, got pos=%v want 25s", got)
+	}
+
+	// Successful OpenURL #2 freezes inst1; controls on inst1 before Close() must short-circuit.
+	inst2, err := ab.OpenURL(context.Background(), cdn.Client(), []string{cdn.URL + "/a2.m4s"}, nil, nil, "")
+	if err != nil {
+		t.Fatalf("OpenURL #2 retry: %v", err)
+	}
+	inst2.Play()
+	inst2.SetVolume(0.75)
+	inst2.SetSpeed(1.25)
+	inst2.Seek(12 * time.Second)
+
+	eng.mu.Lock()
+	playBefore := eng.playCount
+	pauseBefore := eng.pauseCount
+	stopBefore := eng.stopCount
+	eng.mu.Unlock()
+
+	inst1.Play()
+	inst1.Pause()
+	inst1.Stop()
+	inst1.Seek(99 * time.Second)
+	inst1.SetVolume(0.1)
+	inst1.SetSpeed(2.0)
+
+	eng.mu.Lock()
+	mutated := eng.playCount != playBefore || eng.pauseCount != pauseBefore || eng.stopCount != stopBefore ||
+		eng.lastSeek != 12*time.Second || eng.lastVolume != 0.75 || eng.lastSpeed != 1.25
+	pNow, paNow, stNow, skNow, vNow, spNow := eng.playCount, eng.pauseCount, eng.stopCount, eng.lastSeek, eng.lastVolume, eng.lastSpeed
+	eng.mu.Unlock()
+	if mutated {
+		t.Fatalf("frozen inst1 mutated engine state: play=%d/%d pause=%d/%d stop=%d/%d seek=%v vol=%v speed=%v",
+			pNow, playBefore, paNow, pauseBefore, stNow, stopBefore, skNow, vNow, spNow)
+	}
+	inst1.Close()
+	inst2.Close()
 }

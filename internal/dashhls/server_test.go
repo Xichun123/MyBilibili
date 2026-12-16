@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -288,6 +290,149 @@ func TestAudioHLSEndpointForIOS(t *testing.T) {
 	after.Body.Close()
 	if after.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected 404 after RemoveAudio, got %d", after.StatusCode)
+	}
+}
+
+type blockingReadSeeker struct {
+	size      int64
+	inReadAt  chan struct{}
+	closedCh  chan struct{}
+	closeOnce sync.Once
+	closed    atomic.Bool
+}
+
+func (b *blockingReadSeeker) Read(p []byte) (int, error) {
+	return 0, io.EOF
+}
+
+func (b *blockingReadSeeker) Seek(offset int64, whence int) (int64, error) {
+	switch whence {
+	case io.SeekEnd:
+		return b.size + offset, nil
+	case io.SeekStart:
+		return offset, nil
+	default:
+		return 0, nil
+	}
+}
+
+func (b *blockingReadSeeker) ReadAt(p []byte, off int64) (int, error) {
+	select {
+	case b.inReadAt <- struct{}{}:
+	default:
+	}
+	<-b.closedCh
+	return 0, io.ErrClosedPipe
+}
+
+func (b *blockingReadSeeker) Close() error {
+	b.closed.Store(true)
+	b.closeOnce.Do(func() {
+		close(b.closedCh)
+	})
+	return nil
+}
+
+func TestRemoveAudioInterruptsBlockedReadAtImmediately(t *testing.T) {
+	srv, err := NewServer(nil)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	rs := &blockingReadSeeker{
+		size:     4096,
+		inReadAt: make(chan struct{}, 1),
+		closedCh: make(chan struct{}),
+	}
+	id, audioURL, err := srv.RegisterAudio(rs, "audio/mp4")
+	if err != nil {
+		t.Fatalf("RegisterAudio: %v", err)
+	}
+
+	reqDone := make(chan struct{})
+	go func() {
+		defer close(reqDone)
+		resp, err := http.Get(audioURL)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
+	}()
+
+	select {
+	case <-rs.inReadAt:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for HTTP handler to enter ReadAt")
+	}
+
+	removeDone := make(chan struct{})
+	go func() {
+		srv.RemoveAudio(id)
+		close(removeDone)
+	}()
+
+	select {
+	case <-removeDone:
+	case <-time.After(500 * time.Millisecond):
+		_ = rs.Close()
+		t.Fatalf("RemoveAudio deadlocked/blocked waiting for in-flight ReadAt")
+	}
+
+	if !rs.closed.Load() {
+		t.Fatalf("expected underlying reader Close() to be called")
+	}
+	select {
+	case <-reqDone:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("in-flight HTTP request did not unblock after RemoveAudio")
+	}
+}
+
+func TestProbeAudioContainerEdgeCases(t *testing.T) {
+	// 1. size32 == 1 with extSize < 16 must bail cleanly without overwriting contentType.
+	smallExt := make([]byte, 32)
+	binary.BigEndian.PutUint32(smallExt[0:4], 1)
+	copy(smallExt[4:8], "free")
+	binary.BigEndian.PutUint64(smallExt[8:16], 12)
+	if plan, ext, ct := probeAudioContainer(bytes.NewReader(smallExt), int64(len(smallExt))); plan != nil || ext != "" || ct != "" {
+		t.Fatalf("expected empty probe for invalid extSize<16, got plan=%v ext=%q ct=%q", plan, ext, ct)
+	}
+
+	// 2. size32 == 1 with uint64 overflow sizes must not overflow offset+boxSize.
+	for _, huge := range []uint64{math.MaxUint64, math.MaxInt64, math.MaxInt64 + 1} {
+		overflowBox := make([]byte, 32)
+		binary.BigEndian.PutUint32(overflowBox[0:4], 1)
+		copy(overflowBox[4:8], "free")
+		binary.BigEndian.PutUint64(overflowBox[8:16], huge)
+		if plan, ext, ct := probeAudioContainer(bytes.NewReader(overflowBox), int64(len(overflowBox))); plan != nil || ext != "" || ct != "" {
+			t.Fatalf("expected empty probe for huge extSize=%d, got plan=%v ext=%q ct=%q", huge, plan, ext, ct)
+		}
+	}
+
+	// 3. Non-MP4 payload (e.g. MP3) must return empty ext/ct and preserve caller Content-Type.
+	mp3 := append([]byte("ID3\x03\x00\x00\x00\x00\x00\x00"), bytes.Repeat([]byte{0xFF}, 64)...)
+	if plan, ext, ct := probeAudioContainer(bytes.NewReader(mp3), int64(len(mp3))); plan != nil || ext != "" || ct != "" {
+		t.Fatalf("expected empty probe for non-MP4 stream, got plan=%v ext=%q ct=%q", plan, ext, ct)
+	}
+
+	srv, err := NewServer(nil)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+	id, u, err := srv.RegisterAudioHLS(bytes.NewReader(mp3), "audio/mpeg")
+	if err != nil {
+		t.Fatalf("RegisterAudioHLS mp3: %v", err)
+	}
+	defer srv.RemoveAudio(id)
+	resp, err := http.Get(u)
+	if err != nil {
+		t.Fatalf("GET mp3 fallback: %v", err)
+	}
+	resp.Body.Close()
+	if gotCT := resp.Header.Get("Content-Type"); gotCT != "audio/mpeg" {
+		t.Fatalf("expected caller Content-Type audio/mpeg preserved, got %q", gotCT)
 	}
 }
 

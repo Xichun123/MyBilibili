@@ -65,6 +65,7 @@ private final class IOSAudioHub {
 
     private let snapshotLock = NSLock()
     private var snapshot = StateAnchor()
+    private var snapshotEpoch: UInt64 = 0
 
     private let listenerLock = NSLock()
     private var commandListeners: [UUID: @Sendable (CommandType, Duration) -> Void] = [:]
@@ -83,11 +84,17 @@ private final class IOSAudioHub {
     private var setupDone = false
     private var sessionConfigured = false
     private var generation: UInt64 = 0
+    private var appliedEpoch: UInt64 = 0
+    private var seekToken: UInt64 = 0
     private var desiredVolume: Float = 1.0
     private var desiredSpeed: Float = 1.0
     private var wantsPlay = false
     private var pendingSeekSeconds: Double?
     private var resumeAfterInterruption = false
+    private var interruptionPauseEchoCount = 0
+    private var transitionBgTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var transitionBgTaskToken: UInt64 = 0
+    private var transitionGraceStopAllowed = false
     private var lastNotifiedPlaying = false
     private var currentMeta = TrackMetadata()
 
@@ -190,12 +197,26 @@ private final class IOSAudioHub {
 
         center.nextTrackCommand.isEnabled = true
         center.nextTrackCommand.addTarget { [weak self] _ in
+            if Thread.isMainThread {
+                self?.beginTrackTransitionBackgroundTaskOnMain()
+            } else {
+                DispatchQueue.main.async {
+                    self?.beginTrackTransitionBackgroundTaskOnMain()
+                }
+            }
             self?.emitCommand(.commandNext)
             return .success
         }
 
         center.previousTrackCommand.isEnabled = true
         center.previousTrackCommand.addTarget { [weak self] _ in
+            if Thread.isMainThread {
+                self?.beginTrackTransitionBackgroundTaskOnMain()
+            } else {
+                DispatchQueue.main.async {
+                    self?.beginTrackTransitionBackgroundTaskOnMain()
+                }
+            }
             self?.emitCommand(.commandPrevious)
             return .success
         }
@@ -237,8 +258,70 @@ private final class IOSAudioHub {
         }
     }
 
+    private func beginTrackTransitionBackgroundTaskOnMain() {
+        MainActor.assumeIsolated {
+            let app = UIApplication.shared
+            if transitionBgTaskID != .invalid {
+                app.endBackgroundTask(transitionBgTaskID)
+                transitionBgTaskID = .invalid
+            }
+            transitionBgTaskToken &+= 1
+            let token = transitionBgTaskToken
+            transitionGraceStopAllowed = true
+            let taskID = app.beginBackgroundTask(withName: "TrackTransition") { [weak self] in
+                DispatchQueue.main.async {
+                    self?.endTrackTransitionBackgroundTaskOnMain(matchingToken: token)
+                }
+            }
+            transitionBgTaskID = taskID
+            if taskID != .invalid {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 25.0) { [weak self] in
+                    self?.endTrackTransitionBackgroundTaskOnMain(matchingToken: token)
+                }
+            }
+        }
+    }
+
+    private func endTrackTransitionBackgroundTaskOnMain(matchingToken: UInt64? = nil) {
+        MainActor.assumeIsolated {
+            if let matchingToken, transitionBgTaskToken != matchingToken {
+                return
+            }
+            transitionGraceStopAllowed = false
+            if transitionBgTaskID != .invalid {
+                let taskID = transitionBgTaskID
+                transitionBgTaskID = .invalid
+                UIApplication.shared.endBackgroundTask(taskID)
+            }
+        }
+    }
+
+    private func startPlaybackOnMain() {
+        player.volume = desiredVolume
+        player.defaultRate = desiredSpeed
+        player.play()
+        if player.timeControlStatus == .playing && abs(player.rate - desiredSpeed) > 0.005 {
+            player.rate = desiredSpeed
+        }
+    }
+
+    private func interpolatedPositionMsLocked(_ s: StateAnchor, now: CFTimeInterval) -> Int64 {
+        var pos = s.positionMs
+        if s.playing && s.anchorMediaTime > 0 {
+            let elapsed = max(0.0, now - s.anchorMediaTime)
+            pos += Int64((elapsed * 1000.0 * Double(s.speed)).rounded())
+            if s.durationMs > 0 && pos > s.durationMs {
+                pos = s.durationMs
+            }
+        }
+        return pos
+    }
+
     private func handleTimeControlStatusChangedOnMain() {
         let isPlayingNow = player.timeControlStatus == .playing
+        if isPlayingNow {
+            endTrackTransitionBackgroundTaskOnMain()
+        }
         refreshAnchorOnMain(errorMessage: nil, clearEnded: isPlayingNow)
         if isPlayingNow != lastNotifiedPlaying {
             lastNotifiedPlaying = isPlayingNow
@@ -255,12 +338,14 @@ private final class IOSAudioHub {
         }
         switch type {
         case .began:
-            resumeAfterInterruption = wantsPlay || player.timeControlStatus == .playing
+            let shouldRemember = wantsPlay || player.timeControlStatus == .playing || resumeAfterInterruption
+            resumeAfterInterruption = shouldRemember
             wantsPlay = false
             player.pause()
             refreshAnchorOnMain(errorMessage: nil, clearEnded: false)
             pushNowPlayingOnMain(overridePlaying: false, overridePositionSec: nil, overrideRate: nil)
-            if resumeAfterInterruption {
+            if shouldRemember {
+                interruptionPauseEchoCount += 1
                 emitCommand(.commandPause)
             }
         case .ended:
@@ -272,6 +357,7 @@ private final class IOSAudioHub {
             }
             let wasPlaying = resumeAfterInterruption
             resumeAfterInterruption = false
+            interruptionPauseEchoCount = 0
             if wasPlaying && shouldResume {
                 configureAudioSessionOnMain(activate: true)
                 emitCommand(.commandPlay)
@@ -289,6 +375,8 @@ private final class IOSAudioHub {
         }
         if reason == .oldDeviceUnavailable {
             let wasActive = wantsPlay || player.timeControlStatus == .playing
+            resumeAfterInterruption = false
+            interruptionPauseEchoCount = 0
             if wasActive {
                 wantsPlay = false
                 player.pause()
@@ -334,6 +422,10 @@ private final class IOSAudioHub {
         let effSpeed: Float = player.rate > 0 ? player.rate : max(0.5, desiredSpeed)
 
         snapshotLock.lock()
+        if snapshotEpoch > appliedEpoch {
+            snapshotLock.unlock()
+            return
+        }
         var nextErr = snapshot.error
         if let errorMessage, !errorMessage.isEmpty {
             nextErr = errorMessage
@@ -389,6 +481,8 @@ private final class IOSAudioHub {
         let posSec: Double
         if let overridePositionSec {
             posSec = max(0.0, overridePositionSec)
+        } else if let pending = pendingSeekSeconds {
+            posSec = max(0.0, pending)
         } else if let livePos = validSeconds(player.currentTime()) {
             posSec = livePos
         } else {
@@ -408,20 +502,43 @@ private final class IOSAudioHub {
             throw NSError(domain: "Iosmedia", code: -1, userInfo: [NSLocalizedDescriptionKey: "invalid audio URL: \(rawURL)"])
         }
 
+        let now = CACurrentMediaTime()
+        snapshotLock.lock()
+        snapshotEpoch &+= 1
+        let epoch = snapshotEpoch
+        let curSpeed = snapshot.speed > 0 ? snapshot.speed : 1.0
+        snapshot = StateAnchor(
+            playing: false,
+            buffering: true,
+            ended: false,
+            positionMs: 0,
+            durationMs: 0,
+            speed: curSpeed,
+            anchorMediaTime: now,
+            error: ""
+        )
+        snapshotLock.unlock()
+
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.appliedEpoch = max(self.appliedEpoch, epoch)
             self.ensureSetupOnMain()
             self.configureAudioSessionOnMain(activate: true)
             self.clearItemObserversOnMain()
 
             self.generation &+= 1
             let gen = self.generation
+            self.seekToken &+= 1
             self.pendingSeekSeconds = nil
+            self.resumeAfterInterruption = false
+            self.interruptionPauseEchoCount = 0
+            self.transitionGraceStopAllowed = false
 
-            let asset = AVURLAsset(
-                url: parsed,
-                options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
-            )
+            let usePreciseTiming = parsed.isFileURL || parsed.pathExtension.lowercased() == "m3u8"
+            let assetOptions: [String: Any]? = usePreciseTiming
+                ? [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+                : nil
+            let asset = AVURLAsset(url: parsed, options: assetOptions)
             let item = AVPlayerItem(asset: asset)
             item.audioTimePitchAlgorithm = .spectral
 
@@ -430,28 +547,34 @@ private final class IOSAudioHub {
                     guard let self, self.generation == gen, self.player.currentItem === observedItem else { return }
                     switch observedItem.status {
                     case .readyToPlay:
+                        self.player.volume = self.desiredVolume
+                        self.player.defaultRate = self.desiredSpeed
                         if let seekSec = self.pendingSeekSeconds {
-                            self.pendingSeekSeconds = nil
+                            self.seekToken &+= 1
+                            let tok = self.seekToken
                             let target = CMTime(seconds: seekSec, preferredTimescale: 600)
                             self.player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                                 DispatchQueue.main.async {
-                                    guard let self, self.generation == gen else { return }
+                                    guard let self, self.generation == gen, self.seekToken == tok else { return }
+                                    self.pendingSeekSeconds = nil
+                                    if self.wantsPlay {
+                                        self.startPlaybackOnMain()
+                                    }
                                     self.refreshAnchorOnMain(errorMessage: nil, clearEnded: true)
                                     self.pushNowPlayingOnMain(overridePlaying: nil, overridePositionSec: nil, overrideRate: nil)
                                 }
                             }
-                        }
-                        self.player.volume = self.desiredVolume
-                        self.player.defaultRate = self.desiredSpeed
-                        if self.wantsPlay {
-                            self.player.play()
-                            if self.player.rate > 0 && abs(self.player.rate - self.desiredSpeed) > 0.005 {
-                                self.player.rate = self.desiredSpeed
+                            self.refreshAnchorOnMain(errorMessage: nil, clearEnded: true)
+                            self.pushNowPlayingOnMain(overridePlaying: nil, overridePositionSec: seekSec, overrideRate: nil)
+                        } else {
+                            if self.wantsPlay {
+                                self.startPlaybackOnMain()
                             }
+                            self.refreshAnchorOnMain(errorMessage: nil, clearEnded: true)
+                            self.pushNowPlayingOnMain(overridePlaying: nil, overridePositionSec: nil, overrideRate: nil)
                         }
-                        self.refreshAnchorOnMain(errorMessage: nil, clearEnded: true)
-                        self.pushNowPlayingOnMain(overridePlaying: nil, overridePositionSec: nil, overrideRate: nil)
                     case .failed:
+                        self.endTrackTransitionBackgroundTaskOnMain()
                         let msg = observedItem.error?.localizedDescription ?? "AVPlayer failed to load audio"
                         self.refreshAnchorOnMain(errorMessage: msg, clearEnded: false)
                     default:
@@ -477,6 +600,7 @@ private final class IOSAudioHub {
                 guard let self, self.generation == gen,
                       let endedItem = note.object as? AVPlayerItem,
                       self.player.currentItem === endedItem else { return }
+                self.beginTrackTransitionBackgroundTaskOnMain()
                 self.wantsPlay = false
                 self.refreshAnchorOnMain(errorMessage: nil, clearEnded: false, markEnded: true)
                 self.pushNowPlayingOnMain(overridePlaying: false, overridePositionSec: nil, overrideRate: nil)
@@ -491,6 +615,7 @@ private final class IOSAudioHub {
                 guard let self, self.generation == gen,
                       let failedItem = note.object as? AVPlayerItem,
                       self.player.currentItem === failedItem else { return }
+                self.endTrackTransitionBackgroundTaskOnMain()
                 let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
                 let msg = err?.localizedDescription ?? "audio playback failed"
                 self.refreshAnchorOnMain(errorMessage: msg, clearEnded: false)
@@ -501,43 +626,79 @@ private final class IOSAudioHub {
             self.player.defaultRate = self.desiredSpeed
 
             self.snapshotLock.lock()
-            self.snapshot = StateAnchor(
-                playing: false,
-                buffering: true,
-                ended: false,
-                positionMs: 0,
-                durationMs: 0,
-                speed: self.desiredSpeed,
-                anchorMediaTime: CACurrentMediaTime(),
-                error: ""
-            )
+            if self.snapshotEpoch == self.appliedEpoch {
+                self.snapshot = StateAnchor(
+                    playing: false,
+                    buffering: true,
+                    ended: false,
+                    positionMs: 0,
+                    durationMs: 0,
+                    speed: self.desiredSpeed,
+                    anchorMediaTime: CACurrentMediaTime(),
+                    error: ""
+                )
+            }
             self.snapshotLock.unlock()
         }
     }
 
     func play() {
+        let now = CACurrentMediaTime()
+        snapshotLock.lock()
+        snapshotEpoch &+= 1
+        let epoch = snapshotEpoch
+        if !snapshot.playing {
+            snapshot.buffering = true
+        }
+        snapshot.ended = false
+        snapshot.anchorMediaTime = now
+        snapshotLock.unlock()
+
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.appliedEpoch = max(self.appliedEpoch, epoch)
             self.ensureSetupOnMain()
             self.configureAudioSessionOnMain(activate: true)
             self.wantsPlay = true
             self.resumeAfterInterruption = false
-            self.player.volume = self.desiredVolume
-            self.player.defaultRate = self.desiredSpeed
-            self.player.play()
-            if self.player.timeControlStatus == .playing && abs(self.player.rate - self.desiredSpeed) > 0.005 {
-                self.player.rate = self.desiredSpeed
+            self.interruptionPauseEchoCount = 0
+
+            if self.pendingSeekSeconds != nil {
+                self.player.volume = self.desiredVolume
+                self.player.defaultRate = self.desiredSpeed
+                self.refreshAnchorOnMain(errorMessage: nil, clearEnded: true)
+                self.pushNowPlayingOnMain(overridePlaying: true, overridePositionSec: nil, overrideRate: Double(self.desiredSpeed))
+                return
             }
+
+            self.startPlaybackOnMain()
             self.refreshAnchorOnMain(errorMessage: nil, clearEnded: true)
             self.pushNowPlayingOnMain(overridePlaying: true, overridePositionSec: nil, overrideRate: Double(self.desiredSpeed))
         }
     }
 
     func pause() {
+        let now = CACurrentMediaTime()
+        snapshotLock.lock()
+        snapshotEpoch &+= 1
+        let epoch = snapshotEpoch
+        let frozenPos = interpolatedPositionMsLocked(snapshot, now: now)
+        snapshot.playing = false
+        snapshot.buffering = false
+        snapshot.positionMs = frozenPos
+        snapshot.anchorMediaTime = now
+        snapshotLock.unlock()
+
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.appliedEpoch = max(self.appliedEpoch, epoch)
             self.wantsPlay = false
-            self.resumeAfterInterruption = false
+            if self.interruptionPauseEchoCount > 0 {
+                self.interruptionPauseEchoCount -= 1
+            } else {
+                self.resumeAfterInterruption = false
+                self.endTrackTransitionBackgroundTaskOnMain()
+            }
             self.player.pause()
             self.refreshAnchorOnMain(errorMessage: nil, clearEnded: false)
             self.pushNowPlayingOnMain(overridePlaying: false, overridePositionSec: nil, overrideRate: nil)
@@ -545,18 +706,34 @@ private final class IOSAudioHub {
     }
 
     func stop() {
+        snapshotLock.lock()
+        snapshotEpoch &+= 1
+        let epoch = snapshotEpoch
+        snapshot = StateAnchor()
+        snapshotLock.unlock()
+
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.appliedEpoch = max(self.appliedEpoch, epoch)
             self.generation &+= 1
+            self.seekToken &+= 1
             self.wantsPlay = false
             self.resumeAfterInterruption = false
+            self.interruptionPauseEchoCount = 0
             self.pendingSeekSeconds = nil
+            if self.transitionGraceStopAllowed {
+                self.transitionGraceStopAllowed = false
+            } else {
+                self.endTrackTransitionBackgroundTaskOnMain()
+            }
             self.clearItemObserversOnMain()
             self.player.pause()
             self.player.replaceCurrentItem(with: nil)
 
             self.snapshotLock.lock()
-            self.snapshot = StateAnchor()
+            if self.snapshotEpoch == self.appliedEpoch {
+                self.snapshot = StateAnchor()
+            }
             self.snapshotLock.unlock()
 
             self.pushNowPlayingOnMain(overridePlaying: false, overridePositionSec: 0, overrideRate: 0)
@@ -566,22 +743,40 @@ private final class IOSAudioHub {
     func seek(_ position: Duration) {
         let targetSec = max(0.0, durationToSeconds(position))
         let targetMs = Int64((targetSec * 1000.0).rounded())
+        let now = CACurrentMediaTime()
+        snapshotLock.lock()
+        snapshotEpoch &+= 1
+        let epoch = snapshotEpoch
+        snapshot.positionMs = targetMs
+        snapshot.ended = false
+        snapshot.anchorMediaTime = now
+        snapshotLock.unlock()
+
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.appliedEpoch = max(self.appliedEpoch, epoch)
             guard let item = self.player.currentItem else { return }
             let gen = self.generation
+            self.pendingSeekSeconds = targetSec
             self.refreshAnchorOnMain(errorMessage: nil, clearEnded: true, overridePosMs: targetMs)
             self.pushNowPlayingOnMain(overridePlaying: nil, overridePositionSec: targetSec, overrideRate: nil)
 
             if item.status != .readyToPlay {
-                self.pendingSeekSeconds = targetSec
                 return
             }
-            self.pendingSeekSeconds = nil
+            self.seekToken &+= 1
+            let tok = self.seekToken
             let cm = CMTime(seconds: targetSec, preferredTimescale: 600)
             self.player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                 DispatchQueue.main.async {
-                    guard let self, self.generation == gen else { return }
+                    guard let self, self.generation == gen, self.seekToken == tok else { return }
+                    self.pendingSeekSeconds = nil
+                    if self.wantsPlay && self.player.timeControlStatus != .playing {
+                        self.startPlaybackOnMain()
+                    }
+                    if self.player.timeControlStatus == .playing {
+                        self.endTrackTransitionBackgroundTaskOnMain()
+                    }
                     self.refreshAnchorOnMain(errorMessage: nil, clearEnded: true)
                     self.pushNowPlayingOnMain(overridePlaying: nil, overridePositionSec: nil, overrideRate: nil)
                 }
@@ -614,18 +809,12 @@ private final class IOSAudioHub {
     }
 
     func readState() -> PlaybackState {
+        let now = CACurrentMediaTime()
         snapshotLock.lock()
         let s = snapshot
+        let pos = interpolatedPositionMsLocked(s, now: now)
         snapshotLock.unlock()
 
-        var pos = s.positionMs
-        if s.playing && s.anchorMediaTime > 0 {
-            let elapsed = max(0.0, CACurrentMediaTime() - s.anchorMediaTime)
-            pos += Int64((elapsed * 1000.0 * Double(s.speed)).rounded())
-            if s.durationMs > 0 && pos > s.durationMs {
-                pos = s.durationMs
-            }
-        }
         return PlaybackState(
             playing: s.playing,
             buffering: s.buffering,
