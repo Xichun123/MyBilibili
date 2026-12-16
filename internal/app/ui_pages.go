@@ -418,11 +418,11 @@ func (a *App) renderSearchPage() {
 	ui.Text("搜索").Style(pageHeadingStyle)
 
 	ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-		sf := ui.SearchField(a.searchInput).
+		sf := a.bindTextInput(ui.SearchField(a.searchInput).
 			Placeholder("搜歌名、歌手、翻唱、现场 Live，或粘贴 BV 号…").
 			OnSubmit(func() {
 				a.RunSearch(a.searchInput.Peek())
-			})
+			}))
 		sf.Key("main-search").Style(s.Grow(1))
 		ui.PrimaryButton("搜索").Key("main-search-go").OnClick(func() {
 			a.RunSearch(a.searchInput.Peek())
@@ -1382,6 +1382,21 @@ func (a *App) renderSettingsPage() {
 						a.SetMVLyricsVisible(!a.mvLyricsVisible.Peek())
 					}).Key("set-mv-lyrics")
 				})
+
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(func() s.Color { return a.palette().Border }))
+
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(16)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+						ui.Text("收藏单曲防重模式").Style(s.FontSize(14), s.FontWeight(600), s.TextColor(func() s.Color { return a.palette().Text }))
+						ui.Text("点红心或加入歌单时自动检测不同 BV 号的同名歌曲并提醒确认，避免重复收藏").Style(
+							s.FontSize(12),
+							s.TextColor(func() s.Color { return a.palette().TextMuted }),
+						)
+					})
+					deskSwitch(a.favoriteDedup.Get, "收藏单曲防重模式", a.palette, func() {
+						a.SetFavoriteDedupEnabled(!a.favoriteDedup.Peek())
+					}).Key("set-fav-dedup")
+				})
 			})
 		})
 
@@ -1700,35 +1715,35 @@ func (a *App) renderWebDAVSettingsCard() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 					ui.Text("服务器地址").Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(func() s.Color { return a.palette().TextSecondary }), s.Width(74), s.NoWrap(true))
-					inp := ui.TextInput(a.webdavEndpoint).Placeholder("例如 https://dav.jianguoyun.com/dav/")
+					inp := a.bindTextInput(ui.TextInput(a.webdavEndpoint).Placeholder("例如 https://dav.jianguoyun.com/dav/"))
 					inp.Key("wd-endpoint").Style(s.Grow(1))
 				})
 				ui.DynamicOn(func() bool { return isMobileLayout(c) }, func(mob bool) {
 					if mob {
 						ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 							ui.Text("用户名").Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(func() s.Color { return a.palette().TextSecondary }), s.Width(74), s.NoWrap(true))
-							inp := ui.TextInput(a.webdavUsername).Placeholder("账号或邮箱")
+							inp := a.bindTextInput(ui.TextInput(a.webdavUsername).Placeholder("账号或邮箱"))
 							inp.Key("wd-user").Style(s.Grow(1))
 						})
 						ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 							ui.Text("密码").Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(func() s.Color { return a.palette().TextSecondary }), s.Width(74), s.NoWrap(true))
-							inp := ui.TextInput(a.webdavPassword).Password(true).Placeholder("应用专用密码")
+							inp := a.bindTextInput(ui.TextInput(a.webdavPassword).Password(true).Placeholder("应用专用密码"))
 							inp.Key("wd-pass").Style(s.Grow(1))
 						})
 					} else {
 						ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 							ui.Text("用户名").Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(func() s.Color { return a.palette().TextSecondary }), s.Width(74), s.NoWrap(true))
-							uInp := ui.TextInput(a.webdavUsername).Placeholder("账号或邮箱")
+							uInp := a.bindTextInput(ui.TextInput(a.webdavUsername).Placeholder("账号或邮箱"))
 							uInp.Key("wd-user").Style(s.Grow(1))
 							ui.Text("密码").Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(func() s.Color { return a.palette().TextSecondary }), s.Width(40), s.NoWrap(true))
-							pInp := ui.TextInput(a.webdavPassword).Password(true).Placeholder("应用专用密码")
+							pInp := a.bindTextInput(ui.TextInput(a.webdavPassword).Password(true).Placeholder("应用专用密码"))
 							pInp.Key("wd-pass").Style(s.Grow(1))
 						})
 					}
 				})
 				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 					ui.Text("远端目录").Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(func() s.Color { return a.palette().TextSecondary }), s.Width(74), s.NoWrap(true))
-					dInp := ui.TextInput(a.webdavRemoteDir).Placeholder("/MyBilibili")
+					dInp := a.bindTextInput(ui.TextInput(a.webdavRemoteDir).Placeholder("/MyBilibili"))
 					dInp.Key("wd-dir").Style(s.Grow(1))
 					ui.Button("保存配置").Key("wd-save").OnClick(func() {
 						a.SaveWebDAVSettings()

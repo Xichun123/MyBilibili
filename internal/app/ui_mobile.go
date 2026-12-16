@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui/mobile"
 
 	"mybilibili/internal/bilibili"
+	"mybilibili/internal/library"
 	"mybilibili/internal/lyrics"
 	"mybilibili/internal/player"
 )
@@ -161,6 +162,8 @@ func (a *App) hasMobileSheetOpen() bool {
 		a.loginModalOpen.Get() ||
 		a.lyricModalOpen.Get() ||
 		(a.addToPlModalOpen.Get() && a.addToPlTrack.Get() != nil) ||
+		(a.dedupModalOpen.Get() && a.dedupPending.Get() != nil) ||
+		a.mobileLoopSheetOpen.Get() ||
 		a.mobileNewPlSheetOpen.Get() ||
 		a.renamePlModalOpen.Get()
 }
@@ -915,13 +918,13 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 		}),
 	).Children(func() {
 		ui.Icon(iconSearch).Style(style.Width(15), style.Height(15), style.TextColor(func() style.Color { return a.mobilePalette().TextMuted }))
-		inp := ui.TextInputBase(a.directLinkInput).Placeholder("粘贴 BV 号或搜歌名…").OnSubmit(func() {
+		inp := a.bindTextInput(ui.TextInputBase(a.directLinkInput).Placeholder("粘贴 BV 号或搜歌名…").OnSubmit(func() {
 			q := strings.TrimSpace(a.directLinkInput.Peek())
 			if q != "" {
 				a.directLinkInput.Set("")
 				a.RunSearch(q)
 			}
-		})
+		}))
 		inp.Key("mob-direct-bv").FocusRing(false).Style(
 			style.FontSize(13.5),
 			style.TextColor(func() style.Color { return a.mobilePalette().Text }),
@@ -1158,9 +1161,9 @@ func (a *App) renderMobileSearchPage() {
 		}),
 	).Children(func() {
 		ui.Icon(iconSearch).Style(style.Width(16), style.Height(16), style.TextColor(func() style.Color { return a.mobilePalette().TextMuted }))
-		inp := ui.TextInputBase(a.searchInput).Placeholder("搜歌名、歌手、Live 或粘贴 BV 号…").OnSubmit(func() {
+		inp := a.bindTextInput(ui.TextInputBase(a.searchInput).Placeholder("搜歌名、歌手、Live 或粘贴 BV 号…").OnSubmit(func() {
 			a.RunSearch(a.searchInput.Peek())
-		})
+		}))
 		inp.Key("mob-search").FocusRing(false).Style(
 			style.FontSize(14),
 			style.TextColor(func() style.Color { return a.mobilePalette().Text }),
@@ -2445,6 +2448,24 @@ func (a *App) renderMobilePlaybackSubPage() {
 			})
 			mobSettingsFooter("部分 B 站 MV 画面自带内嵌字幕，默认关闭以避免重叠；横屏看视频时也可随时开关。", mp)
 		})
+
+		ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
+			ui.Text("收藏防重").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mp.TextMuted), style.Padding(2, 12, 0, 12))
+			ui.Row().Style(
+				style.Width(style.Fill),
+				style.Padding(13, 16),
+				style.Justify(style.SpaceBetween),
+				style.Align(style.Center),
+				style.Gap(12),
+				mobCardStyle(mp, 16),
+			).Children(func() {
+				ui.Text("收藏单曲防重模式").Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(mp.Text), style.Grow(1))
+				mobSwitch(a.favoriteDedup, "收藏单曲防重模式", func() {
+					a.SetFavoriteDedupEnabled(!a.favoriteDedup.Peek())
+				}).Key("mob-set-fav-dedup")
+			})
+			mobSettingsFooter("点红心或加入歌单时，自动检测不同 BV 号的同名歌曲并弹窗确认，避免重复收藏。", mp)
+		})
 	})
 }
 
@@ -2621,7 +2642,7 @@ func (a *App) renderMobileWebDAVSubPage() {
 				}
 				ui.Row().Style(style.Width(style.Fill), style.Height(48), style.Padding(0, 16), style.Align(style.Center), style.Gap(10)).Children(func() {
 					ui.Text(f.label).Style(style.Width(60), style.FontSize(14), style.FontWeight(500), style.TextColor(func() style.Color { return a.mobilePalette().Text }), style.NoWrap(true))
-					inp := ui.TextInputBase(f.sig).Placeholder(f.placeholder)
+					inp := a.bindTextInput(ui.TextInputBase(f.sig).Placeholder(f.placeholder))
 					if f.password {
 						inp.Password(true)
 					}
@@ -3559,7 +3580,7 @@ func (a *App) renderMobileNowPlayingCard(getVideo func() player.VideoInstance) {
 								if tr == nil {
 									return
 								}
-								liked := a.store.IsFavorite(tr.Key())
+								liked := a.store.IsFavoriteTrack(*tr)
 								hIcon := iconHeart
 								hColor := textSub
 								if liked {
@@ -3568,8 +3589,7 @@ func (a *App) renderMobileNowPlayingCard(getVideo func() player.VideoInstance) {
 								}
 								tCopy := *tr
 								mobCircleIconBtn(hIcon, 21, 38, hColor, style.Transparent, "喜欢").Key("mob-np-like").OnClick(func() {
-									_, _ = a.store.ToggleFavorite(tCopy)
-									bumpSig(a.libraryVer)
+									a.RequestToggleFavorite(tCopy)
 								})
 							})
 						})
@@ -3667,17 +3687,13 @@ func (a *App) renderMobileNowPlayingCard(getVideo func() player.VideoInstance) {
 				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Padding(4, 4, 0, 4)).Children(func() {
 					ui.Dynamic(func() {
 						mode := getSnap().LoopMode
-						loopIcon := iconRepeat
+						loopIcon := loopModeIcon(mode)
 						loopColor := textSub
-						if mode == player.LoopOne {
-							loopIcon = iconRepeat1
-							loopColor = npMobPal.Accent
-						} else if mode == player.LoopShuffle {
-							loopIcon = iconShuffle
+						if mode != player.LoopList {
 							loopColor = npMobPal.Accent
 						}
-						mobCircleIconBtn(loopIcon, 20, 40, loopColor, style.Transparent, mode.Label()).Key("mob-np-loop").OnClick(func() {
-							a.player.CycleLoopMode()
+						mobCircleIconBtn(loopIcon, 20, 40, loopColor, style.Transparent, "播放模式："+mode.Label()).Key("mob-np-loop").OnClick(func() {
+							a.mobileLoopSheetOpen.Set(true)
 						})
 					})
 					mobCircleIconBtn(iconPrev, 26, 46, textMain, style.Transparent, "上一首").Key("mob-np-prev").OnClick(func() {
@@ -4362,14 +4378,14 @@ func (a *App) renderMobileLoginSheet() {
 						style.Background(func() style.Color { return a.mobilePalette().SurfaceRaised }),
 						style.Align(style.Center),
 					).Children(func() {
-						inp := ui.TextInputBase(a.cookieInput).Placeholder("粘贴 SESSDATA 或完整 Cookie").OnSubmit(func() {
+						inp := a.bindTextInput(ui.TextInputBase(a.cookieInput).Placeholder("粘贴 SESSDATA 或完整 Cookie").OnSubmit(func() {
 							a.dataMu.RLock()
 							busy := a.cookieBusy
 							a.dataMu.RUnlock()
 							if !busy {
 								a.LoginWithCookie(a.cookieInput.Peek())
 							}
-						})
+						}))
 						inp.Key("mob-cookie-input").FocusRing(false).Style(
 							style.FontSize(13.5),
 							style.TextColor(func() style.Color { return a.mobilePalette().Text }),
@@ -4423,6 +4439,8 @@ func (a *App) renderMobileAddToPlaylistSheet() {
 				track := *tr
 				mp := a.mobilePalette()
 				pls := a.store.Playlists()
+				dedupOn := a.favoriteDedup.Get()
+				noise := a.store.CustomNoiseWords()
 
 				ui.Text(track.DisplayTitle()).Style(style.FontSize(13), style.TextColor(mp.TextSub), style.SingleLine(true))
 				if len(pls) == 0 {
@@ -4446,6 +4464,7 @@ func (a *App) renderMobileAddToPlaylistSheet() {
 					ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 						for _, item := range pls {
 							pl := item
+							dup := library.FindDuplicateInTracks(track, pl.Tracks, noise, dedupOn)
 							btn := ui.Row().Key("mob-pick-pl-"+pl.ID).Style(
 								style.Width(style.Fill),
 								style.Padding(12, 14),
@@ -4458,13 +4477,21 @@ func (a *App) renderMobileAddToPlaylistSheet() {
 							)
 							btn.Children(func() {
 								ui.Text(pl.Name).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(mp.Text), style.SingleLine(true), style.Grow(1))
-								ui.Textf("%d 首", len(pl.Tracks)).Style(style.FontSize(12), style.TextColor(mp.TextSub), style.NoWrap(true))
+								ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
+									if dup.Kind == library.DuplicateSameVideo {
+										ui.Box().Style(style.Padding(2, 7), style.Radius(6), style.Background(mp.Surface)).Children(func() {
+											ui.Text("已在歌单").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(mp.TextMuted), style.NoWrap(true))
+										})
+									} else if dup.Kind == library.DuplicateSameSong {
+										ui.Box().Style(style.Padding(2, 7), style.Radius(6), style.Background(mp.AccentSoft)).Children(func() {
+											ui.Text("已有同名").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(mp.Accent), style.NoWrap(true))
+										})
+									}
+									ui.Textf("%d 首", len(pl.Tracks)).Style(style.FontSize(12), style.TextColor(mp.TextSub), style.NoWrap(true))
+								})
 							})
 							btn.OnClick(func() {
-								_ = a.store.AddTrackToPlaylist(pl.ID, track)
-								bumpSig(a.libraryVer)
-								a.addToPlModalOpen.Set(false)
-								a.showToast("已添加到歌单：" + pl.Name)
+								a.RequestAddTrackToPlaylist(pl.ID, pl.Name, track)
 							})
 						}
 					})
@@ -4491,12 +4518,12 @@ func (a *App) renderMobileNewPlaylistSheet() {
 				style.Background(func() style.Color { return a.mobilePalette().SurfaceRaised }),
 				style.Align(style.Center),
 			).Children(func() {
-				inp := ui.TextInputBase(a.newPlaylistName).Placeholder("输入歌单名称…").OnSubmit(func() {
+				inp := a.bindTextInput(ui.TextInputBase(a.newPlaylistName).Placeholder("输入歌单名称…").OnSubmit(func() {
 					if strings.TrimSpace(a.newPlaylistName.Peek()) != "" {
 						a.createPlaylistFromInput()
 						a.mobileNewPlSheetOpen.Set(false)
 					}
-				})
+				}))
 				inp.Key("mob-new-pl-inp").FocusRing(false).Style(
 					style.FontSize(14),
 					style.TextColor(func() style.Color { return a.mobilePalette().Text }),
@@ -4551,9 +4578,9 @@ func (a *App) renderMobileRenamePlaylistSheet() {
 					style.Background(func() style.Color { return a.mobilePalette().SurfaceRaised }),
 					style.Align(style.Center),
 				).Children(func() {
-					inp := ui.TextInputBase(a.renamePlInput).Placeholder("输入新的歌单名称…").OnSubmit(func() {
+					inp := a.bindTextInput(ui.TextInputBase(a.renamePlInput).Placeholder("输入新的歌单名称…").OnSubmit(func() {
 						a.submitRenamePlaylist()
-					})
+					}))
 					inp.Key("mob-renamepl-inp").Label("新的歌单名称").AutoFocus().FocusRing(false).Style(
 						style.FontSize(14),
 						style.TextColor(func() style.Color { return a.mobilePalette().Text }),
@@ -4618,9 +4645,9 @@ func (a *App) renderMobileLyricSearchSheet() {
 				style.Gap(8),
 			).Children(func() {
 				ui.Icon(iconSearch).Style(style.Width(15), style.Height(15), style.TextColor(func() style.Color { return getMP().TextMuted }))
-				inp := ui.TextInputBase(a.lyricSearchInput).Placeholder("输入歌名或歌手名…").OnSubmit(func() {
+				inp := a.bindTextInput(ui.TextInputBase(a.lyricSearchInput).Placeholder("输入歌名或歌手名…").OnSubmit(func() {
 					a.SearchLyricCandidates(a.lyricSearchInput.Peek())
-				})
+				}))
 				inp.Key("mob-lrc-input").FocusRing(false).Style(
 					style.FontSize(14),
 					style.TextColor(func() style.Color { return getMP().Text }),
@@ -4696,6 +4723,146 @@ func (a *App) renderMobileLyricSearchSheet() {
 								a.ApplyLyricCandidate(cand)
 							})
 						}
+					})
+				})
+			})
+		},
+	)
+}
+
+// renderMobileLoopModeSheet 移动端播放模式三选一底部抽屉。
+func (a *App) renderMobileLoopModeSheet() {
+	mp := mobilePaletteFor(true)
+	a.renderMobileBottomSheet(
+		"mob-loop",
+		func() string { return "选择播放模式" },
+		"关闭",
+		0.46,
+		func() mobilePalette { return mp },
+		func() { a.mobileLoopSheetOpen.Set(false) },
+		func() {
+			ui.Dynamic(func() {
+				a.playerVer.Get()
+				curMode := a.player.Snapshot().LoopMode
+				ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					for _, item := range allLoopModeOptions {
+						opt := item
+						active := curMode == opt.mode
+						rowBg := mp.SurfaceRaised
+						fg := mp.Text
+						if active {
+							rowBg = mp.AccentSoft
+							fg = mp.Accent
+						}
+						row := ui.Row().Key(fmt.Sprintf("mob-loop-opt-%d", int(opt.mode))).
+							Role(ui.RoleButton).Label(opt.name).Checked(active).
+							Style(
+								style.Width(style.Fill),
+								style.Padding(12, 14),
+								style.Radius(14),
+								style.Background(rowBg),
+								style.Align(style.Center),
+								style.Justify(style.SpaceBetween),
+								style.Gap(12),
+								style.Cursor(style.CursorPointer),
+							)
+						row.Children(func() {
+							ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(12)).Children(func() {
+								ui.Box().Style(style.Width(34), style.Height(34), style.Radius(10), style.Background(colorWhite.Alpha(0.08)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+									ui.Icon(opt.icon).Style(style.Width(17), style.Height(17), style.TextColor(fg))
+								})
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+									ui.Text(opt.name).Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(fg), style.NoWrap(true))
+									ui.Text(opt.desc).Style(style.FontSize(12), style.TextColor(mp.TextSub), style.SingleLine(true))
+								})
+							})
+							if active {
+								ui.Icon(iconCheck).Style(style.Width(18), style.Height(18), style.TextColor(mp.Accent), style.NoShrink(true))
+							}
+						})
+						row.OnClick(func() {
+							if runtime.GOOS == "android" || runtime.GOOS == "ios" {
+								mygo.Haptics.Selection()
+							}
+							a.SetLoopMode(opt.mode)
+						})
+					}
+				})
+			})
+		},
+	)
+}
+
+// renderMobileDedupSheet 移动端跨 BV 号同名收藏防重确认底部抽屉。
+func (a *App) renderMobileDedupSheet() {
+	a.renderMobileBottomSheet(
+		"mob-dedup",
+		func() string { return "检测到同名收藏" },
+		"关闭",
+		0.56,
+		a.mobilePalette,
+		func() { a.CancelDedupCollect() },
+		func() {
+			ui.Dynamic(func() {
+				mp := a.mobilePalette()
+				p := a.dedupPending.Get()
+				if p == nil {
+					return
+				}
+				destName := "「我喜欢的音乐」"
+				if p.PlaylistName != "" {
+					destName = "歌单「" + p.PlaylistName + "」"
+				}
+				ui.Text(destName+"已有不同视频源的同名歌曲，是否继续？").Style(
+					style.FontSize(13),
+					style.LineHeight(1.5),
+					style.TextColor(mp.TextSub),
+				)
+
+				renderCard := func(tag string, tr bilibili.Track, highlight bool) {
+					tagBg := mp.Surface
+					tagFg := mp.TextMuted
+					if highlight {
+						tagBg = mp.AccentSoft
+						tagFg = mp.Accent
+					}
+					meta := tr.Subtitle()
+					if tr.Duration > 0 {
+						if meta != "" {
+							meta += " · "
+						}
+						meta += formatSeconds(tr.Duration)
+					}
+					if tr.BVID != "" {
+						if meta != "" {
+							meta += " · "
+						}
+						meta += tr.BVID
+					}
+					ui.Column().Style(style.Width(style.Fill), style.Padding(11, 13), style.Radius(12), style.Background(mp.SurfaceRaised), style.Gap(4)).Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+							ui.Box().Style(style.Padding(1.5, 6), style.Radius(5), style.Background(tagBg)).Children(func() {
+								ui.Text(tag).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(tagFg), style.NoWrap(true))
+							})
+							ui.Text(tr.DisplayTitle()).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(mp.Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+						})
+						if meta != "" {
+							ui.Text(meta).Style(style.FontSize(11.5), style.FontFeatures("tnum"), style.TextColor(mp.TextMuted), style.SingleLine(true))
+						}
+					})
+				}
+
+				ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					renderCard("已有收藏", p.Existing, true)
+					renderCard("本次收藏", p.Target, false)
+				})
+
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
+					mobActionPill(nil, "仍然收藏", mp.SurfaceRaised, mp.Text, 40).Key("mob-dedup-confirm").Style(style.Grow(1)).OnClick(func() {
+						a.ConfirmDedupCollect()
+					})
+					mobActionPill(nil, "取消", mp.Accent, colorWhite, 40).Key("mob-dedup-cancel").Style(style.Grow(1)).OnClick(func() {
+						a.CancelDedupCollect()
 					})
 				})
 			})

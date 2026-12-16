@@ -1479,6 +1479,22 @@ func (c *Controller) CycleLoopMode() {
 	c.notify()
 }
 
+// SetLoopMode 直接设置播放循环模式。
+func (c *Controller) SetLoopMode(mode LoopMode) {
+	switch mode {
+	case LoopList, LoopOne, LoopShuffle:
+	default:
+		mode = LoopList
+	}
+	c.mu.Lock()
+	changed := c.loopMode != mode
+	c.loopMode = mode
+	c.mu.Unlock()
+	if changed {
+		c.notify()
+	}
+}
+
 // Next 切到下一首。
 func (c *Controller) Next() {
 	c.mu.Lock()

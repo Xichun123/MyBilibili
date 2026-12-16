@@ -129,6 +129,14 @@ func (f *fakeTrayPlayer) CycleLoopMode() {
 	f.notify()
 }
 
+func (f *fakeTrayPlayer) SetLoopMode(mode player.LoopMode) {
+	f.mu.Lock()
+	f.record("setLoop")
+	f.snap.LoopMode = mode
+	f.mu.Unlock()
+	f.notify()
+}
+
 func (f *fakeTrayPlayer) PlayAt(i int) {
 	f.mu.Lock()
 	f.record("playAt")

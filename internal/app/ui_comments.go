@@ -143,6 +143,10 @@ func (a *App) RefreshComments(track bilibili.Track) {
 	sort := a.commentSort
 	manual := a.commentSourceManual
 	a.dataMu.RUnlock()
+	a.postMain(func() {
+		a.resetScrollState(fmt.Sprintf("desk-cmt-scroll-%s-%s-%s", track.Key(), src, sort))
+		a.resetScrollState(fmt.Sprintf("mob-cmt-scroll-%s-%s-%s", track.Key(), src, sort))
+	})
 	a.loadCommentsForTrack(track, src, sort, manual)
 }
 
@@ -642,6 +646,50 @@ func (a *App) copyCommentText(text string) {
 	a.showToast("已复制评论内容")
 }
 
+// commentBodyFrameKey 用于稳定评论区主体容器，仅在曲目/评论源/排序/页面态切换时重建 ScrollView，
+// 展开全文、展开/收起楼中楼或加载更多时保持 ScrollView 存活与滚动位置不跳顶。
+type commentBodyFrameKey struct {
+	trackKey string
+	source   comments.Source
+	sort     comments.SortMode
+	mode     int // 0 no-track, 1 loading, 2 no-match, 3 error, 4 empty, 5 list
+}
+
+func (a *App) currentCommentBodyFrameKey() commentBodyFrameKey {
+	a.playerVer.Get()
+	a.commentsVer.Get()
+	snap := a.player.Snapshot()
+	if snap.Track == nil {
+		return commentBodyFrameKey{mode: 0}
+	}
+	a.dataMu.RLock()
+	src := a.commentSource
+	sort := a.commentSort
+	loading := a.commentLoading
+	errMsg := a.commentErr
+	matchSongID := a.commentMatchSongID
+	itemCount := len(a.commentItems)
+	a.dataMu.RUnlock()
+
+	mode := 5
+	switch {
+	case loading:
+		mode = 1
+	case src == comments.SourceNetEase && matchSongID == "":
+		mode = 2
+	case errMsg != "":
+		mode = 3
+	case itemCount == 0:
+		mode = 4
+	}
+	return commentBodyFrameKey{
+		trackKey: snap.Track.Key(),
+		source:   src,
+		sort:     sort,
+		mode:     mode,
+	}
+}
+
 // renderDesktopCommentsPanel 渲染桌面端全屏正在播放页右侧「评论」面板（双源：网易云热评 + B 站评论）。
 func (a *App) renderDesktopCommentsPanel(pal Palette, textMain, textSub, textMuted style.Color) {
 	// 按需加载当前播放曲目的评论（放在 Watch 中避免在组件体写入信号）
@@ -682,35 +730,28 @@ func (a *App) renderDesktopCommentsPanel(pal Palette, textMain, textSub, textMut
 		el.OnClick(onClick)
 	}
 
-	ui.Dynamic(func() {
-		a.playerVer.Get()
-		a.commentsVer.Get()
-		snap := a.player.Snapshot()
-		if snap.Track == nil {
-			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-				ui.Text("播放歌曲后即可查看评论").Style(style.FontSize(14), style.TextColor(textMuted))
-			})
-			return
-		}
-		track := *snap.Track
+	ui.Column().Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Width(style.Fill), style.Gap(10)).Children(func() {
+		// 顶栏（双源切换、排序、来源匹配条）独立响应更新，不包裹 ScrollView
+		ui.Dynamic(func() {
+			a.playerVer.Get()
+			a.commentsVer.Get()
+			snap := a.player.Snapshot()
+			if snap.Track == nil {
+				return
+			}
+			track := *snap.Track
 
-		a.dataMu.RLock()
-		src := a.commentSource
-		sort := a.commentSort
-		loading := a.commentLoading
-		loadingMore := a.commentLoadingMore
-		errMsg := a.commentErr
-		items := append([]comments.Comment(nil), a.commentItems...)
-		total := a.commentTotal
-		hasMore := a.commentHasMore
-		guestLimited := a.commentGuestLimited
-		matchSongID := a.commentMatchSongID
-		matchTitle := a.commentMatchTitle
-		matchArtist := a.commentMatchArtist
-		matchManual := a.commentMatchManual
-		a.dataMu.RUnlock()
+			a.dataMu.RLock()
+			src := a.commentSource
+			sort := a.commentSort
+			loading := a.commentLoading
+			total := a.commentTotal
+			matchSongID := a.commentMatchSongID
+			matchTitle := a.commentMatchTitle
+			matchArtist := a.commentMatchArtist
+			matchManual := a.commentMatchManual
+			a.dataMu.RUnlock()
 
-		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Width(style.Fill), style.Gap(10)).Children(func() {
 			// 工具栏：双源切换 + 排序切换 + 刷新
 			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(8)).Children(func() {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
@@ -779,19 +820,26 @@ func (a *App) renderDesktopCommentsPanel(pal Palette, textMain, textSub, textMut
 					ui.Textf("该视频共 %dP，B 站评论区为整部合集共用", track.TotalPages).Style(style.FontSize(11.5), style.TextColor(textMuted), style.SingleLine(true))
 				})
 			}
+		})
 
-			// 评论主体区域
-			switch {
-			case loading:
+		// 评论主体区域：按结构帧键隔离，ScrollView 在列表态内持久存活，展开长评/楼中楼/加载更多绝不回顶
+		ui.DynamicOn(a.currentCommentBodyFrameKey, func(fk commentBodyFrameKey) {
+			switch fk.mode {
+			case 0:
+				ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					ui.Text("播放歌曲后即可查看评论").Style(style.FontSize(14), style.TextColor(textMuted))
+				})
+
+			case 1:
 				ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
 					msg := "正在匹配网易云歌曲并加载热评…"
-					if src == comments.SourceBilibili {
+					if fk.source == comments.SourceBilibili {
 						msg = "正在加载 B 站原视频评论…"
 					}
 					loadingNotice(msg, textSub, pal.Accent)
 				})
 
-			case src == comments.SourceNetEase && matchSongID == "":
+			case 2:
 				ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(0, 24)).Children(func() {
 					ui.Icon(iconComment).Style(style.Width(28), style.Height(28), style.TextColor(textMuted))
 					ui.Text("暂未自动匹配到对应的网易云原曲").Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(textMain))
@@ -802,71 +850,100 @@ func (a *App) renderDesktopCommentsPanel(pal Palette, textMain, textSub, textMut
 							ui.Text("手动搜索网易云歌曲").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(colorWhite), style.NoWrap(true))
 						})
 						cta.OnClick(func() {
-							a.OpenCommentSongMatcher(track)
+							if tr := a.player.Snapshot().Track; tr != nil {
+								a.OpenCommentSongMatcher(*tr)
+							}
 						})
 						smallGlassPill("cmt-fallback-bili", "切到 B 站评论", "切换查看 B 站原视频评论", false, func() {
-							a.SwitchCommentSource(track, comments.SourceBilibili)
+							if tr := a.player.Snapshot().Track; tr != nil {
+								a.SwitchCommentSource(*tr, comments.SourceBilibili)
+							}
 						})
 					})
 				})
 
-			case errMsg != "":
-				ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
-					ui.Text(errMsg).Style(style.FontSize(13.5), style.TextColor(textSub))
-					smallGlassPill("cmt-retry", "重新加载", "重新加载评论", true, func() {
-						a.RefreshComments(track)
+			case 3:
+				ui.Dynamic(func() {
+					a.commentsVer.Get()
+					a.dataMu.RLock()
+					errMsg := a.commentErr
+					a.dataMu.RUnlock()
+					ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
+						ui.Text(errMsg).Style(style.FontSize(13.5), style.TextColor(textSub))
+						smallGlassPill("cmt-retry", "重新加载", "重新加载评论", true, func() {
+							if tr := a.player.Snapshot().Track; tr != nil {
+								a.RefreshComments(*tr)
+							}
+						})
 					})
 				})
 
-			case len(items) == 0:
+			case 4:
 				ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
 					ui.Text("暂无评论").Style(style.FontSize(14), style.TextColor(textSub))
-					if src == comments.SourceNetEase {
+					if fk.source == comments.SourceNetEase {
 						smallGlassPill("cmt-empty-rebind", "换一首匹配歌曲", "重新搜索网易云歌曲", false, func() {
-							a.OpenCommentSongMatcher(track)
+							if tr := a.player.Snapshot().Track; tr != nil {
+								a.OpenCommentSongMatcher(*tr)
+							}
 						})
 					}
 				})
 
 			default:
-				scrollKey := fmt.Sprintf("desk-cmt-scroll-%s-%s-%s", track.Key(), src, sort)
-				ui.ScrollView().Key(scrollKey).Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+				scrollKey := fmt.Sprintf("desk-cmt-scroll-%s-%s-%s", fk.trackKey, fk.source, fk.sort)
+				ui.ScrollView().Key(scrollKey).TrackScroll(a.scrollStateFor(scrollKey)).Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 					ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.Padding(0, 12, 16, 0)).Children(func() {
-						for i, item := range items {
-							a.renderDesktopCommentCard(pal, track, item, i, textMain, textSub, textMuted)
-						}
+						ui.Dynamic(func() {
+							a.commentsVer.Get()
+							snap := a.player.Snapshot()
+							if snap.Track == nil {
+								return
+							}
+							track := *snap.Track
+							a.dataMu.RLock()
+							items := append([]comments.Comment(nil), a.commentItems...)
+							loadingMore := a.commentLoadingMore
+							hasMore := a.commentHasMore
+							guestLimited := a.commentGuestLimited
+							a.dataMu.RUnlock()
 
-						if guestLimited {
-							ui.Row().Style(style.Width(style.Fill), style.Padding(12, 14), style.Radius(12), style.Background(colorWhite.Alpha(0.075)), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(10)).Children(func() {
-								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-									ui.Text("未登录 B 站仅展示前 3 条热评").Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(textMain))
-									ui.Text("登录 B 站账号即可浏览完整评论区与楼中楼").Style(style.FontSize(11.5), style.TextColor(textMuted))
+							for i, item := range items {
+								a.renderDesktopCommentCard(pal, track, item, i, textMain, textSub, textMuted)
+							}
+
+							if guestLimited {
+								ui.Row().Style(style.Width(style.Fill), style.Padding(12, 14), style.Radius(12), style.Background(colorWhite.Alpha(0.075)), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(10)).Children(func() {
+									ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+										ui.Text("未登录 B 站仅展示前 3 条热评").Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(textMain))
+										ui.Text("登录 B 站账号即可浏览完整评论区与楼中楼").Style(style.FontSize(11.5), style.TextColor(textMuted))
+									})
+									btn := ui.Box().Key("cmt-bili-login").Style(style.Padding(6, 12), style.Radius(14), style.Background(pal.Accent), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label("登录 B 站")
+									btn.Children(func() {
+										ui.Text("登录 B 站").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(colorWhite), style.NoWrap(true))
+									})
+									btn.OnClick(func() {
+										a.OpenLoginModal()
+									})
 								})
-								btn := ui.Box().Key("cmt-bili-login").Style(style.Padding(6, 12), style.Radius(14), style.Background(pal.Accent), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label("登录 B 站")
-								btn.Children(func() {
-									ui.Text("登录 B 站").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(colorWhite), style.NoWrap(true))
-								})
-								btn.OnClick(func() {
-									a.OpenLoginModal()
-								})
-							})
-						} else if hasMore {
-							ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(4, 0)).Children(func() {
-								lbl := "加载更多评论"
-								if loadingMore {
-									lbl = "正在加载更多…"
-								}
-								smallGlassPill("cmt-load-more", lbl, "加载下一页评论", false, func() {
-									if !loadingMore {
-										a.LoadMoreComments(track)
+							} else if hasMore {
+								ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(4, 0)).Children(func() {
+									lbl := "加载更多评论"
+									if loadingMore {
+										lbl = "正在加载更多…"
 									}
+									smallGlassPill("cmt-load-more", lbl, "加载下一页评论", false, func() {
+										if !loadingMore {
+											a.LoadMoreComments(track)
+										}
+									})
 								})
-							})
-						} else if len(items) > 0 {
-							ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(6, 0)).Children(func() {
-								ui.Text("已展示全部评论").Style(style.FontSize(11.5), style.TextColor(textMuted))
-							})
-						}
+							} else if len(items) > 0 {
+								ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(6, 0)).Children(func() {
+									ui.Text("已展示全部评论").Style(style.FontSize(11.5), style.TextColor(textMuted))
+								})
+							}
+						})
 					})
 				})
 			}
@@ -1186,195 +1263,210 @@ func (a *App) renderMobileCommentsSheet() {
 			a.commentMobileFloorID.Set("")
 		},
 		func() {
-			ui.Dynamic(func() {
-				a.playerVer.Get()
-				a.commentsVer.Get()
-				floorID := a.commentMobileFloorID.Get()
-				snap := a.player.Snapshot()
-				if snap.Track == nil {
+			ui.DynamicOn(a.commentMobileFloorID.Get, func(floorID string) {
+				if floorID != "" {
+					a.renderMobileFloorSubView(mp, floorID, getListH)
 					return
 				}
-				track := *snap.Track
 
-				a.dataMu.RLock()
-				src := a.commentSource
-				sort := a.commentSort
-				loading := a.commentLoading
-				loadingMore := a.commentLoadingMore
-				errMsg := a.commentErr
-				items := append([]comments.Comment(nil), a.commentItems...)
-				hasMore := a.commentHasMore
-				guestLimited := a.commentGuestLimited
-				matchSongID := a.commentMatchSongID
-				matchTitle := a.commentMatchTitle
-				matchArtist := a.commentMatchArtist
-				matchManual := a.commentMatchManual
-				a.dataMu.RUnlock()
-
-				listH := getListH()
-
-				// 抽屉内楼中楼子视图（避免移动端双层堆叠抽屉与多层缩进）
-				if floorID != "" {
-					var parent *comments.Comment
-					for i := range items {
-						if items[i].ID == floorID {
-							cp := items[i]
-							parent = &cp
-							break
-						}
-					}
-					if parent != nil {
-						a.renderMobileFloorSubView(mp, track, *parent, listH)
+				// 顶栏（双源切换、排序、归属条）独立响应更新，不包裹 ScrollView
+				ui.Dynamic(func() {
+					a.playerVer.Get()
+					a.commentsVer.Get()
+					snap := a.player.Snapshot()
+					if snap.Track == nil {
 						return
 					}
-				}
+					track := *snap.Track
 
-				// 双源分段切换
-				mobSegmentedControl("mob-cmt-src", []string{"网易云热评", "B站评论"}, func() int {
-					a.commentsVer.Get()
 					a.dataMu.RLock()
-					s := a.commentSource
+					src := a.commentSource
+					sort := a.commentSort
+					matchSongID := a.commentMatchSongID
+					matchTitle := a.commentMatchTitle
+					matchArtist := a.commentMatchArtist
+					matchManual := a.commentMatchManual
 					a.dataMu.RUnlock()
-					if s == comments.SourceBilibili {
-						return 1
-					}
-					return 0
-				}, func() mobilePalette { return mp }, func(idx int) {
-					if idx == 0 {
-						a.SwitchCommentSource(track, comments.SourceNetEase)
-					} else {
-						a.SwitchCommentSource(track, comments.SourceBilibili)
-					}
-				})
 
-				// 排序胶囊 + 刷新
-				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(6)).Children(func() {
-					sortChip := func(key, lbl string, active bool, onClick func()) {
-						bg, fg := mp.SurfaceRaised, mp.TextSub
-						if active {
-							bg, fg = mp.Accent, colorWhite
+					// 双源分段切换
+					mobSegmentedControl("mob-cmt-src", []string{"网易云热评", "B站评论"}, func() int {
+						a.commentsVer.Get()
+						a.dataMu.RLock()
+						s := a.commentSource
+						a.dataMu.RUnlock()
+						if s == comments.SourceBilibili {
+							return 1
 						}
-						mobActionPill(nil, lbl, bg, fg, 28).Key(key).OnClick(onClick)
-					}
-					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						sortChip("mob-cmt-hot", "最热", sort == comments.SortHot, func() {
-							a.SwitchCommentSort(track, comments.SortHot)
-						})
-						if src == comments.SourceNetEase {
-							sortChip("mob-cmt-rec", "推荐", sort == comments.SortRecommend, func() {
-								a.SwitchCommentSort(track, comments.SortRecommend)
+						return 0
+					}, func() mobilePalette { return mp }, func(idx int) {
+						if idx == 0 {
+							a.SwitchCommentSource(track, comments.SourceNetEase)
+						} else {
+							a.SwitchCommentSource(track, comments.SourceBilibili)
+						}
+					})
+
+					// 排序胶囊 + 刷新
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(6)).Children(func() {
+						sortChip := func(key, lbl string, active bool, onClick func()) {
+							bg, fg := mp.SurfaceRaised, mp.TextSub
+							if active {
+								bg, fg = mp.Accent, colorWhite
+							}
+							mobActionPill(nil, lbl, bg, fg, 28).Key(key).OnClick(onClick)
+						}
+						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+							sortChip("mob-cmt-hot", "最热", sort == comments.SortHot, func() {
+								a.SwitchCommentSort(track, comments.SortHot)
 							})
-						}
-						sortChip("mob-cmt-new", "最新", sort == comments.SortLatest, func() {
-							a.SwitchCommentSort(track, comments.SortLatest)
-						})
-					})
-					mobCircleIconBtn(iconRefresh, 15, 30, mp.TextSub, mp.SurfaceRaised, "刷新评论").Key("mob-cmt-refresh").OnClick(func() {
-						a.RefreshComments(track)
-					})
-				})
-
-				// 网易云歌曲匹配归属栏（含一键换绑）
-				if src == comments.SourceNetEase && matchSongID != "" {
-					ui.Row().Style(style.Width(style.Fill), style.Padding(7, 10), style.Radius(10), style.Background(mp.SurfaceRaised), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
-						prefix := "自动匹配："
-						if matchManual {
-							prefix = "已绑定："
-						}
-						lbl := prefix + "《" + matchTitle + "》"
-						if matchArtist != "" {
-							lbl += " - " + matchArtist
-						}
-						ui.Text(lbl).Style(style.FontSize(11.5), style.TextColor(mp.TextSub), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
-						mobActionPill(iconSwap, "换一首", colorWhite.Alpha(0.10), mp.Text, 26).Key("mob-cmt-rebind").OnClick(func() {
-							a.OpenCommentSongMatcher(track)
-						})
-					})
-				} else if src == comments.SourceBilibili && track.TotalPages > 1 {
-					ui.Row().Style(style.Width(style.Fill), style.Padding(6, 10), style.Radius(10), style.Background(mp.SurfaceRaised)).Children(func() {
-						ui.Textf("合集共 %dP 共用原视频评论区", track.TotalPages).Style(style.FontSize(11.5), style.TextColor(mp.TextMuted), style.SingleLine(true))
-					})
-				}
-
-				switch {
-				case loading:
-					ui.Column().Style(style.Width(style.Fill), style.Height(listH), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
-						msg := "正在加载网易云热评…"
-						if src == comments.SourceBilibili {
-							msg = "正在加载 B 站评论…"
-						}
-						ui.Text(msg).Style(style.FontSize(13), style.TextColor(mp.TextSub))
-					})
-
-				case src == comments.SourceNetEase && matchSongID == "":
-					ui.Column().Style(style.Width(style.Fill), style.Height(min(listH, 240)), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(0, 12)).Children(func() {
-						ui.Text("暂未自动匹配到网易云原曲").Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(mp.Text))
-						ui.Text("可手动搜索对应原曲，或切到 B 站原视频评论").Style(style.FontSize(12), style.TextColor(mp.TextSub), style.TextAlign(style.Center))
-						ui.Row().Style(style.Gap(8)).Children(func() {
-							mobActionPill(iconSearch, "手动搜索歌曲", mp.Accent, colorWhite, 34).Key("mob-cmt-manual").OnClick(func() {
-								a.OpenCommentSongMatcher(track)
-							})
-							mobActionPill(nil, "B站评论", mp.SurfaceRaised, mp.Text, 34).Key("mob-cmt-bili").OnClick(func() {
-								a.SwitchCommentSource(track, comments.SourceBilibili)
+							if src == comments.SourceNetEase {
+								sortChip("mob-cmt-rec", "推荐", sort == comments.SortRecommend, func() {
+									a.SwitchCommentSort(track, comments.SortRecommend)
+								})
+							}
+							sortChip("mob-cmt-new", "最新", sort == comments.SortLatest, func() {
+								a.SwitchCommentSort(track, comments.SortLatest)
 							})
 						})
-					})
-
-				case errMsg != "":
-					ui.Column().Style(style.Width(style.Fill), style.Height(min(listH, 200)), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
-						ui.Text(errMsg).Style(style.FontSize(13), style.TextColor(mp.TextSub), style.TextAlign(style.Center))
-						mobActionPill(iconRefresh, "重新加载", mp.Accent, colorWhite, 32).Key("mob-cmt-retry").OnClick(func() {
+						mobCircleIconBtn(iconRefresh, 15, 30, mp.TextSub, mp.SurfaceRaised, "刷新评论").Key("mob-cmt-refresh").OnClick(func() {
 							a.RefreshComments(track)
 						})
 					})
 
-				case len(items) == 0:
-					ui.Column().Style(style.Width(style.Fill), style.Height(min(listH, 180)), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
-						ui.Text("暂无评论").Style(style.FontSize(14), style.TextColor(mp.TextSub))
-					})
-
-				default:
-					scrollKey := fmt.Sprintf("mob-cmt-scroll-%s-%s-%s", track.Key(), src, sort)
-					scrollPadR := float32(12)
-					if runtime.GOOS == "android" || runtime.GOOS == "ios" {
-						scrollPadR = 0
-					}
-					ui.ScrollView().Key(scrollKey).Style(style.Height(listH), style.Width(style.Fill)).Children(func() {
-						ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(0, scrollPadR, 16, 0)).Children(func() {
-							for i, item := range items {
-								a.renderMobileCommentCard(mp, track, item, i)
+					// 网易云歌曲匹配归属栏（含一键换绑）
+					if src == comments.SourceNetEase && matchSongID != "" {
+						ui.Row().Style(style.Width(style.Fill), style.Padding(7, 10), style.Radius(10), style.Background(mp.SurfaceRaised), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
+							prefix := "自动匹配："
+							if matchManual {
+								prefix = "已绑定："
 							}
-
-							if guestLimited {
-								ui.Row().Style(style.Width(style.Fill), style.Padding(10, 12), style.Radius(12), style.Background(mp.SurfaceRaised), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
-									ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-										ui.Text("未登录仅显示前 3 条热评").Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(mp.Text))
-										ui.Text("登录 B 站查看完整评论区").Style(style.FontSize(11), style.TextColor(mp.TextMuted))
-									})
-									mobActionPill(nil, "登录 B 站", mp.Accent, colorWhite, 30).Key("mob-cmt-login").OnClick(func() {
-										a.OpenLoginModal()
-									})
-								})
-							} else if hasMore {
-								ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(4, 0)).Children(func() {
-									lbl := "加载更多评论"
-									if loadingMore {
-										lbl = "正在加载…"
-									}
-									mobActionPill(nil, lbl, mp.SurfaceRaised, mp.Text, 32).Key("mob-cmt-more").OnClick(func() {
-										if !loadingMore {
-											a.LoadMoreComments(track)
-										}
-									})
-								})
-							} else {
-								ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(4, 0)).Children(func() {
-									ui.Text("已展示全部评论").Style(style.FontSize(11.5), style.TextColor(mp.TextMuted))
-								})
+							lbl := prefix + "《" + matchTitle + "》"
+							if matchArtist != "" {
+								lbl += " - " + matchArtist
 							}
+							ui.Text(lbl).Style(style.FontSize(11.5), style.TextColor(mp.TextSub), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+							mobActionPill(iconSwap, "换一首", colorWhite.Alpha(0.10), mp.Text, 26).Key("mob-cmt-rebind").OnClick(func() {
+								a.OpenCommentSongMatcher(track)
+							})
 						})
-					})
-				}
+					} else if src == comments.SourceBilibili && track.TotalPages > 1 {
+						ui.Row().Style(style.Width(style.Fill), style.Padding(6, 10), style.Radius(10), style.Background(mp.SurfaceRaised)).Children(func() {
+							ui.Textf("合集共 %dP 共用原视频评论区", track.TotalPages).Style(style.FontSize(11.5), style.TextColor(mp.TextMuted), style.SingleLine(true))
+						})
+					}
+				})
+
+				// 主体列表区：ScrollView 随结构帧键持久存活并绑定 ScrollState，展开全文/加载更多/楼中楼返回均保持滚动位置
+				ui.DynamicOn(a.currentCommentBodyFrameKey, func(fk commentBodyFrameKey) {
+					switch fk.mode {
+					case 0:
+						return
+					case 1:
+						ui.Column().Style(style.Width(style.Fill), style.Height(func() style.Length { return style.Px(getListH()) }), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+							msg := "正在加载网易云热评…"
+							if fk.source == comments.SourceBilibili {
+								msg = "正在加载 B 站评论…"
+							}
+							ui.Text(msg).Style(style.FontSize(13), style.TextColor(mp.TextSub))
+						})
+
+					case 2:
+						ui.Column().Style(style.Width(style.Fill), style.Height(func() style.Length { return style.Px(min(getListH(), 240)) }), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(0, 12)).Children(func() {
+							ui.Text("暂未自动匹配到网易云原曲").Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(mp.Text))
+							ui.Text("可手动搜索对应原曲，或切到 B 站原视频评论").Style(style.FontSize(12), style.TextColor(mp.TextSub), style.TextAlign(style.Center))
+							ui.Row().Style(style.Gap(8)).Children(func() {
+								mobActionPill(iconSearch, "手动搜索歌曲", mp.Accent, colorWhite, 34).Key("mob-cmt-manual").OnClick(func() {
+									if tr := a.player.Snapshot().Track; tr != nil {
+										a.OpenCommentSongMatcher(*tr)
+									}
+								})
+								mobActionPill(nil, "B站评论", mp.SurfaceRaised, mp.Text, 34).Key("mob-cmt-bili").OnClick(func() {
+									if tr := a.player.Snapshot().Track; tr != nil {
+										a.SwitchCommentSource(*tr, comments.SourceBilibili)
+									}
+								})
+							})
+						})
+
+					case 3:
+						ui.Dynamic(func() {
+							a.commentsVer.Get()
+							a.dataMu.RLock()
+							errMsg := a.commentErr
+							a.dataMu.RUnlock()
+							ui.Column().Style(style.Width(style.Fill), style.Height(func() style.Length { return style.Px(min(getListH(), 200)) }), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
+								ui.Text(errMsg).Style(style.FontSize(13), style.TextColor(mp.TextSub), style.TextAlign(style.Center))
+								mobActionPill(iconRefresh, "重新加载", mp.Accent, colorWhite, 32).Key("mob-cmt-retry").OnClick(func() {
+									if tr := a.player.Snapshot().Track; tr != nil {
+										a.RefreshComments(*tr)
+									}
+								})
+							})
+						})
+
+					case 4:
+						ui.Column().Style(style.Width(style.Fill), style.Height(func() style.Length { return style.Px(min(getListH(), 180)) }), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+							ui.Text("暂无评论").Style(style.FontSize(14), style.TextColor(mp.TextSub))
+						})
+
+					default:
+						scrollKey := fmt.Sprintf("mob-cmt-scroll-%s-%s-%s", fk.trackKey, fk.source, fk.sort)
+						scrollPadR := float32(12)
+						if runtime.GOOS == "android" || runtime.GOOS == "ios" {
+							scrollPadR = 0
+						}
+						ui.ScrollView().Key(scrollKey).TrackScroll(a.scrollStateFor(scrollKey)).Style(style.Height(func() style.Length { return style.Px(getListH()) }), style.Width(style.Fill)).Children(func() {
+							ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(0, scrollPadR, 16, 0)).Children(func() {
+								ui.Dynamic(func() {
+									a.commentsVer.Get()
+									snap := a.player.Snapshot()
+									if snap.Track == nil {
+										return
+									}
+									track := *snap.Track
+									a.dataMu.RLock()
+									items := append([]comments.Comment(nil), a.commentItems...)
+									loadingMore := a.commentLoadingMore
+									hasMore := a.commentHasMore
+									guestLimited := a.commentGuestLimited
+									a.dataMu.RUnlock()
+
+									for i, item := range items {
+										a.renderMobileCommentCard(mp, track, item, i)
+									}
+
+									if guestLimited {
+										ui.Row().Style(style.Width(style.Fill), style.Padding(10, 12), style.Radius(12), style.Background(mp.SurfaceRaised), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
+											ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+												ui.Text("未登录仅显示前 3 条热评").Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(mp.Text))
+												ui.Text("登录 B 站查看完整评论区").Style(style.FontSize(11), style.TextColor(mp.TextMuted))
+											})
+											mobActionPill(nil, "登录 B 站", mp.Accent, colorWhite, 30).Key("mob-cmt-login").OnClick(func() {
+												a.OpenLoginModal()
+											})
+										})
+									} else if hasMore {
+										ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(4, 0)).Children(func() {
+											lbl := "加载更多评论"
+											if loadingMore {
+												lbl = "正在加载…"
+											}
+											mobActionPill(nil, lbl, mp.SurfaceRaised, mp.Text, 32).Key("mob-cmt-more").OnClick(func() {
+												if !loadingMore {
+													a.LoadMoreComments(track)
+												}
+											})
+										})
+									} else {
+										ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(4, 0)).Children(func() {
+											ui.Text("已展示全部评论").Style(style.FontSize(11.5), style.TextColor(mp.TextMuted))
+										})
+									}
+								})
+							})
+						})
+					}
+				})
 			})
 		},
 	)
@@ -1496,109 +1588,142 @@ func (a *App) renderMobileCommentCard(mp mobilePalette, track bilibili.Track, it
 	})
 }
 
-func (a *App) renderMobileFloorSubView(mp mobilePalette, track bilibili.Track, parent comments.Comment, listH float32) {
-	a.dataMu.RLock()
-	st := a.commentFloors[parent.ID]
-	var (
-		loading     bool
-		loadingMore bool
-		errMsg      string
-		hasMore     bool
-		replies     []comments.Comment
-	)
-	if st != nil {
-		loading = st.loading
-		loadingMore = st.loadingMore
-		errMsg = st.err
-		hasMore = st.hasMore
-		replies = append([]comments.Comment(nil), st.replies...)
-	}
-	a.dataMu.RUnlock()
-
-	if len(replies) == 0 && !loading && errMsg == "" && len(parent.PreviewReplies) > 0 {
-		replies = parent.PreviewReplies
-	}
-
+func (a *App) renderMobileFloorSubView(mp mobilePalette, floorID string, getListH func() float32) {
 	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
 		mobActionPill(iconChevronLeft, "返回全部评论", mp.SurfaceRaised, mp.Text, 30).Key("mob-fl-back").OnClick(func() {
 			a.commentMobileFloorID.Set("")
 		})
-		if parent.ReplyCount > 0 {
-			ui.Textf("共 %d 条回复", parent.ReplyCount).Style(style.FontSize(12), style.TextColor(mp.TextMuted), style.NoWrap(true))
-		}
+		ui.Dynamic(func() {
+			a.commentsVer.Get()
+			a.dataMu.RLock()
+			var replyCnt int
+			for i := range a.commentItems {
+				if a.commentItems[i].ID == floorID {
+					replyCnt = a.commentItems[i].ReplyCount
+					break
+				}
+			}
+			a.dataMu.RUnlock()
+			if replyCnt > 0 {
+				ui.Textf("共 %d 条回复", replyCnt).Style(style.FontSize(12), style.TextColor(mp.TextMuted), style.NoWrap(true))
+			}
+		})
 	})
 
 	flPadR := float32(12)
 	if runtime.GOOS == "android" || runtime.GOOS == "ios" {
 		flPadR = 0
 	}
-	ui.ScrollView().Key("mob-fl-scroll-"+parent.ID).Style(style.Height(listH), style.Width(style.Fill)).Children(func() {
+	scrollKey := "mob-fl-scroll-" + floorID
+	ui.ScrollView().Key(scrollKey).TrackScroll(a.scrollStateFor(scrollKey)).Style(style.Height(func() style.Length { return style.Px(getListH()) }), style.Width(style.Fill)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(0, flPadR, 16, 0)).Children(func() {
-			// 原主评论卡片
-			ui.Column().Style(style.Width(style.Fill), style.Padding(10, 12), style.Radius(12), style.Background(mp.SurfaceRaised), style.Gap(6)).Children(func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-					a.renderCommentAvatar(parent.AvatarURL, parent.Author, 26, colorWhite.Alpha(0.12), mp.Text)
-					ui.Text(parent.Author).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(mp.Text), style.SingleLine(true))
-					ui.Text("楼主").Style(style.FontSize(10.5), style.TextColor(mp.Accent), style.NoWrap(true))
-				})
-				ui.Text(parent.Content).Style(style.FontSize(13.5), style.LineHeight(1.5), style.TextColor(mp.Text))
-			})
+			ui.Dynamic(func() {
+				a.commentsVer.Get()
+				snap := a.player.Snapshot()
+				if snap.Track == nil {
+					return
+				}
+				track := *snap.Track
 
-			switch {
-			case loading:
-				ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(20, 0)).Children(func() {
-					ui.Text("正在加载回复…").Style(style.FontSize(13), style.TextColor(mp.TextSub))
-				})
-			case errMsg != "":
-				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(16, 0)).Children(func() {
-					ui.Text(errMsg).Style(style.FontSize(12.5), style.TextColor(mp.TextSub))
-					mobActionPill(iconRefresh, "重试", mp.Accent, colorWhite, 30).Key("mob-fl-retry").OnClick(func() {
-						a.loadCommentFloor(track, parent, false)
+				a.dataMu.RLock()
+				var parent *comments.Comment
+				for i := range a.commentItems {
+					if a.commentItems[i].ID == floorID {
+						cp := a.commentItems[i]
+						parent = &cp
+						break
+					}
+				}
+				st := a.commentFloors[floorID]
+				var (
+					loading     bool
+					loadingMore bool
+					errMsg      string
+					hasMore     bool
+					replies     []comments.Comment
+				)
+				if st != nil {
+					loading = st.loading
+					loadingMore = st.loadingMore
+					errMsg = st.err
+					hasMore = st.hasMore
+					replies = append([]comments.Comment(nil), st.replies...)
+				}
+				a.dataMu.RUnlock()
+
+				if parent == nil {
+					return
+				}
+				if len(replies) == 0 && !loading && errMsg == "" && len(parent.PreviewReplies) > 0 {
+					replies = parent.PreviewReplies
+				}
+
+				// 原主评论卡片
+				ui.Column().Style(style.Width(style.Fill), style.Padding(10, 12), style.Radius(12), style.Background(mp.SurfaceRaised), style.Gap(6)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+						a.renderCommentAvatar(parent.AvatarURL, parent.Author, 26, colorWhite.Alpha(0.12), mp.Text)
+						ui.Text(parent.Author).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(mp.Text), style.SingleLine(true))
+						ui.Text("楼主").Style(style.FontSize(10.5), style.TextColor(mp.Accent), style.NoWrap(true))
 					})
+					ui.Text(parent.Content).Style(style.FontSize(13.5), style.LineHeight(1.5), style.TextColor(mp.Text))
 				})
-			case len(replies) == 0:
-				ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(16, 0)).Children(func() {
-					ui.Text("暂无更多回复").Style(style.FontSize(12.5), style.TextColor(mp.TextMuted))
-				})
-			default:
-				for ri, rep := range replies {
-					ui.Column().Key(fmt.Sprintf("mob-fl-item-%d-%s", ri, rep.ID)).Style(style.Width(style.Fill), style.Padding(9, 12), style.Radius(10), style.Background(colorWhite.Alpha(0.05)), style.Gap(4)).Children(func() {
-						ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(6)).Children(func() {
-							ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(6)).Children(func() {
-								a.renderCommentAvatar(rep.AvatarURL, rep.Author, 22, colorWhite.Alpha(0.12), mp.Text)
-								ui.Text(rep.Author).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mp.Text), style.SingleLine(true))
-								if rep.TimeStr != "" {
-									ui.Text(rep.TimeStr).Style(style.FontSize(10.5), style.TextColor(mp.TextMuted), style.SingleLine(true))
+
+				switch {
+				case loading:
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(20, 0)).Children(func() {
+						ui.Text("正在加载回复…").Style(style.FontSize(13), style.TextColor(mp.TextSub))
+					})
+				case errMsg != "":
+					ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(16, 0)).Children(func() {
+						ui.Text(errMsg).Style(style.FontSize(12.5), style.TextColor(mp.TextSub))
+						mobActionPill(iconRefresh, "重试", mp.Accent, colorWhite, 30).Key("mob-fl-retry").OnClick(func() {
+							a.loadCommentFloor(track, *parent, false)
+						})
+					})
+				case len(replies) == 0:
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(16, 0)).Children(func() {
+						ui.Text("暂无更多回复").Style(style.FontSize(12.5), style.TextColor(mp.TextMuted))
+					})
+				default:
+					for ri, rep := range replies {
+						ui.Column().Key(fmt.Sprintf("mob-fl-item-%d-%s", ri, rep.ID)).Style(style.Width(style.Fill), style.Padding(9, 12), style.Radius(10), style.Background(colorWhite.Alpha(0.05)), style.Gap(4)).Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(6)).Children(func() {
+								ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(6)).Children(func() {
+									a.renderCommentAvatar(rep.AvatarURL, rep.Author, 22, colorWhite.Alpha(0.12), mp.Text)
+									ui.Text(rep.Author).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mp.Text), style.SingleLine(true))
+									if rep.TimeStr != "" {
+										ui.Text(rep.TimeStr).Style(style.FontSize(10.5), style.TextColor(mp.TextMuted), style.SingleLine(true))
+									}
+								})
+								if cnt := comments.FormatCount(rep.LikedCount); cnt != "" {
+									ui.Row().Style(style.Align(style.Center), style.Gap(3), style.NoShrink(true)).Children(func() {
+										ui.Icon(iconThumbUp).Style(style.Width(11), style.Height(11), style.TextColor(mp.TextMuted))
+										ui.Text(cnt).Style(style.FontSize(10.5), style.FontFeatures("tnum"), style.TextColor(mp.TextMuted), style.NoWrap(true))
+									})
 								}
 							})
-							if cnt := comments.FormatCount(rep.LikedCount); cnt != "" {
-								ui.Row().Style(style.Align(style.Center), style.Gap(3), style.NoShrink(true)).Children(func() {
-									ui.Icon(iconThumbUp).Style(style.Width(11), style.Height(11), style.TextColor(mp.TextMuted))
-									ui.Text(cnt).Style(style.FontSize(10.5), style.FontFeatures("tnum"), style.TextColor(mp.TextMuted), style.NoWrap(true))
-								})
+							body := rep.Content
+							if rep.BeReplied != nil && !rep.BeReplied.Deleted && rep.BeReplied.Author != "" && rep.BeReplied.ID != parent.ID {
+								body = "回复 @" + rep.BeReplied.Author + "：" + body
 							}
+							ui.Text(body).Style(style.FontSize(13), style.FontWeight(400), style.LineHeight(1.48), style.TextColor(mp.Text.Alpha(0.88)))
 						})
-						body := rep.Content
-						if rep.BeReplied != nil && !rep.BeReplied.Deleted && rep.BeReplied.Author != "" && rep.BeReplied.ID != parent.ID {
-							body = "回复 @" + rep.BeReplied.Author + "：" + body
-						}
-						ui.Text(body).Style(style.FontSize(13), style.FontWeight(400), style.LineHeight(1.48), style.TextColor(mp.Text.Alpha(0.88)))
-					})
-				}
-				if hasMore {
-					ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(4, 0)).Children(func() {
-						lbl := "加载更多回复"
-						if loadingMore {
-							lbl = "正在加载…"
-						}
-						mobActionPill(nil, lbl, mp.SurfaceRaised, mp.Text, 30).Key("mob-fl-more").OnClick(func() {
-							if !loadingMore {
-								a.loadCommentFloor(track, parent, true)
+					}
+					if hasMore {
+						ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(4, 0)).Children(func() {
+							lbl := "加载更多回复"
+							if loadingMore {
+								lbl = "正在加载…"
 							}
+							mobActionPill(nil, lbl, mp.SurfaceRaised, mp.Text, 30).Key("mob-fl-more").OnClick(func() {
+								if !loadingMore {
+									a.loadCommentFloor(track, *parent, true)
+								}
+							})
 						})
-					})
+					}
 				}
-			}
+			})
 		})
 	})
 }

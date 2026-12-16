@@ -187,18 +187,24 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 			t.Fatalf("expected ignored version persisted")
 		}
 
-		// 桌面端设置页「软件更新」卡片应展示并可打开 GitHub 地址
+		// 桌面端设置页「软件更新」卡片应展示美化后的 GitHub 开源仓库行并可打开/复制
 		for i := 0; i < 10; i++ {
 			tt.Scroll(ui.Point{X: 700, Y: 500}, 0, 400)
 		}
-		if !tt.HasText("https://github.com/Xichun123/MyBilibili") {
-			t.Fatalf("expected GitHub repo URL in desktop update settings card, texts=%q", tt.Texts())
+		if !tt.HasText("github.com/Xichun123/MyBilibili") {
+			t.Fatalf("expected GitHub repo short URL in desktop update settings card, texts=%q", tt.Texts())
 		}
 		if err := tt.Click("打开 GitHub"); err != nil {
 			t.Fatalf("click 打开 GitHub: %v", err)
 		}
 		if openedURL != "https://github.com/Xichun123/MyBilibili" {
 			t.Fatalf("unexpected desktop GitHub repo URL: %q", openedURL)
+		}
+		if err := tt.Click("复制 GitHub 地址"); err != nil {
+			t.Fatalf("click 复制 GitHub 地址: %v", err)
+		}
+		if a.toastMsg.Peek() != "已复制 GitHub 仓库地址" {
+			t.Fatalf("expected copy toast, got %q", a.toastMsg.Peek())
 		}
 		assertCleanReactivity(t, tt)
 	})

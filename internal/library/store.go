@@ -94,6 +94,8 @@ type State struct {
 	CacheMaxMB         int64                `json:"cache_max_mb"`
 	AudioQualityPref     int                  `json:"audio_quality_pref"` // 0 自动最高, 30280 192K, 30232 132K, 30216 64K
 	MVLyricsVisible      bool                 `json:"mv_lyrics_visible"`  // MV 界面默认关闭叠加歌词
+	LoopMode             int                  `json:"loop_mode,omitempty"`
+	FavoriteDedup        bool                 `json:"favorite_dedup,omitempty"`
 	AutoCheckUpdate      *bool                `json:"auto_check_update,omitempty"`
 	IgnoredUpdateVersion string               `json:"ignored_update_version,omitempty"`
 	WebDAV               WebDAVConfig         `json:"webdav"`
@@ -300,6 +302,18 @@ func (s *Store) IsFavorite(trackKey string) bool {
 	return false
 }
 
+// IsFavoriteTrack 判断指定曲目是否已在「我喜欢」中（兼容未解析 CID 的单 P 曲目）。
+func (s *Store) IsFavoriteTrack(track bilibili.Track) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, t := range s.state.Favorites {
+		if SameTrack(t, track) {
+			return true
+		}
+	}
+	return false
+}
+
 // ToggleFavorite 切换“我喜欢”状态并返回操作后的布尔值。
 func (s *Store) ToggleFavorite(track bilibili.Track) (bool, error) {
 	s.mu.Lock()
@@ -309,9 +323,15 @@ func (s *Store) ToggleFavorite(track bilibili.Track) (bool, error) {
 	var liked bool
 	found := false
 	for i, existing := range s.state.Favorites {
-		if existing.Key() == key {
+		if SameTrack(existing, track) {
+			rmKey := existing.Key()
 			s.state.Favorites = append(s.state.Favorites[:i], s.state.Favorites[i+1:]...)
-			s.state.FavoriteRemoved[key] = now
+			if rmKey != "" {
+				s.state.FavoriteRemoved[rmKey] = now
+			}
+			if key != "" && key != rmKey {
+				s.state.FavoriteRemoved[key] = now
+			}
 			liked = false
 			found = true
 			break
@@ -330,6 +350,30 @@ func (s *Store) ToggleFavorite(track bilibili.Track) (bool, error) {
 		s.notifyLibraryChanged()
 	}
 	return liked, err
+}
+
+// AddFavorite 将单曲加入「我喜欢」（若已存在同视频则跳过并返回 added=false）。
+func (s *Store) AddFavorite(track bilibili.Track) (bool, error) {
+	s.mu.Lock()
+	s.ensureMapsLocked()
+	for _, existing := range s.state.Favorites {
+		if SameTrack(existing, track) {
+			s.mu.Unlock()
+			return false, nil
+		}
+	}
+	now := time.Now().UTC()
+	key := track.Key()
+	s.state.Favorites = append([]bilibili.Track{track}, s.state.Favorites...)
+	s.state.FavoriteUpdated[key] = now
+	delete(s.state.FavoriteRemoved, key)
+	s.state.LibraryUpdatedAt = now
+	err := s.saveLocked()
+	s.mu.Unlock()
+	if err == nil {
+		s.notifyLibraryChanged()
+	}
+	return true, err
 }
 
 func (s *Store) History() []bilibili.Track {
@@ -514,7 +558,7 @@ func (s *Store) AddTrackToPlaylist(playlistID string, track bilibili.Track) erro
 		found = true
 		dup := false
 		for _, existing := range s.state.Playlists[i].Tracks {
-			if existing.Key() == key {
+			if SameTrack(existing, track) {
 				dup = true
 				break
 			}
@@ -709,6 +753,42 @@ func (s *Store) SetMVLyricsVisible(on bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.state.MVLyricsVisible = on
+	return s.saveLocked()
+}
+
+// LoopMode 返回持久化的播放循环模式（0 列表循环, 1 单曲循环, 2 随机播放）。
+func (s *Store) LoopMode() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.state.LoopMode < 0 || s.state.LoopMode > 2 {
+		return 0
+	}
+	return s.state.LoopMode
+}
+
+// SetLoopMode 持久化当前播放循环模式。
+func (s *Store) SetLoopMode(mode int) error {
+	if mode < 0 || mode > 2 {
+		mode = 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.LoopMode = mode
+	return s.saveLocked()
+}
+
+// FavoriteDedupEnabled 返回是否开启收藏单曲防重模式（跨 BV 号同歌检测）。
+func (s *Store) FavoriteDedupEnabled() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state.FavoriteDedup
+}
+
+// SetFavoriteDedupEnabled 保存收藏单曲防重模式开关。
+func (s *Store) SetFavoriteDedupEnabled(on bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.FavoriteDedup = on
 	return s.saveLocked()
 }
 

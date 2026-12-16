@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -474,15 +475,91 @@ func (a *App) renderDesktopUpdateSettingsCard() {
 
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(pal.Border))
 
-				// 第三行：项目 GitHub 仓库地址
+				// 第三行：项目 GitHub 开源仓库卡片行（GitHub 徽标 + 短链展示 + 一键复制 + 外链访问）
 				repoURL := fmt.Sprintf("https://github.com/%s", updater.DefaultGitHubRepo)
-				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(16)).Children(func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text("GitHub 地址").Style(style.FontSize(14), style.FontWeight(600), style.TextColor(pal.Text))
-						ui.Text(repoURL).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true))
+				repoShort := "github.com/" + updater.DefaultGitHubRepo
+				ui.Row().Style(
+					style.Width(style.Fill),
+					style.Padding(10, 12),
+					style.Radius(12),
+					style.Background(pal.Canvas),
+					style.Align(style.Center),
+					style.Justify(style.SpaceBetween),
+					style.Gap(12),
+				).Children(func() {
+					repoMain := ui.Row().Key("set-upd-github-row").Role(ui.RoleButton).Label("GitHub 开源仓库").Tooltip(repoURL).Style(
+						style.Grow(1),
+						style.MinWidth(0),
+						style.Align(style.Center),
+						style.Gap(12),
+						style.Cursor(style.CursorPointer),
+					)
+					repoMain.Children(func() {
+						ui.Box().Style(
+							style.Width(36),
+							style.Height(36),
+							style.Radius(10),
+							style.Background(pal.SurfaceRaised),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.NoShrink(true),
+						).Children(func() {
+							ui.Icon(iconGitHub).Style(style.Width(19), style.Height(19), style.TextColor(pal.Text))
+						})
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+								ui.Text("开源仓库").Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(pal.Text), style.NoWrap(true))
+								ui.Box().Style(style.Padding(1.5, 6), style.Radius(5), style.Background(pal.SurfaceRaised)).Children(func() {
+									ui.Text("GitHub").Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(pal.TextSecondary), style.NoWrap(true))
+								})
+							})
+							ui.Text(repoShort).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true))
+						})
 					})
-					ui.Button("打开 GitHub").Key("set-upd-github").Style(style.NoShrink(true)).OnClick(func() {
+					repoMain.OnClick(func() {
 						a.OpenGitHubRepo()
+					})
+
+					ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
+						copyBtn := ui.ButtonBase().Key("set-upd-github-copy").FocusRing(false).Label("复制 GitHub 地址").Tooltip("复制仓库地址").Style(
+							style.Width(30),
+							style.Height(30),
+							style.Radius(8),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.Cursor(style.CursorPointer),
+							style.Background(pal.SurfaceRaised),
+							style.Hover(style.Background(pal.Hover)),
+						)
+						copyBtn.Children(func() {
+							ui.Icon(iconCopy).Style(style.Width(13.5), style.Height(13.5), style.TextColor(pal.TextSecondary))
+						})
+						copyBtn.OnClick(func() {
+							if !a.isHeadless {
+								mygo.Clipboard.WriteText(repoURL)
+							}
+							a.showToast("已复制 GitHub 仓库地址")
+						})
+
+						openBtn := ui.ButtonBase().Key("set-upd-github").FocusRing(false).Label("打开 GitHub").Tooltip("在浏览器打开项目仓库").Style(
+							style.Height(30),
+							style.Padding(0, 11),
+							style.Radius(8),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.Cursor(style.CursorPointer),
+							style.Background(pal.SurfaceRaised),
+							style.Hover(style.Background(pal.Hover)),
+						)
+						openBtn.Children(func() {
+							ui.Row().Style(style.Align(style.Center), style.Gap(5)).Children(func() {
+								ui.Text("访问仓库").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(pal.Text), style.NoWrap(true))
+								ui.Icon(iconExternalLink).Style(style.Width(12.5), style.Height(12.5), style.TextColor(pal.TextSecondary))
+							})
+						})
+						openBtn.OnClick(func() {
+							a.OpenGitHubRepo()
+						})
 					})
 				})
 			})
@@ -897,20 +974,39 @@ func (a *App) renderMobileUpdateSubPage() {
 				repoShort := "github.com/" + updater.DefaultGitHubRepo
 				repoRow := ui.Row().Key("mob-upd-repo").Role(ui.RoleButton).Label("GitHub 地址").Style(
 					style.Width(style.Fill),
-					style.Padding(6, 4),
-					style.Radius(10),
+					style.Padding(10, 12),
+					style.Radius(12),
+					style.Background(mp.SurfaceRaised),
 					style.Align(style.Center),
 					style.Justify(style.SpaceBetween),
 					style.Gap(10),
 					style.Cursor(style.CursorPointer),
-					style.Pressed(style.Background(mp.SurfaceRaised)),
+					style.Pressed(style.Opacity(0.82)),
 				)
 				repoRow.Children(func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text("GitHub 地址").Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(mp.Text))
-						ui.Text(repoShort).Style(style.FontSize(12), style.TextColor(mp.TextSub), style.SingleLine(true))
+					ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(10)).Children(func() {
+						ui.Box().Style(
+							style.Width(34),
+							style.Height(34),
+							style.Radius(9),
+							style.Background(mp.Surface),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.NoShrink(true),
+						).Children(func() {
+							ui.Icon(iconGitHub).Style(style.Width(18), style.Height(18), style.TextColor(mp.Text))
+						})
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+								ui.Text("开源仓库").Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(mp.Text), style.NoWrap(true))
+								ui.Box().Style(style.Padding(1, 5), style.Radius(5), style.Background(mp.Surface)).Children(func() {
+									ui.Text("GitHub").Style(style.FontSize(10), style.FontWeight(600), style.TextColor(mp.TextSub), style.NoWrap(true))
+								})
+							})
+							ui.Text(repoShort).Style(style.FontSize(12), style.TextColor(mp.TextSub), style.SingleLine(true))
+						})
 					})
-					ui.Icon(iconChevronRight).Style(style.Width(16), style.Height(16), style.TextColor(mp.TextMuted), style.NoShrink(true))
+					ui.Icon(iconExternalLink).Style(style.Width(15), style.Height(15), style.TextColor(mp.TextMuted), style.NoShrink(true))
 				})
 				repoRow.OnClick(func() {
 					a.OpenGitHubRepo()

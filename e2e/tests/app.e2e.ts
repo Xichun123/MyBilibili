@@ -34,10 +34,13 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
   await expect(screen.getByRole('button', '播放全部')).toBeVisible({ timeout: 10_000 });
   await snap(app, '01-discover-dark');
 
-  // 2. 进入搜索页并输入真实关键词执行 B 站搜索
+  // 2. 进入搜索页并逐字输入含 l/m/空格 的真实关键词，验证不与全局单键快捷键冲突
   await screen.getByRole('button', '搜索').tap();
   const searchBox = screen.getByRole('textbox', /搜歌名/);
   await expect(searchBox).toBeVisible({ timeout: 5_000 });
+  await searchBox.tap();
+  await searchBox.pressSequentially('love music l');
+  await expect(searchBox).toHaveValue('love music l');
   await searchBox.fill('周杰伦 现场');
   await screen.getByRole('button', '搜索').last().tap();
 
@@ -62,7 +65,7 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
   await expandBtn.tap();
   await expect(screen.getByRole('button', '← 返回')).toBeVisible({ timeout: 10_000 });
   await screen.getByRole('button', '← 返回').tap();
-  await expect(screen.getByRole('button', '华语经典 无损')).toBeVisible({ timeout: 5_000 });
+  await expect(screen.getByRole('button', '下一首播放').first()).toBeVisible({ timeout: 5_000 });
 
   // 4. 切换到左侧栏「离线下载」页
   await screen.getByRole('button', '离线下载').first().tap();
@@ -86,23 +89,37 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
   await mvSwitch.tap();
   await mvSwitch.tap();
 
+  // 验证「收藏单曲防重模式」开关可切换并恢复
+  await screen.getByText('收藏单曲防重模式').first().scrollIntoView();
+  const dedupSwitch = screen.getByRole('button', '收藏单曲防重模式');
+  await expect(dedupSwitch).toBeVisible({ timeout: 5_000 });
+  await dedupSwitch.tap();
+  await dedupSwitch.tap();
+
+  await screen.getByText('开启桌面悬浮歌词').scrollIntoView();
   const deskSwitch = screen.getByRole('button', '桌面悬浮歌词').first();
   await expect(deskSwitch).toBeVisible({ timeout: 5_000 });
   await deskSwitch.tap();
   await deskSwitch.tap();
 
-  // 滚动设置页到底部，验证可视化缓存上限、WebDAV 自动同步开关与键帽快捷键卡片（随后恢复原态）
-  await screen.getByText('Esc').scrollIntoView();
-  await snap(app, '06-settings-bottom-light');
+  // 滚动设置页验证可视化缓存上限、WebDAV 自动同步、美化后的 GitHub 开源仓库卡片与键帽快捷键卡片（随后恢复原态）
+  await screen.getByText('临时缓存上限').scrollIntoView();
   await expect(screen.getByRole('button', '2 GB')).toBeVisible({ timeout: 5_000 });
   await screen.getByRole('button', '2 GB').tap();
   await screen.getByRole('button', '1 GB').tap();
 
+  await screen.getByText('立即双向同步').scrollIntoView();
   const wdSwitch = screen.getByRole('button', 'WebDAV 自动同步');
   await expect(wdSwitch).toBeVisible({ timeout: 5_000 });
   await wdSwitch.tap();
   await wdSwitch.tap();
   await expect(screen.getByRole('button', '立即双向同步')).toBeVisible({ timeout: 5_000 });
+
+  await screen.getByText('Esc').scrollIntoView();
+  await snap(app, '06-settings-bottom-light');
+  await expect(screen.getByRole('button', 'GitHub 开源仓库')).toBeVisible({ timeout: 5_000 });
+  await expect(screen.getByRole('button', '打开 GitHub')).toBeVisible({ timeout: 5_000 });
+  await expect(screen.getByRole('button', '复制 GitHub 地址')).toBeVisible({ timeout: 5_000 });
 
   // 从已滚动到底部的设置页切回「发现音乐」，验证切页自动回顶（标题栏与播放全部按钮立即可见）
   await screen.getByRole('button', '发现音乐').tap();
@@ -157,6 +174,18 @@ test('plays a real Bilibili track, opens now-playing lyrics, switches to MV thea
   // 2. 等待底部播放条出现「展开正在播放」与「切换原视频 / MV (M)」
   const openNP = screen.getByRole('button', '展开正在播放');
   await expect(openNP).toBeVisible({ timeout: 10_000 });
+
+  // 验证底部播放条单按钮播放模式下拉选择器（一步直选随机播放再切回列表循环）
+  const barLoop = screen.getByRole('button', /播放模式：/);
+  await expect(barLoop).toBeVisible({ timeout: 5_000 });
+  await barLoop.tap();
+  await expect(screen.getByRole('button', '单曲循环')).toBeVisible({ timeout: 5_000 });
+  await expect(screen.getByRole('button', '随机播放')).toBeVisible({ timeout: 5_000 });
+  await screen.getByRole('button', '随机播放').tap();
+  await expect(screen.getByRole('button', '播放模式：随机播放')).toBeVisible({ timeout: 5_000 });
+  await screen.getByRole('button', '播放模式：随机播放').tap();
+  await screen.getByRole('button', '列表循环').tap();
+  await expect(screen.getByRole('button', '播放模式：列表循环')).toBeVisible({ timeout: 5_000 });
 
   // 验证音量弹出面板
   await screen.getByRole('button', '音量').tap();

@@ -90,16 +90,23 @@ type App struct {
 	mobNPDepth           *ui.Signal[float32] // 0..1 移动端全屏播放页可见进度
 	queueDrawerOpen      *ui.Signal[bool]
 	volumeOpen           *ui.Signal[bool]
+	barLoopMenuOpen      *ui.Signal[bool]
+	npLoopMenuOpen       *ui.Signal[bool]
+	mobileLoopSheetOpen  *ui.Signal[bool]
 	audioQualityOpen     *ui.Signal[bool]
 	npQualityOpen        *ui.Signal[bool]
 	accountMenuOpen      *ui.Signal[bool]
 	mvLyricsVisible      *ui.Signal[bool]
 	mvControlsVisible    *ui.Signal[bool]
+	favoriteDedup        *ui.Signal[bool]
+	textInputFocused     *ui.Signal[bool]
 	searchInput          *ui.Signal[string]
 	directLinkInput      *ui.Signal[string]
 	newPlaylistName      *ui.Signal[string]
 	addToPlModalOpen     *ui.Signal[bool]
 	addToPlTrack         *ui.Signal[*bilibili.Track]
+	dedupModalOpen       *ui.Signal[bool]
+	dedupPending         *ui.Signal[*dedupPrompt]
 	renamePlModalOpen    *ui.Signal[bool]
 	renamePlID           *ui.Signal[string]
 	renamePlInput        *ui.Signal[string]
@@ -109,6 +116,8 @@ type App struct {
 	deskCfg              *ui.Signal[library.DeskSettings]
 	toastMsg             *ui.Signal[string]
 	toastSeq             *ui.Signal[int]
+	mobileExitArmed      *ui.Signal[bool]
+	mobileExitSeq        *ui.Signal[int]
 	bgVideoMode          player.VideoMode
 
 	// WebDAV 多端同步表单信号与运行状态
@@ -295,6 +304,7 @@ func New(opts Options) (*App, error) {
 	ctrl.SetCacheManager(cacheMgr)
 	ctrl.SetVolume(store.Volume())
 	ctrl.SetPreferredAudioQuality(store.AudioQualityPref())
+	ctrl.SetLoopMode(player.LoopMode(store.LoopMode()))
 
 	themePref := store.ThemeMode()
 	dark := themePref != "light"
@@ -332,16 +342,23 @@ func New(opts Options) (*App, error) {
 		mobNPDepth:            ui.NewSignal(float32(0)),
 		queueDrawerOpen:       ui.NewSignal(false),
 		volumeOpen:            ui.NewSignal(false),
+		barLoopMenuOpen:       ui.NewSignal(false),
+		npLoopMenuOpen:        ui.NewSignal(false),
+		mobileLoopSheetOpen:   ui.NewSignal(false),
 		audioQualityOpen:      ui.NewSignal(false),
 		npQualityOpen:         ui.NewSignal(false),
 		accountMenuOpen:       ui.NewSignal(false),
 		mvLyricsVisible:       ui.NewSignal(store.MVLyricsVisible()),
 		mvControlsVisible:     ui.NewSignal(true),
+		favoriteDedup:         ui.NewSignal(store.FavoriteDedupEnabled()),
+		textInputFocused:      ui.NewSignal(false),
 		searchInput:           ui.NewSignal(""),
 		directLinkInput:       ui.NewSignal(""),
 		newPlaylistName:       ui.NewSignal(""),
 		addToPlModalOpen:      ui.NewSignal(false),
 		addToPlTrack:          ui.NewSignalFunc[*bilibili.Track](nil, nil),
+		dedupModalOpen:        ui.NewSignal(false),
+		dedupPending:          ui.NewSignalFunc[*dedupPrompt](nil, nil),
 		renamePlModalOpen:     ui.NewSignal(false),
 		renamePlID:            ui.NewSignal(""),
 		renamePlInput:         ui.NewSignal(""),
@@ -350,6 +367,8 @@ func New(opts Options) (*App, error) {
 		deskCfg:               ui.NewSignal(store.DeskSettings()),
 		toastMsg:              ui.NewSignal(""),
 		toastSeq:              ui.NewSignal(0),
+		mobileExitArmed:       ui.NewSignal(false),
+		mobileExitSeq:         ui.NewSignal(0),
 		webdavEndpoint:        ui.NewSignal(wdCfg.Endpoint),
 		webdavUsername:        ui.NewSignal(wdCfg.Username),
 		webdavPassword:        ui.NewSignal(wdCfg.Password),
@@ -496,6 +515,154 @@ func (a *App) scrollStateFor(key string) *ui.ScrollState {
 	return st
 }
 
+// resetScrollState 将指定滚动键重置回顶部（如用户手动刷新评论列表时）。
+func (a *App) resetScrollState(key string) {
+	if a.pageScrolls == nil {
+		return
+	}
+	if st, ok := a.pageScrolls[key]; ok && st != nil {
+		st.ScrollTo(0, 0)
+	}
+}
+
+// bindTextInput 为所有文本输入框统一挂载焦点追踪，避免输入框聚焦时全局单键快捷键拦截输入法与字符录入。
+func (a *App) bindTextInput(el *ui.TextInputElement) *ui.TextInputElement {
+	if el == nil {
+		return nil
+	}
+	c := ui.Current()
+	el.OnFocus(func(focused bool) {
+		a.textInputFocused.Set(focused || (c != nil && c.FocusTakesText()))
+	})
+	ui.OnCleanup(func() {
+		if a.textInputFocused.Peek() && (c == nil || !c.FocusTakesText()) {
+			a.textInputFocused.Set(false)
+		}
+	})
+	return el
+}
+
+// dedupPrompt 描述跨 BV 号同名收藏拦截弹窗的上下文。
+type dedupPrompt struct {
+	Target       bilibili.Track
+	Existing     bilibili.Track
+	PlaylistID   string // 空字符串表示「我喜欢的音乐」
+	PlaylistName string
+}
+
+// SetLoopMode 直接切换并持久化播放循环模式，同时关闭模式选择浮层并轻提示。
+func (a *App) SetLoopMode(mode player.LoopMode) {
+	a.player.SetLoopMode(mode)
+	_ = a.store.SetLoopMode(int(mode))
+	a.barLoopMenuOpen.Set(false)
+	a.npLoopMenuOpen.Set(false)
+	a.mobileLoopSheetOpen.Set(false)
+	a.showToast("播放模式：" + mode.Label())
+}
+
+// SetFavoriteDedupEnabled 切换并持久化「收藏单曲防重模式」（跨 BV 号同歌检测）。
+func (a *App) SetFavoriteDedupEnabled(on bool) {
+	a.favoriteDedup.Set(on)
+	_ = a.store.SetFavoriteDedupEnabled(on)
+	bumpSig(a.libraryVer)
+	if on {
+		a.showToast("已开启收藏单曲防重模式")
+	} else {
+		a.showToast("已关闭收藏单曲防重模式")
+	}
+}
+
+// RequestToggleFavorite 处理红心收藏/取消：取消直接生效，收藏在开启防重模式时先检测跨 BV 号同名曲目。
+func (a *App) RequestToggleFavorite(track bilibili.Track) {
+	if track.Key() == "" {
+		return
+	}
+	if a.store.IsFavoriteTrack(track) {
+		if _, err := a.store.ToggleFavorite(track); err == nil {
+			bumpSig(a.libraryVer)
+			a.showToast("已取消喜欢")
+		}
+		return
+	}
+	if a.favoriteDedup.Peek() {
+		dup := a.store.FindDuplicateFavorite(track, true)
+		if dup.Kind == library.DuplicateSameSong {
+			a.dedupPending.Set(&dedupPrompt{
+				Target:   track,
+				Existing: dup.Existing,
+			})
+			a.dedupModalOpen.Set(true)
+			return
+		}
+	}
+	if added, err := a.store.AddFavorite(track); err == nil {
+		bumpSig(a.libraryVer)
+		if added {
+			a.showToast("已加入我喜欢的音乐")
+		} else {
+			a.showToast("该曲目已在我喜欢的音乐中")
+		}
+	}
+}
+
+// RequestAddTrackToPlaylist 处理加入自建歌单：精确同视频直接提示已存在，开启防重模式时拦截跨 BV 号同名曲目并弹窗确认。
+func (a *App) RequestAddTrackToPlaylist(plID, plName string, track bilibili.Track) {
+	if plID == "" || track.Key() == "" {
+		return
+	}
+	dup := a.store.FindDuplicateInPlaylist(plID, track, a.favoriteDedup.Peek())
+	switch dup.Kind {
+	case library.DuplicateSameVideo:
+		a.addToPlModalOpen.Set(false)
+		a.showToast("该曲目已在歌单中")
+		return
+	case library.DuplicateSameSong:
+		a.addToPlModalOpen.Set(false)
+		a.dedupPending.Set(&dedupPrompt{
+			Target:       track,
+			Existing:     dup.Existing,
+			PlaylistID:   plID,
+			PlaylistName: plName,
+		})
+		a.dedupModalOpen.Set(true)
+		return
+	}
+	if err := a.store.AddTrackToPlaylist(plID, track); err == nil {
+		bumpSig(a.libraryVer)
+		a.addToPlModalOpen.Set(false)
+		a.showToast("已添加到歌单：" + plName)
+	}
+}
+
+// ConfirmDedupCollect 用户在防重弹窗确认后仍继续收藏该曲目。
+func (a *App) ConfirmDedupCollect() {
+	p := a.dedupPending.Peek()
+	a.dedupModalOpen.Set(false)
+	a.dedupPending.Set(nil)
+	if p == nil {
+		return
+	}
+	if p.PlaylistID == "" {
+		if added, err := a.store.AddFavorite(p.Target); err == nil {
+			bumpSig(a.libraryVer)
+			if added {
+				a.showToast("已加入我喜欢的音乐")
+			}
+		}
+		return
+	}
+	if err := a.store.AddTrackToPlaylist(p.PlaylistID, p.Target); err == nil {
+		bumpSig(a.libraryVer)
+		a.showToast("已添加到歌单：" + p.PlaylistName)
+	}
+}
+
+// CancelDedupCollect 取消本次重复收藏操作并关闭防重弹窗。
+func (a *App) CancelDedupCollect() {
+	a.dedupModalOpen.Set(false)
+	a.dedupPending.Set(nil)
+}
+
 type indexedTrack struct {
 	Index int
 	Track bilibili.Track
@@ -620,6 +787,7 @@ func (a *App) AttachWindow(w *mygo.Window) {
 // HandleSuspend 在移动端切入后台或锁屏时暂停静音原视频画轨解码，
 // 同时保持 MediaSessionService 纯音频后台继续播放，降低电量消耗。
 func (a *App) HandleSuspend() {
+	a.resetMobileExitConfirm()
 	if a.player == nil {
 		return
 	}
@@ -632,6 +800,7 @@ func (a *App) HandleSuspend() {
 
 // HandleResume 在移动端回到前台时按需恢复此前打开的原视频画轨。
 func (a *App) HandleResume() {
+	a.resetMobileExitConfirm()
 	if a.player == nil || a.bgVideoMode == player.VideoOff {
 		return
 	}
@@ -642,6 +811,17 @@ func (a *App) HandleResume() {
 	}
 	a.player.SetVideoMode(mode)
 	a.postBump(a.playerVer)
+}
+
+func (a *App) resetMobileExitConfirm() {
+	a.postMain(func() {
+		if a.mobileExitArmed.Peek() {
+			a.mobileExitArmed.Set(false)
+		}
+		if a.toastMsg.Peek() == mobileExitConfirmToast {
+			a.toastMsg.Set("")
+		}
+	})
 }
 
 // SetQuitting 通知附属窗口（如桌面悬浮歌词窗）当前是否处于应用退出流程，

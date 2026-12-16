@@ -48,6 +48,7 @@ type trayPlayer interface {
 	SetVolume(float64)
 	ToggleMute()
 	CycleLoopMode()
+	SetLoopMode(player.LoopMode)
 	PlayAt(int)
 	EnsureStreamOptions()
 	SelectAudioQuality(int)
@@ -673,20 +674,13 @@ func (a *App) trayHeader(getStyle func() (trayStyle, bool), onOpen func(trayOpen
 
 			if snap.Track != nil {
 				tr := *snap.Track
-				liked := a.store.IsFavorite(tr.Key())
+				liked := a.store.IsFavoriteTrack(tr)
 				icon, color, hLabel := iconHeart, pal.TextSecondary, "喜欢"
 				if liked {
 					icon, color, hLabel = iconHeartFill, pal.Accent, "取消喜欢"
 				}
 				iconButton(icon, 17, color, hLabel).Key("tray-like").Style(style.NoShrink(true)).OnClick(func() {
-					if nowLiked, err := a.store.ToggleFavorite(tr); err == nil {
-						bumpSig(a.libraryVer)
-						if nowLiked {
-							a.showToast("已加入我喜欢的音乐")
-						} else {
-							a.showToast("已取消喜欢")
-						}
-					}
+					a.RequestToggleFavorite(tr)
 				})
 			}
 		})
@@ -757,6 +751,7 @@ func (a *App) trayTransport(getStyle func() (trayStyle, bool), tick *ui.Signal[i
 			},
 		).Key("tray-loop").OnClick(func() {
 			a.trayPlayer.CycleLoopMode()
+			_ = a.store.SetLoopMode(int(a.trayPlayer.Snapshot().LoopMode))
 		})
 
 		iconButtonDyn(

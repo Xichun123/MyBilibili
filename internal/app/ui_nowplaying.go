@@ -304,7 +304,7 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 						a.playerVer.Get()
 						a.libraryVer.Get()
 						if tr := a.player.Snapshot().Track; tr != nil {
-							return a.store.IsFavorite(tr.Key())
+							return a.store.IsFavoriteTrack(*tr)
 						}
 						return false
 					})
@@ -344,8 +344,7 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 								},
 							).Key("np-like").OnClick(func() {
 								if tr := a.player.Snapshot().Track; tr != nil {
-									_, _ = a.store.ToggleFavorite(*tr)
-									bumpSig(a.libraryVer)
+									a.RequestToggleFavorite(*tr)
 								}
 							})
 						})
@@ -393,22 +392,9 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 						})
 					})
 
-					// 矢量播控按钮排
+					// 矢量播控按钮排（单按钮下拉三态播放模式 + 上一首/播放/下一首）
 					ui.Row().Style(s.Align(s.Center), s.Gap(14)).Children(func() {
-						iconButtonDyn(
-							func() *ui.SVG { return iconShuffle },
-							17,
-							func() s.Color {
-								a.playerVer.Get()
-								if a.player.Snapshot().LoopMode == player.LoopShuffle {
-									return npPal.Accent
-								}
-								return textMuted
-							},
-							func() string { return "切换播放模式" },
-						).Key("np-shuffle").OnClick(func() {
-							a.player.CycleLoopMode()
-						})
+						a.renderLoopModeButton(true)
 						iconButton(iconPrev, 22, textMain, "上一首").Key("np-prev").OnClick(func() {
 							a.player.Previous()
 						})
@@ -421,33 +407,8 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 						iconButton(iconNext, 22, textMain, "下一首").Key("np-next").OnClick(func() {
 							a.player.Next()
 						})
-						iconButtonDyn(
-							func() *ui.SVG {
-								a.playerVer.Get()
-								if a.player.Snapshot().LoopMode == player.LoopOne {
-									return iconRepeat1
-								}
-								return iconRepeat
-							},
-							17,
-							func() s.Color {
-								a.playerVer.Get()
-								switch a.player.Snapshot().LoopMode {
-								case player.LoopOne:
-									return npPal.Accent
-								case player.LoopList:
-									return textSub
-								default:
-									return textMuted
-								}
-							},
-							func() string {
-								a.playerVer.Get()
-								return a.player.Snapshot().LoopMode.Label()
-							},
-						).Key("np-repeat").OnClick(func() {
-							a.player.CycleLoopMode()
-						})
+						// 对称隐形占位，保证主播放按钮严格水平居中
+						ui.Box().Style(s.Width(42), s.Height(30))
 					})
 				})
 

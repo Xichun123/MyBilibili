@@ -42,6 +42,14 @@
 
 ## 决策日志与实测记录
 
+- **六项日常体验缺陷修复与功能补齐（桌面端 + 移动端，含真机 E2E 实测）**：
+  - **GitHub 开源仓库展示美化**：在桌面端设置页「软件更新」卡片与移动端「设置 → 软件更新 → 版本信息」卡片中引入官方 GitHub Octocat 与外链图标，升级为圆角仓库行卡（简洁短链 `github.com/Xichun123/MyBilibili` + 桌面端一键复制地址与「访问仓库」胶囊按钮）。
+  - **评论展开保持滚动位置**：将桌面端全屏评论面板与移动端评论抽屉（含楼中楼子视图）的 `ScrollView` 抽离出 `commentsVer` 动态块并按结构帧键隔离，同时绑定持久化 `ScrollState`（刷新评论时主动归零），彻底消除点击「展开全文 / 收起」「查看回复」「加载更多」或移动端楼中楼返回后跳回顶部的问题。
+  - **搜索栏输入 `l` 与全局快捷键冲突根治**：在 `App` 新增统一文本输入框焦点追踪（`bindTextInput` 覆盖桌面与移动端全部输入控件），在输入框聚焦时动态卸载无修饰键全局 `ui.Shortcut`（`Space` / `[` / `]` / `M` / `L`，其中 `L` 仅在观看原视频 MV 剧场或全屏时挂载），防止底层框架标记按键已处理而截断系统输入法与字符录入。
+  - **单按钮三态播放模式下拉选择器**：移除桌面端底栏与全屏播放页中令人困惑的双按钮轮换设计，统一为单按钮三态展示 + 点击展开 `PopoverBase` 下拉选单（移动端唤起 Vaul 底部选择抽屉），一步直选「列表循环 / 单曲循环 / 随机播放」并持久化至本地状态。
+  - **跨 BV 号收藏单曲防重模式（可开关）**：在 `internal/library/dedup.go` 复用分层标题清洗（`lyrics.CleanTitle`）与版本修饰词规整实现跨 BV 号同名曲目检测（兼容 `歌手-歌名`/`歌名-歌手` 反序、保护不同显式原唱与单字歌名防误伤，并顺带兼容单 P 视频 `CID == 0` 精确去重）；桌面端与移动端设置页提供持久化开关，开启后在点红心或加入歌单命中同名时弹出对比确认弹窗/抽屉（歌单选择器同步显示「已在歌单」「已有同名」标记），同步修正移动端全屏播放页顶部 Toast 避让 `[歌曲 | MV]` 分段栏。
+  - **Android 首页二次返回防误触退出到桌面**：将 `registerShortcuts` 中的 `ui.KeyEscape` / `ui.KeyBack` 由常驻挂载改为按 `canHandleEscapeOrBack` 动态挂载；仅在有弹层、抽屉、播放页、全屏视频、二级设置页、非首页标签或首页未进入退出确认窗口时接管返回。在「发现」首页首次执行返回会弹出「再按一次返回退出到桌面」并开启 2 秒确认窗口（超时、切换页面或退后台恢复时自动解除防误触）；2 秒内再次返回时快捷键已卸载，MyGo 上报 `SetBackAvailable(false)` 将返回权交还系统正常退出到桌面且再次切回正常恢复。
+  - **实测验收**：新增 `internal/library/dedup_test.go` 与 `internal/app/ui_ux_fixes_test.go`，通过 `go tool mygo vet .`、`go test -race -count=1 ./...`、`go tool mygo native check internal/androidmedia`、Windows/Linux 交叉编译与 macOS / Android 实机构建；macOS 桌面端真窗 E2E（`npm run test:mac` 2/2 通过，验证搜索框连续输入 `love music l`、防重开关、美化 GitHub 行卡与底栏单按钮播放模式下拉切换）与 Redmi K20 Pro 物理真机 Android E2E（`npm run test:android` 1/1 通过，零崩溃日志，完整验证防重开关、GitHub 行卡、播放模式抽屉、评论抽屉、原视频 MV 与首页二次返回防误触确认退出到桌面并重新唤起恢复），并对双端关键实机截图完成独立视觉复核（零缺陷）。
 - **Android 真机底部滑动抖动与滚动掉帧根因定位修复（Redmi K20 Pro 实测验收）**：
   - **真机根因定位**：在物理 USB 真机 Redmi K20 Pro（Snapdragon 855 Plus / Adreno 640 / Android 10，`1080×2340`）复现此前已包含提交 `09c885d` 的安装包，结合 `SurfaceFlinger --latency`、逐帧录屏位移分析与 MyGo `MYGO_FRAME_STATS` / 框架渲染源码排查，发现 `09c885d` 仅规避了 `ScrollView.PullToRefresh` 在底部越界跳过 `0.25x` 阻尼导致 4 倍拉伸的次因，而造成真机底部滑动剧烈卡顿抖动的真正根因有三处渲染瓶颈：
     1. **越界拉伸期 CPU 裁剪蒙版重绘风暴**：移动端发现页卡片、封面容器、歌单/搜索缩略图、迷你播放条与头像普遍在 `ui.Image` 外层包裹 `style.Overflow(style.Clip)` + `style.Radius(...)`。Android 底部越界拉伸（`overscrollStretch`）对滚动容器施加纵向缩放矩阵时，MyGo `internal/gpu/gpu.go` 会将缩放变换下的圆角裁剪回退为每帧 CPU 光栅化覆盖蒙版（`raster.ClipMask`）并重新上传 GPU，导致发现页底部越界帧耗从 `66 ms` 暴涨至 `149–215 ms`（仅 5–6.7 FPS，搜索页峰值达 `414 ms`）；且回弹积分器受 `dt<=50ms` 限幅呈约 3 倍慢放、每帧跳变 35–40px，残余回弹态还会吞掉紧随其后的向下手势并反向拉伸。
