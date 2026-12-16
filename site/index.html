@@ -3,6 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      var scheme = localStorage.getItem("color-scheme") || "light dark";
+      document.querySelector('meta[name="color-scheme"]').content = scheme;
+      if (scheme === "light" || scheme === "dark") {
+        document.documentElement.setAttribute("data-theme", scheme);
+      }
+    } catch (_) {}
+  </script>
   <title>MyBilibili · 原生 B 站听歌客户端</title>
   <meta name="description" content="MyBilibili 是基于 Go 与 MyGo 打造的原生 B 站听歌客户端，支持桌面端与 Android 端，听歌与原视频 MV 随时切换，支持跨端一起听与 WebDAV 同步。">
   <meta property="og:title" content="MyBilibili · 原生 B 站听歌客户端">
@@ -11,16 +21,6 @@
   <meta property="og:url" content="https://mybilibili.ixichun.com/">
   <link rel="icon" type="image/png" href="/assets/favicon.png">
   <link rel="apple-touch-icon" href="/assets/icon.png">
-  <script>
-    (function () {
-      var saved = localStorage.getItem("mybili_theme");
-      if (saved === "light" || saved === "dark") {
-        document.documentElement.setAttribute("data-theme", saved);
-      } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
-        document.documentElement.setAttribute("data-theme", "light");
-      }
-    })();
-  </script>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -71,45 +71,45 @@
         <div class="stage-section">
           <div class="stage-controls">
             <div class="segmented" role="tablist" aria-label="界面预览切换">
-              <button class="segmented-item" type="button" role="tab" id="stage-tab-desktop" aria-selected="true" aria-controls="stage-panel-desktop" data-stage="desktop">桌面沉浸歌词</button>
-              <button class="segmented-item" type="button" role="tab" id="stage-tab-mv" aria-selected="false" aria-controls="stage-panel-mv" data-stage="mv">手机 MV 与歌词</button>
-              <button class="segmented-item" type="button" role="tab" id="stage-tab-room" aria-selected="false" aria-controls="stage-panel-room" data-stage="room">一起听与发现</button>
+              <button class="segmented-item" type="button" role="tab" id="stage-tab-desktop" aria-selected="true" tabindex="0" data-stage="desktop" data-panel="stage-panel-desktop">桌面沉浸歌词</button>
+              <button class="segmented-item" type="button" role="tab" id="stage-tab-mv" aria-selected="false" tabindex="-1" data-stage="mv" data-panel="stage-panel-mv">手机 MV 与歌词</button>
+              <button class="segmented-item" type="button" role="tab" id="stage-tab-room" aria-selected="false" tabindex="-1" data-stage="room" data-panel="stage-panel-room">一起听与发现</button>
             </div>
           </div>
 
           <div class="stage-frame">
             <div class="stage-panel is-active" id="stage-panel-desktop" role="tabpanel" aria-labelledby="stage-tab-desktop">
-              <img class="stage-desktop-img" src="/assets/desk-nowplaying.webp" alt="MyBilibili 桌面端全屏播放与同步歌词界面" width="1920" height="1093">
+              <img class="stage-desktop-img" src="/assets/desk-nowplaying.webp" alt="MyBilibili 桌面端全屏播放与同步歌词界面" width="1920" height="1093" fetchpriority="high">
             </div>
 
-            <div class="stage-panel" id="stage-panel-mv" role="tabpanel" aria-labelledby="stage-tab-mv">
+            <div class="stage-panel" id="stage-panel-mv" role="tabpanel" aria-labelledby="stage-tab-mv" hidden>
               <div class="stage-phones-duo">
                 <div class="stage-phone-card">
                   <div class="phone-shell">
-                    <img src="/assets/mob-mv.webp" alt="MyBilibili 移动端内嵌原视频 MV 播放画面" width="720" height="1475" loading="lazy">
+                    <img src="/assets/mob-mv.webp" alt="MyBilibili 移动端内嵌原视频 MV 播放画面" width="720" height="1475" fetchpriority="low" loading="lazy">
                   </div>
                   <span class="stage-caption">一键切换原视频 MV</span>
                 </div>
                 <div class="stage-phone-card">
                   <div class="phone-shell">
-                    <img src="/assets/mob-lyrics.webp" alt="MyBilibili 移动端多源滚动歌词与时间轴微调界面" width="720" height="1475" loading="lazy">
+                    <img src="/assets/mob-lyrics.webp" alt="MyBilibili 移动端多源滚动歌词与时间轴微调界面" width="720" height="1475" fetchpriority="low" loading="lazy">
                   </div>
                   <span class="stage-caption">多源歌词与时间轴微调</span>
                 </div>
               </div>
             </div>
 
-            <div class="stage-panel" id="stage-panel-room" role="tabpanel" aria-labelledby="stage-tab-room">
+            <div class="stage-panel" id="stage-panel-room" role="tabpanel" aria-labelledby="stage-tab-room" hidden>
               <div class="stage-phones-duo">
                 <div class="stage-phone-card">
                   <div class="phone-shell">
-                    <img src="/assets/mob-room.webp" alt="MyBilibili 一起听房间管理与邀请口令界面" width="720" height="1475" loading="lazy">
+                    <img src="/assets/mob-room.webp" alt="MyBilibili 一起听房间管理与邀请口令界面" width="720" height="1475" fetchpriority="low" loading="lazy">
                   </div>
                   <span class="stage-caption">跨端一起听房间</span>
                 </div>
                 <div class="stage-phone-card">
                   <div class="phone-shell">
-                    <img src="/assets/mob-discover.webp" alt="MyBilibili 移动端发现音乐界面" width="720" height="1475" loading="lazy">
+                    <img src="/assets/mob-discover.webp" alt="MyBilibili 移动端发现音乐界面" width="720" height="1475" fetchpriority="low" loading="lazy">
                   </div>
                   <span class="stage-caption">原生发现与曲库</span>
                 </div>
@@ -202,10 +202,10 @@
             <p class="section-intro">安装包直连国内加速镜像，下载后自动接收后续增量更新。</p>
           </div>
           <div class="segmented" role="tablist" aria-label="选择操作系统">
-            <button class="segmented-item" type="button" role="tab" id="os-tab-macos" aria-selected="true" data-os="macos">macOS</button>
-            <button class="segmented-item" type="button" role="tab" id="os-tab-windows" aria-selected="false" data-os="windows">Windows</button>
-            <button class="segmented-item" type="button" role="tab" id="os-tab-linux" aria-selected="false" data-os="linux">Linux</button>
-            <button class="segmented-item" type="button" role="tab" id="os-tab-android" aria-selected="false" data-os="android">Android</button>
+            <button class="segmented-item" type="button" role="tab" id="os-tab-macos" aria-selected="true" tabindex="0" data-os="macos">macOS</button>
+            <button class="segmented-item" type="button" role="tab" id="os-tab-windows" aria-selected="false" tabindex="-1" data-os="windows">Windows</button>
+            <button class="segmented-item" type="button" role="tab" id="os-tab-linux" aria-selected="false" tabindex="-1" data-os="linux">Linux</button>
+            <button class="segmented-item" type="button" role="tab" id="os-tab-android" aria-selected="false" tabindex="-1" data-os="android">Android</button>
           </div>
         </div>
 

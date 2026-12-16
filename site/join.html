@@ -3,20 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      var scheme = localStorage.getItem("color-scheme") || "light dark";
+      document.querySelector('meta[name="color-scheme"]').content = scheme;
+      if (scheme === "light" || scheme === "dark") {
+        document.documentElement.setAttribute("data-theme", scheme);
+      }
+    } catch (_) {}
+  </script>
   <title>加入一起听 · MyBilibili</title>
   <meta name="description" content="打开 MyBilibili 加入好友的一起听房间，跨端同步听歌与原视频 MV。">
   <link rel="icon" type="image/png" href="/assets/favicon.png">
   <link rel="apple-touch-icon" href="/assets/icon.png">
-  <script>
-    (function () {
-      var saved = localStorage.getItem("mybili_theme");
-      if (saved === "light" || saved === "dark") {
-        document.documentElement.setAttribute("data-theme", saved);
-      } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
-        document.documentElement.setAttribute("data-theme", "light");
-      }
-    })();
-  </script>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body class="join-page" data-page="join">
