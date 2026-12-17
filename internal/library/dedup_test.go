@@ -99,15 +99,15 @@ func TestStoreLoopModeAndFavoriteDedupPersistence(t *testing.T) {
 	if st.LoopMode() != 0 {
 		t.Fatalf("default loop mode = %d, want 0", st.LoopMode())
 	}
-	if st.FavoriteDedupEnabled() {
-		t.Fatalf("default favorite dedup should be false")
+	if !st.FavoriteDedupEnabled() {
+		t.Fatalf("default favorite dedup should be true")
 	}
 
 	if err := st.SetLoopMode(2); err != nil {
 		t.Fatalf("set loop mode: %v", err)
 	}
-	if err := st.SetFavoriteDedupEnabled(true); err != nil {
-		t.Fatalf("set favorite dedup: %v", err)
+	if err := st.SetFavoriteDedupEnabled(false); err != nil {
+		t.Fatalf("set favorite dedup false: %v", err)
 	}
 
 	reopened, err := Open(path)
@@ -117,7 +117,17 @@ func TestStoreLoopModeAndFavoriteDedupPersistence(t *testing.T) {
 	if reopened.LoopMode() != 2 {
 		t.Fatalf("reopened loop mode = %d, want 2", reopened.LoopMode())
 	}
-	if !reopened.FavoriteDedupEnabled() {
-		t.Fatalf("reopened favorite dedup = false, want true")
+	if reopened.FavoriteDedupEnabled() {
+		t.Fatalf("reopened favorite dedup = true, want false")
+	}
+	if err := reopened.SetFavoriteDedupEnabled(true); err != nil {
+		t.Fatalf("set favorite dedup true: %v", err)
+	}
+	reopened2, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen 2: %v", err)
+	}
+	if !reopened2.FavoriteDedupEnabled() {
+		t.Fatalf("reopened2 favorite dedup = false, want true")
 	}
 }

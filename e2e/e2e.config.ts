@@ -1,6 +1,12 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { E2EConfig } from 'e2e';
 import { desktop } from '@e2e-dev/desktop';
 import { mobile } from '@e2e-dev/mobile';
+
+const appVersion = JSON.parse(
+  readFileSync(resolve(import.meta.dirname, '../mygo.json'), 'utf8'),
+).version as string;
 
 export default {
   tests: 'tests/**/*.e2e.ts',
@@ -22,7 +28,7 @@ export default {
       }),
       app: {
         bundleId: 'com.mybilibili',
-        appPath: '../build/android/mybilibili-0.1.13.apk',
+        appPath: `../build/android/mybilibili-${appVersion}.apk`,
       },
     },
   ],

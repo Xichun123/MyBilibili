@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/netproxy"
 
 	"mybilibili/internal/bilibili"
+	"mybilibili/internal/diag"
 	"mybilibili/internal/player"
 	"mybilibili/internal/roomproto"
 )
@@ -266,6 +267,7 @@ func (m *Manager) startSession(ctx context.Context, rawServerURL, wsURL, nick, a
 
 	conn, welcome, err := m.dialAndHandshake(ctx, wsURL, hello)
 	if err != nil {
+		diag.Logger("room").Warn("room_connect_failed", "ws_url", wsURL, "err", err)
 		m.mu.Lock()
 		if m.sessionGen == gen {
 			m.status = StatusDisconnected
@@ -296,7 +298,9 @@ func (m *Manager) startSession(ctx context.Context, rawServerURL, wsURL, nick, a
 	m.conn = conn
 	m.sendCh = sendCh
 	code := m.state.Code
+	memberID := m.memberID
 	m.mu.Unlock()
+	diag.Logger("room").Info("room_connected", "code", code, "member_id", memberID, "ws_url", wsURL)
 
 	if m.player != nil {
 		m.player.SetRoomInterceptor(m)
@@ -491,6 +495,7 @@ func (m *Manager) runSession(ctx context.Context, gen uint64, initialConn *webso
 		m.conn = nil
 		m.sendCh = nil
 		m.mu.Unlock()
+		diag.Logger("room").Warn("room_disconnected_reconnecting", "code", code, "member_id", memberID)
 		m.notifyChange()
 
 		backoffs := []time.Duration{1 * time.Second, 2 * time.Second, 4 * time.Second, 6 * time.Second, 10 * time.Second}
@@ -532,8 +537,10 @@ func (m *Manager) runSession(ctx context.Context, gen uint64, initialConn *webso
 			}
 			c, welcome, err := m.dialAndHandshake(ctx, wsURL, hello)
 			if err != nil {
+				diag.Logger("room").Warn("room_reconnect_attempt_failed", "code", code, "attempt", attempt, "err", err)
 				var srvErr *serverError
 				if errors.As(err, &srvErr) && (srvErr.Code == roomproto.ErrRoomNotFound || srvErr.Code == roomproto.ErrRoomFull) {
+					diag.Logger("room").Warn("room_fatal_ended", "code", code, "err_code", srvErr.Code, "reason", srvErr.Message)
 					m.handleFatalRoomEnded(gen, srvErr.Message)
 					return
 				}
@@ -559,6 +566,7 @@ func (m *Manager) runSession(ctx context.Context, gen uint64, initialConn *webso
 			m.mu.Unlock()
 
 			m.applyStateToPlayer(welcome.State, true)
+			diag.Logger("room").Info("room_reconnected", "code", code, "member_id", welcome.MemberID, "rev", welcome.State.Rev)
 			m.notifyChange()
 			m.notifyNotice("已重新连接一起听房间", false)
 			break
@@ -680,6 +688,7 @@ func (m *Manager) handleServerMessage(gen uint64, msg roomproto.ServerMessage) {
 
 	case roomproto.SrvError:
 		if strings.TrimSpace(msg.Message) != "" {
+			diag.Logger("room").Warn("room_server_error", "err_code", msg.ErrorCode, "message", msg.Message)
 			m.notifyNotice(msg.Message, true)
 		}
 	}

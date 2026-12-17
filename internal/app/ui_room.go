@@ -937,7 +937,7 @@ func (a *App) renderMobileRoomLobbyBody() {
 			createLbl = "正在创建…"
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-			ui.Text("跨端同步听歌、共享待播队列，各自自由选择纯音频或看 MV。").Style(s.FontSize(12.5), s.TextColor(mp.TextSub))
+			ui.Text("跨端同步听歌、共享队列，各自自由切换纯音频或 MV。").Style(s.FontSize(12.5), s.TextColor(mp.TextSub))
 
 			// 剪贴板识别到房间号时的一键直达横幅
 			if clipCode != "" {
@@ -979,10 +979,26 @@ func (a *App) renderMobileRoomLobbyBody() {
 					ui.Text("加入已有房间").Style(s.FontSize(13.5), s.FontWeight(700), s.TextColor(mp.Text))
 					ui.Text("房号 / 链接 / 口令").Style(s.FontSize(11.5), s.TextColor(mp.TextMuted))
 				})
-				codeInp := a.bindTextInput(ui.TextInput(a.roomCodeInput).Placeholder("输入 6 位房间号、链接或口令").OnSubmit(func() {
-					a.JoinRoomAction()
-				}))
-				codeInp.Key("mob-room-code").Style(s.Width(s.Fill))
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Height(42),
+					s.Padding(0, 12),
+					s.Radius(12),
+					s.Background(mp.Surface),
+					s.BorderWidth(1),
+					s.BorderColor(mp.TextMuted.Alpha(0.28)),
+					s.Align(s.Center),
+				).Children(func() {
+					codeInp := a.bindTextInput(ui.TextInputBase(a.roomCodeInput).Placeholder("输入 6 位房间号、链接或口令").OnSubmit(func() {
+						a.JoinRoomAction()
+					}))
+					codeInp.Key("mob-room-code").FocusRing(false).Style(
+						s.FontSize(14),
+						s.TextColor(mp.Text),
+						s.Grow(1),
+						s.MinWidth(0),
+					)
+				})
 				ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 					mobActionPill(iconClipboard, "粘贴并加入", mp.Surface, mp.Text, 36).Key("mob-room-paste").Style(s.Grow(1)).OnClick(func() {
 						a.PasteAndJoinRoomAction()
@@ -1039,11 +1055,28 @@ func (a *App) renderMobileRoomLobbyBody() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(10, 12), s.Radius(12), s.Background(mp.SurfaceRaised), s.Gap(8)).Children(func() {
 					ui.Text("房内昵称").Style(s.FontSize(12), s.FontWeight(600), s.TextColor(mp.TextMuted))
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-						nickInp := a.bindTextInput(ui.TextInput(a.roomNickInput).Placeholder("留空默认使用 B 站昵称").OnSubmit(func() {
-							a.SaveRoomSettings()
-						}))
-						nickInp.Key("mob-room-nick").Style(s.Grow(1))
-						mobActionPill(nil, "完成", mp.Accent, colorWhite, 34).Key("mob-room-save-nick").OnClick(func() {
+						ui.Row().Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.Height(38),
+							s.Padding(0, 12),
+							s.Radius(10),
+							s.Background(mp.Surface),
+							s.BorderWidth(1),
+							s.BorderColor(mp.TextMuted.Alpha(0.28)),
+							s.Align(s.Center),
+						).Children(func() {
+							nickInp := a.bindTextInput(ui.TextInputBase(a.roomNickInput).Placeholder("留空默认使用 B 站昵称").OnSubmit(func() {
+								a.SaveRoomSettings()
+							}))
+							nickInp.Key("mob-room-nick").FocusRing(false).Style(
+								s.FontSize(13.5),
+								s.TextColor(mp.Text),
+								s.Grow(1),
+								s.MinWidth(0),
+							)
+						})
+						mobActionPill(nil, "完成", mp.Accent, colorWhite, 38).Key("mob-room-save-nick").OnClick(func() {
 							a.SaveRoomSettings()
 						})
 					})

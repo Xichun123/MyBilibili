@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"flag"
-	"log"
 	"net/http"
 	"os"
 	"os/signal"
@@ -11,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"mybilibili/internal/diag"
 	"mybilibili/internal/roomserver"
 )
 
@@ -21,6 +21,9 @@ func main() {
 	maxConns := flag.Int("max-conns", envIntOr("ROOM_MAX_CONNS", 1000), "Maximum concurrent connections")
 	maxMembers := flag.Int("max-members", envIntOr("ROOM_MAX_MEMBERS", 16), "Maximum members per room")
 	flag.Parse()
+
+	diag.InitWriter(os.Stderr)
+	dlog := diag.Logger("roomserver")
 
 	hub := roomserver.NewHub(roomserver.Config{
 		MaxRooms:          *maxRooms,
@@ -38,7 +41,13 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("mybilibili roomserver listening on %s (max_rooms=%d, max_conns=%d, max_members=%d)", *addr, *maxRooms, *maxConns, *maxMembers)
+		dlog.Info("roomserver_listening",
+			"addr", *addr,
+			"max_rooms", *maxRooms,
+			"max_conns", *maxConns,
+			"max_members", *maxMembers,
+			"trust_proxy", *trustProxy,
+		)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}
@@ -49,12 +58,15 @@ func main() {
 
 	select {
 	case err := <-errCh:
-		log.Fatalf("server error: %v", err)
+		dlog.Error("roomserver_listen_failed", "err", err)
+		os.Exit(1)
 	case sig := <-sigCh:
-		log.Printf("received signal %v, shutting down...", sig)
+		dlog.Info("roomserver_shutting_down", "signal", sig.String())
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(ctx)
+		if err := srv.Shutdown(ctx); err != nil {
+			dlog.Warn("roomserver_shutdown_error", "err", err)
+		}
 	}
 }
 

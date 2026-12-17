@@ -136,6 +136,14 @@ func sampleDiscoverSeeds(pool []bilibili.Track, prev map[string]struct{}, n int)
 	return picked
 }
 
+func truncateDiscoverSeedTitle(title string, maxRunes int) string {
+	r := []rune(strings.TrimSpace(title))
+	if maxRunes <= 0 || len(r) <= maxRunes {
+		return string(r)
+	}
+	return string(r[:maxRunes]) + "…"
+}
+
 func formatDiscoverSeedSummary(seeds []bilibili.Track) string {
 	if len(seeds) == 0 {
 		return ""
@@ -144,6 +152,7 @@ func formatDiscoverSeedSummary(seeds []bilibili.Track) string {
 	if first == "" {
 		first = seeds[0].BVID
 	}
+	first = truncateDiscoverSeedTitle(first, 12)
 	if len(seeds) == 1 {
 		return fmt.Sprintf("根据《%s》推荐相似曲风", first)
 	}

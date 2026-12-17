@@ -14,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo/netproxy"
 
+	"mybilibili/internal/diag"
 	"mybilibili/internal/library"
 )
 
@@ -319,6 +320,7 @@ func (c *Client) uploadConditional(ctx context.Context, payload library.SyncPayl
 	}
 	// 部分非标准 WebDAV 后端不支持 If-Match / If-None-Match 而返回 400/501，自动降级为普通 PUT 一次
 	if hasCond && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusNotImplemented) {
+		diag.Logger("webdav").Warn("conditional_put_fallback", "status", resp.StatusCode, "endpoint", c.cfg.Endpoint)
 		// 降级前先核对远端 ETag：若期间已被其他设备改写（或条件不满足），必须返回冲突，
 		// 不能无条件 PUT 静默覆盖。仅当远端仍与条件一致时才允许降级写入。
 		_, found, remoteETag, err := c.downloadWithETag(ctx)
@@ -352,15 +354,18 @@ func (c *Client) uploadConditional(ctx context.Context, payload library.SyncPayl
 // 拉取云端与 ETag -> 按单曲增删时间戳合并并落盘 -> 若内容有变化则携带 If-Match/If-None-Match 条件回传；
 // 若上传瞬间遇 412（被其他设备并发抢写），自动重新拉取、再次无损合并并重试，彻底杜绝并发覆盖。
 func (c *Client) Sync(ctx context.Context, store *library.Store) (SyncResult, error) {
+	dlog := diag.Logger("webdav")
 	for attempt := 0; attempt < maxSyncAttempts; attempt++ {
 		remote, found, etag, err := c.downloadWithETag(ctx)
 		if err != nil {
+			dlog.Warn("sync_download_failed", "attempt", attempt+1, "endpoint", c.cfg.Endpoint, "err", err)
 			return SyncResult{}, err
 		}
 		var merged library.SyncPayload
 		if found {
 			merged, err = store.MergeAndApplyRemote(remote)
 			if err != nil {
+				dlog.Error("sync_local_merge_failed", "attempt", attempt+1, "err", err)
 				return SyncResult{}, fmt.Errorf("保存本地合并结果失败：%w", err)
 			}
 		} else {
@@ -373,15 +378,24 @@ func (c *Client) Sync(ctx context.Context, store *library.Store) (SyncResult, er
 			err = c.uploadConditional(ctx, merged, etag, !found)
 			if errors.Is(err, errPreconditionFailed) {
 				// 其他设备并发写入导致 ETag 过期，进入下一轮重新拉取并无损再合并
+				dlog.Warn("sync_conflict_retry", "attempt", attempt+1, "endpoint", c.cfg.Endpoint)
 				continue
 			}
 			if err != nil {
+				dlog.Warn("sync_upload_failed", "attempt", attempt+1, "endpoint", c.cfg.Endpoint, "err", err)
 				return SyncResult{}, err
 			}
 		}
 
 		now := time.Now().UTC()
 		_ = store.MarkWebDAVSynced(now)
+		dlog.Info("sync_completed",
+			"attempts", attempt+1,
+			"remote_found", found,
+			"uploaded", needUpload,
+			"playlists", len(merged.Playlists),
+			"favorites", len(merged.Favorites),
+		)
 		return SyncResult{
 			Playlists:    len(merged.Playlists),
 			Favorites:    len(merged.Favorites),
@@ -391,6 +405,7 @@ func (c *Client) Sync(ctx context.Context, store *library.Store) (SyncResult, er
 			SyncedAt:     now,
 		}, nil
 	}
+	dlog.Warn("sync_conflict_exhausted", "max_attempts", maxSyncAttempts, "endpoint", c.cfg.Endpoint)
 	return SyncResult{}, errors.New("多端并发写入过于频繁，已自动中止以防覆盖，请稍后重试")
 }
 

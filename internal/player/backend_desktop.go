@@ -20,6 +20,7 @@ import (
 
 	"mybilibili/internal/cache"
 	"mybilibili/internal/dashhls"
+	"mybilibili/internal/diag"
 )
 
 // NewPlatformBackends 返回桌面端默认音视频解码器与系统媒体控制实现。
@@ -50,6 +51,7 @@ func (b *DesktopAudioBackend) OpenURL(ctx context.Context, client *http.Client, 
 		_ = rs.Close()
 		// 坏缓存自愈：若因磁盘缓存分片异常导致解封装失败，清除该曲目临时缓存并回源重试一次。
 		if diskCache != nil && cacheKey != "" {
+			diag.Logger("player").Warn("audio_open_failed_invalidating_cache", "cache_key", cacheKey, "err", err)
 			diskCache.InvalidateTrack(cacheKey)
 			rs2, err2 := NewCachedRemoteReadSeeker(ctx, client, urls, refresh, diskCache, cacheKey)
 			if err2 == nil {

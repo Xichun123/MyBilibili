@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"mybilibili/internal/app"
+	"mybilibili/internal/diag"
 )
 
 //go:embed resources/tray_icon.png
@@ -33,14 +34,24 @@ func embeddedAppVersion() string {
 
 func main() {
 	isMobile := runtime.GOOS == "android" || runtime.GOOS == "ios"
-	if !isMobile && os.Getenv("MYBILI_SMOKE_EXIT") != "1" {
+	smokeExit := os.Getenv("MYBILI_SMOKE_EXIT") == "1"
+	if !smokeExit {
+		_ = diag.InitFile(diag.DefaultLogPath(), 0)
+		defer func() { _ = diag.Close() }()
+	}
+	dlog := diag.Logger("main")
+	dlog.Info("app_starting", "os", runtime.GOOS, "arch", runtime.GOARCH, "mobile", isMobile)
+
+	if !isMobile && !smokeExit {
 		if !mygo.App.RequestSingleInstanceLock() {
+			dlog.Info("single_instance_exit")
 			return
 		}
 	}
 
 	application, err := app.New(app.Options{AppVersion: embeddedAppVersion()})
 	if err != nil {
+		dlog.Error("app_init_failed", "err", err)
 		log.Fatalf("init MyBilibili: %v", err)
 	}
 	defer application.Close()
@@ -97,8 +108,9 @@ func main() {
 	mygo.App.OnOpenURL(func(rawURL string) {
 		dispatchDeepLink(rawURL)
 	})
-	if !isMobile && os.Getenv("MYBILI_SMOKE_EXIT") != "1" {
+	if !isMobile && !smokeExit {
 		if err := mygo.App.RegisterURLScheme("mybilibili"); err != nil {
+			dlog.Warn("register_url_scheme_failed", "err", err)
 			log.Printf("register url scheme: %v", err)
 		}
 	}
@@ -195,17 +207,20 @@ func main() {
 				mygo.App.Quit()
 			},
 		}); err != nil {
+			dlog.Warn("create_tray_failed", "err", err)
 			log.Printf("create tray: %v", err)
 		}
 
 		// 方便自动化实机冒烟验证：设置 MYBILI_SMOKE_EXIT=1 时渲染首帧后干净退出。
-		if os.Getenv("MYBILI_SMOKE_EXIT") == "1" {
+		if smokeExit {
 			quitting = true
 			mygo.App.Quit()
 		}
 	})
 
 	if err := mygo.App.Run(); err != nil {
+		dlog.Error("app_run_failed", "err", err)
 		log.Fatal(err)
 	}
+	dlog.Info("app_exited")
 }

@@ -517,3 +517,62 @@ func TestMobileDiscoverLightDarkAndFadeCoverIntegrity(t *testing.T) {
 		assertCleanReactivity(t, tt)
 	}
 }
+
+func TestDiscoverSeedSummaryTruncatesLongTitle(t *testing.T) {
+	got := formatDiscoverSeedSummary([]bilibili.Track{
+		{BVID: "BV1LONG1", CID: 1, Title: "终于明白为什么反派会因为一首歌而住手了现场无损完整版"},
+		{BVID: "BV1LONG2", CID: 2, Title: "第二首"},
+		{BVID: "BV1LONG3", CID: 3, Title: "第三首"},
+	})
+	want := "根据《终于明白为什么反派会因为…》等 3 首喜欢与常听推荐，点刷新换一批"
+	if got != want {
+		t.Fatalf("formatDiscoverSeedSummary = %q, want %q", got, want)
+	}
+
+	short := formatDiscoverSeedSummary([]bilibili.Track{
+		{BVID: "BV1SHORT1", CID: 1, Title: "夜曲"},
+	})
+	if short != "根据《夜曲》推荐相似曲风" {
+		t.Fatalf("unexpected short summary: %q", short)
+	}
+}
+
+func TestMobileCardBadgeReflectsPausedState(t *testing.T) {
+	tmp := t.TempDir()
+	a, err := New(Options{
+		StatePath:       filepath.Join(tmp, "state.json"),
+		CacheDir:        filepath.Join(tmp, "cache"),
+		Headless:        true,
+		SkipAutoRefresh: true,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(a.Close)
+	tr := bilibili.Track{BVID: "BV1BADGE001", CID: 11, Title: "徽章状态测试曲", Artist: "测试歌手", Duration: 185}
+
+	a.dataMu.Lock()
+	a.discoverTabs[DiscoverTabHot] = discoverTabState{
+		tracks: []bilibili.Track{tr},
+		loaded: true,
+	}
+	a.dataMu.Unlock()
+	a.discoverTab.Set(DiscoverTabHot)
+	bumpSig(a.discoverVer)
+
+	// 将该曲设为当前曲目且保持暂停态（Headless 无音频后端，Playing=false）
+	a.player.SetCallbacks(nil, nil)
+	a.player.PlayQueue([]bilibili.Track{tr}, 0)
+	a.player.Pause()
+	bumpSig(a.playerVer)
+
+	tt := ui.NewTester(a.View, 390, 844)
+	tt.Frame()
+	if !tt.HasText("已暂停") {
+		t.Fatalf("expected 已暂停 badge when current track is paused, texts=%q", tt.Texts())
+	}
+	if tt.HasText("播放中") {
+		t.Fatalf("did not expect 播放中 badge when current track is paused, texts=%q", tt.Texts())
+	}
+	assertCleanReactivity(t, tt)
+}

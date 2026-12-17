@@ -1,6 +1,7 @@
 package library
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"mybilibili/internal/bilibili"
+	"mybilibili/internal/diag"
 )
 
 // Playlist 表示一个本地自建或从 B 站导入的歌单。
@@ -101,7 +103,7 @@ type State struct {
 	AudioQualityPref     int                  `json:"audio_quality_pref"` // 0 自动最高, 30280 192K, 30232 132K, 30216 64K
 	MVLyricsVisible      bool                 `json:"mv_lyrics_visible"`  // MV 界面默认关闭叠加歌词
 	LoopMode             int                  `json:"loop_mode,omitempty"`
-	FavoriteDedup        bool                 `json:"favorite_dedup,omitempty"`
+	FavoriteDedup        *bool                `json:"favorite_dedup,omitempty"`
 	AutoCheckUpdate      *bool                `json:"auto_check_update,omitempty"`
 	IgnoredUpdateVersion string               `json:"ignored_update_version,omitempty"`
 	WebDAV               WebDAVConfig         `json:"webdav"`
@@ -125,42 +127,77 @@ func DefaultStatePath() string {
 	return filepath.Join(dir, "MyBilibili", "state.json")
 }
 
+func defaultState() State {
+	return State{
+		FavoriteUpdated:       make(map[string]time.Time),
+		FavoriteRemoved:       make(map[string]time.Time),
+		DeletedPlaylists:      make(map[string]time.Time),
+		HistoryUpdated:        make(map[string]time.Time),
+		LyricOffsets:          make(map[string]float64),
+		LyricOffsetUpdated:    make(map[string]time.Time),
+		NetEaseBindings:       make(map[string]NetEaseBinding),
+		NetEaseBindingUpdated: make(map[string]time.Time),
+		ThemeMode:             "dark",
+		Volume:                0.85,
+		DeskFontSize:          28,
+		DeskShowTrans:         true,
+		CacheMaxMB:            1024,
+		WebDAV: WebDAVConfig{
+			RemoteDir: "/MyBilibili",
+		},
+	}
+}
+
+func readStateFile(path string) (State, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return State{}, err
+	}
+	st := defaultState()
+	if err := json.Unmarshal(data, &st); err != nil {
+		return State{}, err
+	}
+	return st, nil
+}
+
 // Open 加载或初始化指定路径的本地状态存储。
+// 若主状态文件损坏或丢失且存在有效的 .bak 备份，将自动从备份恢复并修复主文件，避免应用启动崩溃。
 func Open(path string) (*Store, error) {
 	if path == "" {
 		path = DefaultStatePath()
 	}
 	s := &Store{
-		path: path,
-		state: State{
-			FavoriteUpdated:    make(map[string]time.Time),
-			FavoriteRemoved:    make(map[string]time.Time),
-			DeletedPlaylists:   make(map[string]time.Time),
-			HistoryUpdated:     make(map[string]time.Time),
-			LyricOffsets:          make(map[string]float64),
-			LyricOffsetUpdated:    make(map[string]time.Time),
-			NetEaseBindings:       make(map[string]NetEaseBinding),
-			NetEaseBindingUpdated: make(map[string]time.Time),
-			ThemeMode:          "dark",
-			Volume:             0.85,
-			DeskFontSize:       28,
-			DeskShowTrans:      true,
-			CacheMaxMB:         1024,
-			WebDAV: WebDAVConfig{
-				RemoteDir: "/MyBilibili",
-			},
-		},
+		path:  path,
+		state: defaultState(),
 	}
-	data, err := os.ReadFile(path)
+	loaded, err := readStateFile(path)
 	if err != nil {
+		bakPath := path + ".bak"
+		if bakState, bakErr := readStateFile(bakPath); bakErr == nil {
+			s.state = bakState
+			s.normalizeLoadedStateLocked()
+			if !os.IsNotExist(err) {
+				_ = os.Rename(path, path+".corrupt")
+			}
+			if data, mErr := json.MarshalIndent(s.state, "", "  "); mErr == nil {
+				if wErr := writeFileSyncAtomic(path, data, 0o600); wErr != nil {
+					diag.Logger("library").Warn("rewrite_recovered_state_failed", "path", path, "err", wErr)
+				}
+			}
+			diag.Logger("library").Warn("recovered_state_from_backup", "path", path, "backup", bakPath, "primary_err", err)
+			return s, nil
+		}
 		if os.IsNotExist(err) {
 			return s, nil
 		}
 		return s, err
 	}
-	if err := json.Unmarshal(data, &s.state); err != nil {
-		return s, err
-	}
+	s.state = loaded
+	s.normalizeLoadedStateLocked()
+	return s, nil
+}
+
+func (s *Store) normalizeLoadedStateLocked() {
 	s.ensureMapsLocked()
 	if s.state.ThemeMode == "" {
 		s.state.ThemeMode = "dark"
@@ -177,7 +214,6 @@ func Open(path string) (*Store, error) {
 	if strings.TrimSpace(s.state.WebDAV.RemoteDir) == "" {
 		s.state.WebDAV.RemoteDir = "/MyBilibili"
 	}
-	return s, nil
 }
 
 func (s *Store) ensureMapsLocked() {
@@ -240,11 +276,64 @@ func (s *Store) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	bakPath := s.path + ".bak"
+	if prev, err := os.ReadFile(s.path); err == nil && len(prev) > 0 && json.Valid(prev) {
+		if !bytes.Equal(prev, data) {
+			_ = writeFileSyncAtomic(bakPath, prev, 0o600)
+		}
+	}
+	if err := writeFileSyncAtomic(s.path, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	if _, err := os.Stat(bakPath); os.IsNotExist(err) {
+		_ = writeFileSyncAtomic(bakPath, data, 0o600)
+	}
+	return nil
+}
+
+func writeFileSyncAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	syncDirBestEffort(dir)
+	return nil
+}
+
+func syncDirBestEffort(dir string) {
+	d, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	_ = d.Sync()
+	_ = d.Close()
 }
 
 func (s *Store) Session() bilibili.Session {
@@ -784,18 +873,22 @@ func (s *Store) SetLoopMode(mode int) error {
 	return s.saveLocked()
 }
 
-// FavoriteDedupEnabled 返回是否开启收藏单曲防重模式（跨 BV 号同歌检测）。
+// FavoriteDedupEnabled 返回是否开启收藏单曲防重模式（跨 BV 号同歌检测，默认开启）。
 func (s *Store) FavoriteDedupEnabled() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.state.FavoriteDedup
+	if s.state.FavoriteDedup == nil {
+		return true
+	}
+	return *s.state.FavoriteDedup
 }
 
 // SetFavoriteDedupEnabled 保存收藏单曲防重模式开关。
 func (s *Store) SetFavoriteDedupEnabled(on bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.state.FavoriteDedup = on
+	v := on
+	s.state.FavoriteDedup = &v
 	return s.saveLocked()
 }
 

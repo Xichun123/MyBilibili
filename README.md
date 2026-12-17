@@ -29,7 +29,7 @@ go tool mygo build -platform android/arm64
 go test ./...
 ```
 
-## 说明
+## 开源许可与说明
 
-- 本项目仅用于个人学习与日常听歌，所有内容均直接来源于 B 站公开接口，应用不上传任何 B 站登录凭据。
-- 桌面端 AAC 解码底层依赖 `tphakala/go-aac`（LGPL 2.1+），对外分发前请留意相关开源许可要求。
+- 本项目主体源码采用 [MIT License](LICENSE) 开源；仅用于个人学习与日常听歌，所有内容均直接来源于 B 站公开接口，应用不上传任何 B 站登录凭据。
+- 桌面端（macOS / Windows / Linux）AAC 解码底层依赖 `github.com/tphakala/go-aac`（LGPL-2.1+，Android 端不链接）；完整许可原文及替换重编译说明见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) 与 [LICENSES/LGPL-2.1.txt](LICENSES/LGPL-2.1.txt)。

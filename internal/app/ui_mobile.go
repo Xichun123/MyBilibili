@@ -1071,9 +1071,16 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 }
 
 func (a *App) renderMobileTrackCard(mp mobilePalette, tr bilibili.Track, list []bilibili.Track, idx int, coverH float32) {
-	isCurrent := ui.NewMemo(func() bool {
+	cardState := ui.NewMemo(func() int {
 		a.playerVer.Get()
-		return isCurrentTrack(a.player.Snapshot().Track, tr)
+		snap := a.player.Snapshot()
+		if !isCurrentTrack(snap.Track, tr) {
+			return 0
+		}
+		if snap.Playing {
+			return 2
+		}
+		return 1
 	})
 	getBmp := func() *ui.Bitmap {
 		a.coverVer.Get()
@@ -1111,19 +1118,30 @@ func (a *App) renderMobileTrackCard(mp mobilePalette, tr bilibili.Track, list []
 				style.Radius(12, 12, 0, 0),
 			)
 
-			ui.Show(isCurrent.Get, func() {
+			ui.DynamicOn(cardState.Get, func(st int) {
+				if st == 0 {
+					return
+				}
+				bg := style.RGBA(18, 20, 26, 0.80)
+				ic := iconPause
+				lbl := "已暂停"
+				if st == 2 {
+					bg = mp.Accent
+					ic = iconPlay
+					lbl = "播放中"
+				}
 				ui.Row().Style(
 					style.Position(style.Absolute),
 					style.Left(6),
 					style.Top(6),
 					style.Padding(2, 7),
 					style.Radius(999),
-					style.Background(mp.Accent),
+					style.Background(bg),
 					style.Align(style.Center),
 					style.Gap(3),
 				).Children(func() {
-					ui.Icon(iconPlay).Style(style.Width(9), style.Height(9), style.TextColor(colorWhite))
-					ui.Text("播放中").Style(style.FontSize(9.5), style.FontWeight(700), style.TextColor(colorWhite), style.NoWrap(true))
+					ui.Icon(ic).Style(style.Width(9), style.Height(9), style.TextColor(colorWhite))
+					ui.Text(lbl).Style(style.FontSize(9.5), style.FontWeight(700), style.TextColor(colorWhite), style.NoWrap(true))
 				})
 			})
 
@@ -1162,7 +1180,7 @@ func (a *App) renderMobileTrackCard(mp mobilePalette, tr bilibili.Track, list []
 				style.FontSize(13),
 				style.FontWeight(600),
 				style.TextColor(func() style.Color {
-					if isCurrent.Get() {
+					if cardState.Get() > 0 {
 						return mp.Accent
 					}
 					return mp.Text
@@ -4226,7 +4244,7 @@ func (a *App) renderMobileBottomSheet(
 	}
 
 	ui.Overlay(func() {
-		backdrop := ui.Box().Key(key+"-bg").Style(
+		backdropAttrs := []style.Attr{
 			style.Position(style.Absolute),
 			style.Top(0),
 			style.Left(0),
@@ -4239,9 +4257,18 @@ func (a *App) renderMobileBottomSheet(
 				if sh > 0 {
 					open = max(float32(0), 1-sh/max(float32(220), sheetMaxH()))
 				}
-				return mp.Overlay.Alpha(float32(mp.Overlay.A) / 255 * open)
+				// Color.Alpha 对原有透明度做乘法，直接传 open 即可避免重复衰减。
+				return mp.Overlay.Alpha(open)
 			}),
-		)
+		}
+		if !a.isHeadless {
+			backdropAttrs = append(backdropAttrs,
+				style.Enter(style.Opacity(0)),
+				style.Exit(style.Opacity(0)),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}, Opacity: true}),
+			)
+		}
+		backdrop := ui.Box().Key(key + "-bg").Style(backdropAttrs...)
 		backdrop.OnClick(func() {
 			onClose()
 		})
@@ -4268,7 +4295,11 @@ func (a *App) renderMobileBottomSheet(
 					}),
 				}
 				if !a.isHeadless && initH > 0 {
-					sheetAttrs = append(sheetAttrs, style.Enter(style.Y(initH)), ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}, Pose: true}))
+					sheetAttrs = append(sheetAttrs,
+						style.Enter(style.Y(initH)),
+						style.Exit(style.Y(initH)),
+						ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}, Pose: true}),
+					)
 				}
 				sheet := ui.Column().Key(key + "-panel").Style(sheetAttrs...)
 				// 拦截面板内点击，避免误触背板关闭
@@ -4279,10 +4310,10 @@ func (a *App) renderMobileBottomSheet(
 					attachDrag(headerGrab)
 					headerGrab.Children(func() {
 						ui.Box().Style(
-							style.Width(36),
-							style.Height(4),
-							style.Radius(2),
-							style.Background(func() style.Color { return getMP().TextMuted.Alpha(0.38) }),
+							style.Width(40),
+							style.Height(4.5),
+							style.Radius(2.5),
+							style.Background(func() style.Color { return getMP().TextSub.Alpha(0.55) }),
 							style.AlignSelf(style.Center),
 						)
 						ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {

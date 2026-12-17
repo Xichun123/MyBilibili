@@ -378,13 +378,12 @@ func TestFavoriteDedupModeCrossBVIDDesktopAndMobile(t *testing.T) {
 		}
 		bumpSig(a.libraryVer)
 
-		// 默认关闭防重时，跨 BV 号同歌直接收藏不拦截
-		a.RequestToggleFavorite(trackB)
-		if a.dedupModalOpen.Peek() || len(a.store.Favorites()) != 2 {
-			t.Fatalf("expected cross-BVID allowed when dedup disabled: modal=%v favs=%d", a.dedupModalOpen.Peek(), len(a.store.Favorites()))
+		// 默认开启「收藏单曲防重模式」
+		if !a.favoriteDedup.Peek() || !a.store.FavoriteDedupEnabled() {
+			t.Fatalf("expected favoriteDedup enabled by default")
 		}
 
-		// 在桌面设置页开启「收藏单曲防重模式」
+		// 在桌面设置页先关闭防重，验证关闭后跨 BV 号同歌直接收藏不拦截，再重新开启
 		a.page.Set(PageSettings)
 		a.player.SetCallbacks(nil, nil)
 		a.player.PlayQueue([]bilibili.Track{trackC}, 0)
@@ -396,10 +395,20 @@ func TestFavoriteDedupModeCrossBVIDDesktopAndMobile(t *testing.T) {
 			tt.Scroll(ui.Point{X: 700, Y: 420}, 0, 120)
 		}
 		if err := tt.Click("收藏单曲防重模式"); err != nil {
-			t.Fatalf("toggle desktop dedup switch: %v", err)
+			t.Fatalf("disable desktop dedup switch: %v", err)
+		}
+		if a.favoriteDedup.Peek() || a.store.FavoriteDedupEnabled() {
+			t.Fatalf("expected favoriteDedup disabled and persisted")
+		}
+		a.RequestToggleFavorite(trackB)
+		if a.dedupModalOpen.Peek() || len(a.store.Favorites()) != 2 {
+			t.Fatalf("expected cross-BVID allowed when dedup disabled: modal=%v favs=%d", a.dedupModalOpen.Peek(), len(a.store.Favorites()))
+		}
+		if err := tt.Click("收藏单曲防重模式"); err != nil {
+			t.Fatalf("re-enable desktop dedup switch: %v", err)
 		}
 		if !a.favoriteDedup.Peek() || !a.store.FavoriteDedupEnabled() {
-			t.Fatalf("expected favoriteDedup enabled and persisted")
+			t.Fatalf("expected favoriteDedup re-enabled and persisted")
 		}
 		// 滚动至底部截取美化后的 GitHub 开源仓库卡片
 		for range 12 {
@@ -488,17 +497,26 @@ func TestFavoriteDedupModeCrossBVIDDesktopAndMobile(t *testing.T) {
 		saveVisualSnapshot(t, tt, "mob_settings_github_light.png")
 		a.applyThemePref("dark")
 
-		// 进入移动端「播放与音质」二级页打开防重开关
+		// 默认开启防重；进入移动端「播放与音质」二级页验证开关可关闭并重新打开
+		if !a.favoriteDedup.Peek() {
+			t.Fatalf("expected mobile favoriteDedup enabled by default")
+		}
 		a.mobileSettingsSub.Set("playback")
 		tt.Frame()
 		for range 4 {
 			tt.Scroll(ui.Point{X: 195, Y: 500}, 0, 160)
 		}
 		if err := tt.Click("收藏单曲防重模式"); err != nil {
-			t.Fatalf("toggle mobile dedup switch: %v", err)
+			t.Fatalf("disable mobile dedup switch: %v", err)
+		}
+		if a.favoriteDedup.Peek() {
+			t.Fatalf("expected mobile favoriteDedup disabled")
+		}
+		if err := tt.Click("收藏单曲防重模式"); err != nil {
+			t.Fatalf("re-enable mobile dedup switch: %v", err)
 		}
 		if !a.favoriteDedup.Peek() {
-			t.Fatalf("expected mobile favoriteDedup enabled")
+			t.Fatalf("expected mobile favoriteDedup re-enabled")
 		}
 
 		// 在移动端播放页点红心收藏跨 BV 同名歌 → 弹出防重底部抽屉

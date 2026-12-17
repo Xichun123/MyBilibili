@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -96,4 +98,57 @@ func TestPinnedDownloadSurvivesClearTemp(t *testing.T) {
 		t.Fatalf("expected pinned track readable after ClearTemp")
 	}
 	f.Close()
+
+	// 确认离线目录无残留 .tmp 文件
+	pinnedEntries, err := os.ReadDir(filepath.Join(mgr.rootDir, "pinned"))
+	if err != nil {
+		t.Fatalf("ReadDir pinned: %v", err)
+	}
+	for _, e := range pinnedEntries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("unexpected leftover temp file in pinned dir: %s", e.Name())
+		}
+	}
+}
+
+func TestConcurrentChunkMetaAtomicWrites(t *testing.T) {
+	mgr, err := Open(t.TempDir(), 64*1024*1024)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	const trackKey = "BV1ATOM123456:1"
+	chunk := bytes.Repeat([]byte("Z"), 16*1024)
+	mgr.WriteChunk(trackKey, 0, int64(len(chunk)*4), chunk)
+
+	var wg sync.WaitGroup
+	errCh := make(chan string, 32)
+	for g := range 6 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := range 25 {
+				mgr.WriteChunk(trackKey, int64(i%4), int64(len(chunk)*4), chunk)
+				got, total, ok := mgr.ReadChunk(trackKey, 0, len(chunk))
+				if !ok || total != int64(len(chunk)*4) || len(got) != len(chunk) {
+					errCh <- "concurrent ReadChunk observed corrupt/missing meta or chunk"
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errCh)
+	for msg := range errCh {
+		t.Fatal(msg)
+	}
+
+	entries, err := os.ReadDir(mgr.chunkDir(trackKey))
+	if err != nil {
+		t.Fatalf("ReadDir chunkDir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("unexpected leftover temp file in chunk dir: %s", e.Name())
+		}
+	}
 }

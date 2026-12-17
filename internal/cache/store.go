@@ -142,7 +142,7 @@ func (m *Manager) ReadChunk(trackKey string, chunkIdx int64, expectedSize int) (
 	}
 	meta.LastAccess = time.Now()
 	if encoded, err := json.Marshal(meta); err == nil {
-		_ = os.WriteFile(filepath.Join(dir, "meta.json"), encoded, 0o644)
+		_ = writeFileAtomic(filepath.Join(dir, "meta.json"), encoded, 0o644, false)
 	}
 	return data, meta.TotalSize, true
 }
@@ -157,11 +157,9 @@ func (m *Manager) WriteChunk(trackKey string, chunkIdx int64, totalSize int64, d
 		return
 	}
 	target := filepath.Join(dir, strconv.FormatInt(chunkIdx, 10)+".bin")
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	if err := writeFileAtomic(target, data, 0o644, false); err != nil {
 		return
 	}
-	_ = os.Rename(tmp, target)
 
 	meta := chunkMeta{
 		TrackKey:   trackKey,
@@ -169,7 +167,7 @@ func (m *Manager) WriteChunk(trackKey string, chunkIdx int64, totalSize int64, d
 		LastAccess: time.Now(),
 	}
 	if encoded, err := json.Marshal(meta); err == nil {
-		_ = os.WriteFile(filepath.Join(dir, "meta.json"), encoded, 0o644)
+		_ = writeFileAtomic(filepath.Join(dir, "meta.json"), encoded, 0o644, false)
 	}
 
 	m.mu.Lock()
@@ -389,11 +387,11 @@ func (m *Manager) DownloadPinned(ctx context.Context, client *http.Client, track
 	defer resp.Body.Close()
 
 	targetPath := m.pinnedAudioPath(track.Key())
-	tmpPath := targetPath + ".tmp"
-	f, err := os.Create(tmpPath)
+	f, err := os.CreateTemp(filepath.Dir(targetPath), ".pinned-*.tmp")
 	if err != nil {
 		return PinnedItem{}, err
 	}
+	tmpPath := f.Name()
 
 	total := resp.ContentLength
 	var written int64
@@ -420,6 +418,11 @@ func (m *Manager) DownloadPinned(ctx context.Context, client *http.Client, track
 			return PinnedItem{}, readErr
 		}
 	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return PinnedItem{}, err
+	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmpPath)
 		return PinnedItem{}, err
@@ -435,10 +438,56 @@ func (m *Manager) DownloadPinned(ctx context.Context, client *http.Client, track
 		SizeBytes:    written,
 		DownloadedAt: time.Now(),
 	}
-	if raw, err := json.MarshalIndent(item, "", "  "); err == nil {
-		_ = os.WriteFile(m.pinnedMetaPath(track.Key()), raw, 0o644)
+	raw, err := json.MarshalIndent(item, "", "  ")
+	if err != nil {
+		_ = os.Remove(targetPath)
+		return PinnedItem{}, err
+	}
+	if err := writeFileAtomic(m.pinnedMetaPath(track.Key()), raw, 0o644, true); err != nil {
+		_ = os.Remove(targetPath)
+		return PinnedItem{}, err
 	}
 	return item, nil
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode, syncFile bool) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if syncFile {
+		if err := tmp.Sync(); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	_ = os.Chmod(tmpPath, perm)
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	if syncFile {
+		if d, err := os.Open(dir); err == nil {
+			_ = d.Sync()
+			_ = d.Close()
+		}
+	}
+	return nil
 }
 
 // Stats 统计临时缓存与离线下载的磁盘占用。

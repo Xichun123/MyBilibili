@@ -15,6 +15,7 @@ import (
 
 	"mybilibili/internal/bilibili"
 	"mybilibili/internal/cache"
+	"mybilibili/internal/diag"
 )
 
 const (
@@ -369,11 +370,15 @@ func (r *RemoteReadSeeker) fetchRange(ctx context.Context, start, end int64) ([]
 			}
 			r.mu.Unlock()
 			if canRefresh {
+				diag.Logger("player").Warn("audio_url_403_refreshing", "cache_key", r.cacheKey, "start", start, "end", end)
 				if newURLs, err := r.refresh(ctx); err == nil && len(newURLs) > 0 {
 					r.mu.Lock()
 					r.urls = append([]string(nil), newURLs...)
 					r.mu.Unlock()
+					diag.Logger("player").Info("audio_url_refreshed", "cache_key", r.cacheKey, "candidates", len(newURLs))
 					continue
+				} else if err != nil {
+					diag.Logger("player").Warn("audio_url_refresh_failed", "cache_key", r.cacheKey, "err", err)
 				}
 			}
 		}

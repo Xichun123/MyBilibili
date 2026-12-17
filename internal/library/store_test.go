@@ -1,7 +1,9 @@
 package library
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -161,5 +163,99 @@ func TestStoreRenamePlaylist(t *testing.T) {
 	pls := reloaded.Playlists()
 	if len(pls) != 1 || pls[0].Name != "英语听力" || !pls[0].NameUpdatedAt.Equal(renamed.NameUpdatedAt) {
 		t.Fatalf("expected renamed playlist persisted, got %+v", pls)
+	}
+}
+
+func TestStoreBackupRecoveryOnCorruptPrimary(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	bakPath := path + ".bak"
+
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open initial: %v", err)
+	}
+	t1 := bilibili.Track{BVID: "BV1BAK000001", CID: 101, Title: "第一首", Artist: "歌手A", Duration: 200}
+	t2 := bilibili.Track{BVID: "BV1BAK000002", CID: 102, Title: "第二首", Artist: "歌手B", Duration: 210}
+
+	// 首次写盘后即应生成有效 .bak 备份。
+	if _, err := store.ToggleFavorite(t1); err != nil {
+		t.Fatalf("ToggleFavorite t1: %v", err)
+	}
+	if _, err := os.Stat(bakPath); err != nil {
+		t.Fatalf("expected .bak created after first save: %v", err)
+	}
+
+	// 第二次写盘后 .bak 保留上一份健康快照（含 t1），主文件含 t1 + t2。
+	if _, err := store.CreatePlaylist("备份歌单", []bilibili.Track{t1}); err != nil {
+		t.Fatalf("CreatePlaylist: %v", err)
+	}
+	if _, err := store.ToggleFavorite(t2); err != nil {
+		t.Fatalf("ToggleFavorite t2: %v", err)
+	}
+
+	// 模拟主文件写盘断电截断损坏。
+	if err := os.WriteFile(path, []byte(`{"favorites":[{"bvid":"BV1BROKEN`), 0o600); err != nil {
+		t.Fatalf("corrupt primary: %v", err)
+	}
+
+	recovered, err := Open(path)
+	if err != nil {
+		t.Fatalf("expected Open to recover from .bak, got err: %v", err)
+	}
+	if !recovered.IsFavorite(t1.Key()) {
+		t.Fatalf("expected t1 recovered from backup")
+	}
+	if len(recovered.Playlists()) != 1 || recovered.Playlists()[0].Name != "备份歌单" {
+		t.Fatalf("expected playlist recovered from backup, got %+v", recovered.Playlists())
+	}
+	if _, err := os.Stat(path + ".corrupt"); err != nil {
+		t.Fatalf("expected corrupt primary preserved as .corrupt: %v", err)
+	}
+
+	// 验证主文件已被自动修复：删除 .bak 后再次 Open 仍可正常加载。
+	if err := os.Remove(bakPath); err != nil {
+		t.Fatalf("remove bak: %v", err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen repaired primary: %v", err)
+	}
+	if !reopened.IsFavorite(t1.Key()) {
+		t.Fatalf("expected repaired primary to contain t1")
+	}
+
+	// 验证主文件丢失但 .bak 存在时也可自动恢复。
+	if _, err := reopened.ToggleFavorite(t2); err != nil {
+		t.Fatalf("re-save to regenerate bak: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove primary: %v", err)
+	}
+	fromMissing, err := Open(path)
+	if err != nil || !fromMissing.IsFavorite(t1.Key()) {
+		t.Fatalf("expected recovery when primary missing and .bak valid, err=%v", err)
+	}
+
+	// 主文件与 .bak 同时损坏时应返回错误而非静默清空。
+	if err := os.WriteFile(path, []byte("{bad"), 0o600); err != nil {
+		t.Fatalf("corrupt primary 2: %v", err)
+	}
+	if err := os.WriteFile(bakPath, []byte("{also bad"), 0o600); err != nil {
+		t.Fatalf("corrupt bak: %v", err)
+	}
+	if _, err := Open(path); err == nil {
+		t.Fatalf("expected error when both primary and .bak are corrupted")
+	}
+
+	// 确认目录中无残留临时文件。
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("unexpected leftover temp file: %s", e.Name())
+		}
 	}
 }
