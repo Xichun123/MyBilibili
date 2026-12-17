@@ -250,11 +250,13 @@ type App struct {
 	commentSeq           uint64
 	commentDebounceTimer *time.Timer
 
-	// 应用内检查更新状态（由 dataMu 保护，支持桌面原生自动更新与 GitHub Releases 双轨）
+	// 应用内检查更新状态（由 dataMu 保护，支持桌面原生自动更新、Android 签名增量更新与 GitHub Releases 多轨）
 	updaterSvc           *updater.Service
 	updateChecking       bool
 	updateInstalling     bool
 	updateReadyToRestart bool
+	updateAwaitingPerm   bool
+	updateSystemPending  bool
 	updateProgress       float64
 	updateDownloaded     int64
 	updateTotal          int64
@@ -266,6 +268,7 @@ type App struct {
 	autoCheckUpdate      bool
 	ignoredUpdateVer     string
 	updateCancel         context.CancelFunc
+	updateEventCloser    io.Closer
 	startupUpdateTimer   *time.Timer
 	openExternalFn       func(string) error
 	relaunchFn           func()
@@ -450,6 +453,13 @@ func New(opts Options) (*App, error) {
 	store.SetOnLibraryChange(a.onStoreLibraryChanged)
 	ctrl.SetCallbacks(a.onPlayerChanged, a.onTrackStarted)
 	roomMgr.SetCallbacks(a.onRoomChanged, a.onRoomNotice)
+	if a.updaterSvc != nil {
+		if opts.CacheDir != "" {
+			a.updaterSvc.CacheDir = opts.CacheDir
+		}
+		a.updateEventCloser = a.updaterSvc.SubscribeAndroidInstallEvents(a.handleAndroidInstallEvent)
+		go a.updaterSvc.CleanupStaleAPKs()
+	}
 
 	if !opts.SkipAutoRefresh {
 		go a.bootstrapAsync()
@@ -846,9 +856,11 @@ func (a *App) HandleSuspend() {
 	}
 }
 
-// HandleResume 在移动端回到前台时按需恢复此前打开的原视频画轨，并立即唤醒一起听断线重连。
+// HandleResume 在移动端回到前台时按需恢复此前打开的原视频画轨、立即唤醒一起听断线重连，
+// 并在 Android 用户开启安装未知应用权限返回后自动继续增量更新安装。
 func (a *App) HandleResume() {
 	a.resetMobileExitConfirm()
+	a.resumeAndroidUpdateIfReady()
 	if a.room != nil {
 		a.room.ReconnectNow()
 	}
@@ -908,11 +920,16 @@ func (a *App) Close() {
 		}
 		updCancel := a.updateCancel
 		a.updateCancel = nil
+		updEvCloser := a.updateEventCloser
+		a.updateEventCloser = nil
 		loginCancel := a.loginCancel
 		a.loginCancel = nil
 		a.dataMu.Unlock()
 		if updCancel != nil {
 			updCancel()
+		}
+		if updEvCloser != nil {
+			_ = updEvCloser.Close()
 		}
 		if loginCancel != nil {
 			loginCancel()

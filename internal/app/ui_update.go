@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
@@ -19,6 +20,8 @@ type updateSnapshot struct {
 	checking       bool
 	installing     bool
 	readyToRestart bool
+	awaitingPerm   bool
+	systemPending  bool
 	progress       float64
 	downloaded     int64
 	total          int64
@@ -43,6 +46,8 @@ func (a *App) snapshotUpdate() updateSnapshot {
 		checking:       a.updateChecking,
 		installing:     a.updateInstalling,
 		readyToRestart: a.updateReadyToRestart,
+		awaitingPerm:   a.updateAwaitingPerm,
+		systemPending:  a.updateSystemPending,
 		progress:       a.updateProgress,
 		downloaded:     a.updateDownloaded,
 		total:          a.updateTotal,
@@ -179,7 +184,7 @@ func (a *App) CheckForUpdates(silent bool) {
 	}()
 }
 
-// InstallUpdate 开始下载并安装更新：桌面签名发布包走应用内自动覆盖，其他安装或 Android 跳转浏览器下载安装包。
+// InstallUpdate 开始下载并安装更新：桌面签名发布包原地覆盖重启，Android 签名发布包走增量合包并调起系统安装器，其他降级浏览器下载。
 func (a *App) InstallUpdate() {
 	a.dataMu.Lock()
 	info := a.updateInfo
@@ -202,10 +207,16 @@ func (a *App) InstallUpdate() {
 		return
 	}
 	a.updateInstalling = true
+	a.updateAwaitingPerm = false
+	a.updateSystemPending = false
 	a.updateProgress = 0
 	a.updateDownloaded = 0
 	a.updateTotal = 0
-	a.updateStatusText = "正在下载并校验更新包…"
+	if info.IsDelta {
+		a.updateStatusText = "正在下载增量更新包…"
+	} else {
+		a.updateStatusText = "正在下载并校验更新包…"
+	}
 	a.updateStatusErr = false
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	a.updateCancel = cancel
@@ -215,12 +226,14 @@ func (a *App) InstallUpdate() {
 	go func() {
 		defer cancel()
 		var lastReport time.Time
-		err := info.Install(ctx, func(downloaded, total int64) {
+		var lastStage string
+		err := info.InstallWithStage(ctx, func(stage string, downloaded, total int64) {
 			now := time.Now()
-			if total > 0 && downloaded < total && now.Sub(lastReport) < 120*time.Millisecond {
+			if stage == lastStage && total > 0 && downloaded < total && now.Sub(lastReport) < 120*time.Millisecond {
 				return
 			}
 			lastReport = now
+			lastStage = stage
 			pct := float64(-1)
 			if total > 0 {
 				pct = min(1, max(0, float64(downloaded)/float64(total)))
@@ -229,9 +242,16 @@ func (a *App) InstallUpdate() {
 			a.updateDownloaded = downloaded
 			a.updateTotal = total
 			a.updateProgress = pct
-			if pct >= 0 {
+			switch {
+			case stage != "" && (strings.HasSuffix(stage, "…") || (total > 0 && downloaded >= total)):
+				a.updateStatusText = stage
+			case stage != "" && pct >= 0:
+				a.updateStatusText = fmt.Sprintf("%s… %d%%", stage, int(pct*100+0.5))
+			case stage != "":
+				a.updateStatusText = fmt.Sprintf("%s… %s", stage, formatBytes(downloaded))
+			case pct >= 0:
 				a.updateStatusText = fmt.Sprintf("正在下载更新… %d%%", int(pct*100+0.5))
-			} else {
+			default:
 				a.updateStatusText = fmt.Sprintf("正在下载更新… %s", formatBytes(downloaded))
 			}
 			a.dataMu.Unlock()
@@ -241,22 +261,164 @@ func (a *App) InstallUpdate() {
 		a.dataMu.Lock()
 		a.updateInstalling = false
 		a.updateCancel = nil
+		if errors.Is(err, updater.ErrInstallPermissionRequired) {
+			a.updateAwaitingPerm = true
+			a.updateSystemPending = false
+			a.updateProgress = 1
+			a.updateStatusText = "请在系统设置中允许安装未知应用，返回后自动继续安装"
+			a.updateStatusErr = false
+			a.dataMu.Unlock()
+			a.notifyUpdateState()
+			a.showToast("请先开启「允许安装未知应用」，返回后自动继续")
+			return
+		}
 		if err != nil {
+			a.updateAwaitingPerm = false
+			a.updateSystemPending = false
 			a.updateStatusText = "更新安装失败：" + err.Error()
 			a.updateStatusErr = true
-			a.notifyUpdateState()
 			a.dataMu.Unlock()
+			a.notifyUpdateState()
 			a.showToast("更新安装失败：" + err.Error())
+			return
+		}
+		if info.NeedsSystemInstall {
+			a.updateProgress = 1
+			a.updateAwaitingPerm = false
+			a.updateSystemPending = true
+			a.updateStatusText = "已准备就绪，请在系统弹窗中确认安装"
+			a.updateStatusErr = false
+			a.dataMu.Unlock()
+			a.notifyUpdateState()
 			return
 		}
 		a.updateProgress = 1
 		a.updateStatusText = "新版本已就绪，重启应用后生效"
 		a.updateStatusErr = false
-		a.notifyUpdateState()
 		a.updateReadyToRestart = true
 		a.dataMu.Unlock()
+		a.notifyUpdateState()
 		a.showToast("新版本已下载就绪，重启后立即生效")
 	}()
+}
+
+// handleAndroidInstallEvent 处理 Android 原生 PackageInstaller 回传的异步安装结果。
+func (a *App) handleAndroidInstallEvent(ev updater.AndroidInstallEvent) {
+	var toast string
+	a.dataMu.Lock()
+	switch ev.Status {
+	case "installing":
+		a.updateSystemPending = true
+		a.updateStatusErr = false
+		a.updateStatusText = nonEmptyStr(ev.Message, "正在提交系统安装…")
+	case "pending_user_action":
+		a.updateSystemPending = true
+		a.updateStatusErr = false
+		a.updateStatusText = nonEmptyStr(ev.Message, "请在系统弹窗中确认安装更新")
+	case "success":
+		a.updateSystemPending = false
+		a.updateAwaitingPerm = false
+		a.updateStatusErr = false
+		a.updateStatusText = nonEmptyStr(ev.Message, "新版本已安装完成")
+		toast = a.updateStatusText
+	case "cancelled":
+		a.updateSystemPending = false
+		a.updateStatusErr = false
+		a.updateStatusText = "已取消安装，点击下方按钮可立即重试（无需重新下载）"
+		toast = "已取消安装更新"
+	case "permission_required":
+		a.updateSystemPending = false
+		a.updateAwaitingPerm = true
+		a.updateStatusErr = false
+		a.updateStatusText = "请在系统设置中允许安装未知应用，返回后自动继续安装"
+	default:
+		a.updateSystemPending = false
+		a.updateStatusErr = true
+		a.updateStatusText = nonEmptyStr(ev.Message, "系统安装失败，请重试")
+		toast = a.updateStatusText
+	}
+	a.dataMu.Unlock()
+	a.notifyUpdateState()
+	if toast != "" {
+		a.showToast(toast)
+	}
+}
+
+// resumeAndroidUpdateIfReady 在移动端回到前台时检查是否刚授予安装权限（自动续装），
+// 或在部分定制 ROM 未回调取消广播时解锁系统安装等待态，避免按钮卡死。
+func (a *App) resumeAndroidUpdateIfReady() {
+	a.dataMu.Lock()
+	awaitingPerm := a.updateAwaitingPerm
+	sysPending := a.updateSystemPending
+	installing := a.updateInstalling
+	hasUpdate := a.updateInfo != nil && a.updateInfo.HasUpdate && a.updateInfo.CanSelfInstall && a.updateInfo.NeedsSystemInstall
+	if sysPending && !installing {
+		a.updateSystemPending = false
+		a.updateStatusText = "如尚未完成安装，可点击下方按钮重试"
+	}
+	a.dataMu.Unlock()
+
+	if sysPending && !installing {
+		a.notifyUpdateState()
+	}
+	if awaitingPerm && hasUpdate && !installing && a.updaterSvc != nil && a.updaterSvc.CanResumeAndroidInstall() {
+		a.InstallUpdate()
+	}
+}
+
+func updateModeDescription(info *updater.ReleaseInfo, mobile bool) string {
+	if info == nil {
+		return ""
+	}
+	if info.CanSelfInstall {
+		if info.NeedsSystemInstall {
+			if info.IsDelta && info.DeltaSize > 0 {
+				if info.AssetSize > info.DeltaSize {
+					saved := int((1-float64(info.DeltaSize)/float64(info.AssetSize))*100 + 0.5)
+					return fmt.Sprintf("增量更新 %s（完整包 %s，省 %d%% 流量）", formatBytes(info.DeltaSize), formatBytes(info.AssetSize), saved)
+				}
+				return "增量更新包 · " + formatBytes(info.DeltaSize)
+			}
+			if info.AssetSize > 0 {
+				return fmt.Sprintf("应用内安全下载并安装 · %s", formatBytes(info.AssetSize))
+			}
+			return "支持应用内安全验签下载并安装"
+		}
+		return "支持应用内自动验签下载，完成后一键重启升级"
+	}
+	if info.AssetName != "" {
+		if mobile {
+			if info.AssetSize > 0 {
+				return info.AssetName + " · " + formatBytes(info.AssetSize)
+			}
+			return info.AssetName
+		}
+		if info.AssetSize > 0 {
+			return fmt.Sprintf("已匹配当前平台安装包：%s（%s）", info.AssetName, formatBytes(info.AssetSize))
+		}
+		return "已匹配当前平台安装包：" + info.AssetName
+	}
+	if mobile {
+		return "可前往发布页获取适合当前设备的安装包"
+	}
+	return "来源：国内直连加速（自动回退 GitHub）"
+}
+
+func mobileSelfInstallLabel(st updateSnapshot) string {
+	switch {
+	case st.installing:
+		return "正在准备更新…"
+	case st.systemPending:
+		return "等待系统安装…"
+	case st.awaitingPerm:
+		return "继续安装"
+	case st.info != nil && st.info.NeedsSystemInstall && st.info.IsDelta && st.info.DeltaSize > 0:
+		return fmt.Sprintf("增量更新 (%s)", formatBytes(st.info.DeltaSize))
+	case st.info != nil && st.info.NeedsSystemInstall:
+		return "下载并安装"
+	default:
+		return "下载并更新"
+	}
 }
 
 // RestartToApplyUpdate 重启应用以启用已下载的新版本。
@@ -823,16 +985,7 @@ func (a *App) renderMobileUpdateModal() {
 						})
 
 						// 安装包信息或更新方式说明
-						modeDesc := "可前往发布页获取适合当前设备的安装包"
-						switch {
-						case info.CanSelfInstall:
-							modeDesc = "支持应用内自动验签下载，完成后一键重启升级"
-						case info.AssetName != "":
-							modeDesc = info.AssetName
-							if info.AssetSize > 0 {
-								modeDesc += " · " + formatBytes(info.AssetSize)
-							}
-						}
+						modeDesc := updateModeDescription(info, true)
 						ui.Text(modeDesc).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(mp.TextMuted), style.SingleLine(true))
 
 						// 更新日志滚动区
@@ -846,7 +999,7 @@ func (a *App) renderMobileUpdateModal() {
 							})
 						})
 
-						// 下载进度或错误状态
+						// 下载进度或错误/引导状态
 						if st.installing {
 							ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 								frac := float32(0.35)
@@ -858,7 +1011,7 @@ func (a *App) renderMobileUpdateModal() {
 								})
 								ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween)).Children(func() {
 									ui.Text(st.statusText).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(mp.TextSub))
-									if st.total > 0 {
+									if st.total > 0 && st.downloaded <= st.total && st.total > 1 {
 										ui.Textf("%s / %s", formatBytes(st.downloaded), formatBytes(st.total)).
 											Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(mp.TextMuted), style.NoWrap(true))
 									}
@@ -866,6 +1019,8 @@ func (a *App) renderMobileUpdateModal() {
 							})
 						} else if st.statusErr && st.statusText != "" {
 							ui.Text(st.statusText).Style(style.FontSize(12), style.TextColor(mp.Danger))
+						} else if (st.awaitingPerm || st.systemPending) && st.statusText != "" {
+							ui.Text(st.statusText).Style(style.FontSize(12), style.TextColor(mp.Accent))
 						}
 
 						// 通栏主操作按钮
@@ -875,11 +1030,8 @@ func (a *App) renderMobileUpdateModal() {
 								a.RestartToApplyUpdate()
 							})
 						case info.CanSelfInstall:
-							lbl := "下载并更新"
-							if st.installing {
-								lbl = "正在下载…"
-							}
-							mobActionPill(iconDownload, lbl, mp.Accent, colorWhite, 44).Key("mob-upd-modal-install").Style(style.Width(style.Fill)).Disabled(st.installing).OnClick(func() {
+							lbl := mobileSelfInstallLabel(st)
+							mobActionPill(iconDownload, lbl, mp.Accent, colorWhite, 44).Key("mob-upd-modal-install").Style(style.Width(style.Fill)).Disabled(st.installing || st.systemPending).OnClick(func() {
 								a.InstallUpdate()
 							})
 						default:
@@ -1026,12 +1178,8 @@ func (a *App) renderMobileUpdateSubPage() {
 							ui.Text(info.PublishedAt.Local().Format("2006-01-02")).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(mp.TextMuted))
 						}
 					})
-					if info.AssetName != "" {
-						assetDesc := info.AssetName
-						if info.AssetSize > 0 {
-							assetDesc += " · " + formatBytes(info.AssetSize)
-						}
-						ui.Text(assetDesc).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(mp.TextSub), style.SingleLine(true))
+					if desc := updateModeDescription(info, true); desc != "" {
+						ui.Text(desc).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(mp.TextSub), style.SingleLine(true))
 					}
 					notes := strings.TrimSpace(info.ReleaseNotes)
 					if notes == "" {
@@ -1041,13 +1189,44 @@ func (a *App) renderMobileUpdateSubPage() {
 						ui.Text(notes).Style(style.FontSize(13), style.LineHeight(1.5), style.TextColor(mp.TextSub))
 					})
 
-					dlLbl := "下载安装包"
-					if runtime.GOOS == "android" || strings.HasSuffix(strings.ToLower(info.AssetName), ".apk") {
-						dlLbl = "下载安装包 (APK)"
+					if st.installing {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+							frac := float32(0.35)
+							if st.progress >= 0 {
+								frac = float32(min(1, max(0, st.progress)))
+							}
+							ui.Box().Style(style.Width(style.Fill), style.Height(6), style.Radius(3), style.Background(mp.Text.Alpha(0.12))).Children(func() {
+								ui.Box().Style(style.Height(style.Fill), style.Width(style.Percent(frac*100)), style.Radius(3), style.Background(mp.Accent))
+							})
+							ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween)).Children(func() {
+								ui.Text(st.statusText).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(mp.TextSub))
+								if st.total > 0 && st.downloaded <= st.total && st.total > 1 {
+									ui.Textf("%s / %s", formatBytes(st.downloaded), formatBytes(st.total)).
+										Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(mp.TextMuted), style.NoWrap(true))
+								}
+							})
+						})
 					}
-					mobActionPill(iconDownload, dlLbl, mp.Accent, colorWhite, 42).Key("mob-upd-dl").Style(style.Width(style.Fill)).OnClick(func() {
-						a.OpenUpdateDownload()
-					})
+
+					switch {
+					case st.readyToRestart:
+						mobActionPill(iconRefresh, "立即重启应用", mp.Accent, colorWhite, 42).Key("mob-upd-restart").Style(style.Width(style.Fill)).OnClick(func() {
+							a.RestartToApplyUpdate()
+						})
+					case info.CanSelfInstall:
+						lbl := mobileSelfInstallLabel(st)
+						mobActionPill(iconDownload, lbl, mp.Accent, colorWhite, 42).Key("mob-upd-install").Style(style.Width(style.Fill)).Disabled(st.installing || st.systemPending).OnClick(func() {
+							a.InstallUpdate()
+						})
+					default:
+						dlLbl := "下载安装包"
+						if runtime.GOOS == "android" || strings.HasSuffix(strings.ToLower(info.AssetName), ".apk") {
+							dlLbl = "下载安装包 (APK)"
+						}
+						mobActionPill(iconDownload, dlLbl, mp.Accent, colorWhite, 42).Key("mob-upd-dl").Style(style.Width(style.Fill)).OnClick(func() {
+							a.OpenUpdateDownload()
+						})
+					}
 					ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 						mobActionPill(nil, "GitHub 发布页", mp.SurfaceRaised, mp.Text, 38).Key("mob-upd-gh").Style(style.Grow(1)).OnClick(func() {
 							a.OpenReleasePage()

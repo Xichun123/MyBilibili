@@ -41,32 +41,56 @@ type Asset struct {
 
 // ReleaseInfo 描述一次更新检查的完整结果。
 type ReleaseInfo struct {
-	CurrentVersion string
-	LatestVersion  string
-	HasUpdate      bool
-	CanSelfInstall bool // true 表示可由 MyGo 原生验签并应用内自动下载、覆盖、重启
-	NoReleaseYet   bool
-	ReleaseNotes   string
-	PublishedAt    time.Time
-	ReleaseURL     string
-	DownloadURL    string
-	AssetName      string
-	AssetSize      int64
+	CurrentVersion     string
+	LatestVersion      string
+	HasUpdate          bool
+	CanSelfInstall     bool // true 表示可应用内验签下载并自动安装（桌面原地替换 / Android 增量合包并调起系统安装）
+	NeedsSystemInstall bool // true 表示需由系统安装器接管完成（Android），不显示桌面端「立即重启应用」
+	IsDelta            bool // true 表示本次应用内更新命中轻量增量补丁
+	DeltaSize          int64
+	NoReleaseYet       bool
+	ReleaseNotes       string
+	PublishedAt        time.Time
+	ReleaseURL         string
+	DownloadURL        string
+	AssetName          string
+	AssetSize          int64
 
-	nativeUpdate *mygo.Update
-	installFunc  func(ctx context.Context, progress func(downloaded, total int64)) error
+	nativeUpdate  *mygo.Update
+	androidUpdate *androidPreparedUpdate
+	installFunc   func(ctx context.Context, progress func(downloaded, total int64)) error
 }
 
-// Install 在支持应用内自动更新的桌面构建中下载、验签并原地替换新版本。
+// Install 在支持应用内自动更新的构建中下载、验签并安装新版本。
 func (r *ReleaseInfo) Install(ctx context.Context, progress func(downloaded, total int64)) error {
+	return r.InstallWithStage(ctx, func(_ string, downloaded, total int64) {
+		if progress != nil {
+			progress(downloaded, total)
+		}
+	})
+}
+
+// InstallWithStage 执行应用内下载、合包与安装，同时回传阶段文案（如「正在下载增量更新包」「正在合成新版本安装包」）。
+func (r *ReleaseInfo) InstallWithStage(ctx context.Context, onStage InstallStageCallback) error {
 	if r == nil {
 		return errors.New("暂无可安装的更新")
 	}
 	if r.installFunc != nil {
-		return r.installFunc(ctx, progress)
+		return r.installFunc(ctx, func(downloaded, total int64) {
+			if onStage != nil {
+				onStage("", downloaded, total)
+			}
+		})
+	}
+	if r.androidUpdate != nil {
+		return r.androidUpdate.install(ctx, onStage)
 	}
 	if r.nativeUpdate != nil {
-		return r.nativeUpdate.Install(ctx, progress)
+		return r.nativeUpdate.Install(ctx, func(downloaded, total int64) {
+			if onStage != nil {
+				onStage("", downloaded, total)
+			}
+		})
 	}
 	return errors.New("当前安装方式不支持应用内自动更新，请前往下载安装包")
 }
@@ -78,19 +102,23 @@ func (r *ReleaseInfo) SetInstallFunc(fn func(ctx context.Context, progress func(
 	}
 }
 
-// Service 提供桌面端原生自动更新与直连加速 / GitHub Releases 多源检查能力。
+// Service 提供桌面端原生自动更新、Android 签名增量更新与直连加速 / GitHub Releases 多源检查能力。
 type Service struct {
-	Repo            string
-	MirrorBase      string
-	APIBase         string
-	WebBase         string
-	FallbackVersion string
-	Client          *http.Client
-	NativeEnabled   func() bool
-	NativeCheck     func(ctx context.Context) (*mygo.Update, error)
-	CurrentVersion  func() string
-	GOOS            string
-	GOARCH          string
+	Repo             string
+	AppID            string
+	PublicKey        string
+	CacheDir         string
+	MirrorBase       string
+	APIBase          string
+	WebBase          string
+	FallbackVersion  string
+	Client           *http.Client
+	NativeEnabled    func() bool
+	NativeCheck      func(ctx context.Context) (*mygo.Update, error)
+	AndroidInstaller AndroidInstaller
+	CurrentVersion   func() string
+	GOOS             string
+	GOARCH           string
 }
 
 // NewService 创建默认指向国内直连加速（失败自动回退 GitHub）的更新服务。
@@ -98,6 +126,8 @@ func NewService(fallbackVersion string) *Service {
 	tr := netproxy.Transport().Clone()
 	svc := &Service{
 		Repo:            DefaultGitHubRepo,
+		AppID:           DefaultAppID,
+		PublicKey:       DefaultPublicKey,
 		MirrorBase:      DefaultMirrorBase,
 		APIBase:         defaultAPIBase,
 		WebBase:         defaultWebBase,
@@ -106,8 +136,9 @@ func NewService(fallbackVersion string) *Service {
 			Transport: tr,
 			Timeout:   15 * time.Second,
 		},
-		NativeEnabled: mygo.Updater.Enabled,
-		NativeCheck:   mygo.Updater.Check,
+		NativeEnabled:    mygo.Updater.Enabled,
+		NativeCheck:      mygo.Updater.Check,
+		AndroidInstaller: defaultAndroidInstaller(),
 		CurrentVersion: func() string {
 			if v := NormalizeVersion(mygo.App.Version()); v != "" && v != "0.0.0" {
 				return v
@@ -275,6 +306,13 @@ func (s *Service) Check(ctx context.Context) (*ReleaseInfo, error) {
 		// 若原生清单接口返回 404（例如仓库最新 Release 尚未含 update-*.json），自动降级到 GitHub Releases API。
 		if !errors.Is(err, mygo.ErrUpdatesDisabled) && !isManifestNotFound(err) {
 			return nil, friendlyCheckError(err)
+		}
+	}
+
+	goos, goarch := s.targetPlatform()
+	if goos == "android" {
+		if info, handled, err := s.checkAndroidManifest(ctx, current, goarch); handled {
+			return info, err
 		}
 	}
 

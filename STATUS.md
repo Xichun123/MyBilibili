@@ -17,7 +17,7 @@
 ### 已确认的产品取舍与否决项
 - **暂不做**：动态音量均衡、空降助手（用户明确跳过）。
 - **「一起听」边界**：需同时兼容二人局与多人小房间（默认上限 16 人，支持自由共控 / 房主主控、房主转让与退房顺延）；**暂不做语音连麦、快捷表情与文字弹幕**。
-- **更新策略**：更新弹窗**禁止点击空白遮罩关闭**，仅由弹窗按钮关闭；Android 端保持浏览器下载完整 APK，暂不自建增量补丁或应用内安装器。
+- **更新策略**：更新弹窗**禁止点击空白遮罩关闭**，仅由弹窗按钮关闭；Android 端采用应用内 Ed25519 验签增量更新（`bsdiff + DEFLATE` 二进制差分合包，失败自动回退完整 APK）并通过原生 `PackageInstaller` 拉起安装，未发签名清单时平滑降级浏览器下载。
 - **发现与搜索**：发现页「热歌榜」主数据源为 B 站官方「全站音乐榜」周榜（失败时依次兜底综合热歌榜与音乐区热榜）；搜索页不设写死热词，仅保留本地最近搜索。
 - **默认体验与隐私**：原视频（MV）剧场与全屏模式默认隐藏叠加歌词（按 `L` 或按钮可临时开启）；WebDAV 同步绝不上传 B 站登录态与密码，「一起听」本机昵称配置亦仅存本机。
 - **「一起听」服务与加入体验**：固定直连官方房间中继（`https://comusic.ixichun.com`），不提供自定义房间服务器配置；支持 `mybilibili://room/<CODE>` 协议唤醒、官网邀请直达页（`https://mybilibili.ixichun.com/join/<CODE>`）、搜索框粘贴邀请链接/口令直达、打开弹窗时单次剪贴板识别一键加入与「粘贴并加入」。
@@ -25,8 +25,8 @@
 ### 线上基础设施与发版链路
 - **产品官网与邀请落地页**：源码在 `site/`（纯静态 HTML/CSS/JS），部署于 DMIT Caddy（`/var/www/mybilibili.ixichun.com`），绑定 `https://mybilibili.ixichun.com`（Cloudflare 双栈直连）；Caddy 同源反代 `/api/latest.json` 至 R2 镜像实现自动更新下载列表，并重写 `/join/*` 为「一起听」邀请落地页。
 - **「一起听」房间中继**：源码在 `cmd/roomserver` 与 `internal/roomserver`（纯内存、带连接/房间/IP 限流）。线上跑在 RackNerd（`mybilibili-room.service`，`127.0.0.1:8090`），经 WireGuard 由 DMIT Caddy 反代至 `https://comusic.ixichun.com`（Cloudflare 双栈直连）；客户端固定直连该官方节点，开箱即用。
-- **国内更新镜像**：Cloudflare R2（`mybilibili-releases`）绑定 `https://dl.feralnext.com/mybilibili/`，由 `cmd/r2sync` 在发版时同步并保留近 5 个版本。`internal/updater` 优先直连镜像并自动回退 GitHub（桌面强验 Ed25519 公钥；Android 先走 GitHub Web 探测避开 API 限流）。
-- **多端发版**：GitHub Actions 产出 macOS（含签名更新清单与增量包）、Windows（`-tags=mygo_nowebview`）、Linux 与正式签名 Android arm64 APK/AAB。
+- **国内更新镜像**：Cloudflare R2（`mybilibili-releases`）绑定 `https://dl.feralnext.com/mybilibili/`，由 `cmd/r2sync` 在发版时同步并保留近 5 个版本。`internal/updater` 优先直连镜像并自动回退 GitHub（桌面与 Android 均强验 `mygo.json` 内嵌 Ed25519 公钥；远端暂无 Android 清单时自动降级常规 Release 检查）。
+- **多端发版**：GitHub Actions 产出 macOS（含签名更新清单与增量包）、Windows（`-tags=mygo_nowebview`）、Linux 与正式签名 Android arm64 APK/AAB（同步由 `cmd/apkdelta` 生成近 3 个版本的 `.delta` 增量补丁与签名 `update-android-arm64.json`）。
 
 ### 易重蹈的高成本工程约束
 - **Android 滚动性能红线**：禁止在移动端滚动卡片、封面、缩略图、迷你播放条与头像外层包裹 `style.Overflow(style.Clip)` + `style.Radius(...)`（越界拉伸缩放矩阵下会触发每帧 CPU 裁剪蒙版掉至 5–7 FPS）；禁止叠加多层全屏底色或给滚动卡片加高斯 `BoxShadow`，封面圆角一律透传至图片原生着色器（`renderFadeCoverWithPlaceholder`）。
@@ -42,6 +42,13 @@
   - 「一起听」播控经 `player.RoomInterceptor` 与 `ApplyRemoteState` 隔离防回环，服务端以递增版本号串行裁决并按 `FromRev` 去重多人播完切歌；客户端采用时钟偏移估算 + 2 秒宽松漂移容忍区间 + 3 秒起播保护期，Android 恢复前台（`HandleResume`）自动唤醒重连。
 
 ## 进展与验证
+
+### 活跃工作线：Android 应用内增量更新（已实现并通过单测与真机启动验证）
+- **实现模块**：`internal/apkdelta`（纯 Go `bsdiff + DEFLATE` 流式合包与 Ed25519 验签）、`cmd/apkdelta`（CI 差分与清单生成）、`internal/updater`（Android 增量更新与完整包回退）、`internal/androidmedia/kotlin/.../AppUpdater.kt`（`PackageInstaller` 原生安装桥接）、`internal/app/ui_update.go` 与 `.github/workflows/release.yml`。
+- **已完成验证**：
+  - 静态与单测：`mygo vet`、`go vet`、`mygo native check internal/androidmedia`、`go test -race -count=1 ./...` 全包通过。
+  - 真实包体实测：`v0.1.13 → v0.1.14` 正式 APK（22.41 MB）生成补丁 3.44 MB（省 84.7% 流量），流式合包 ~50 ms 且 SHA-256 逐字节一致。
+  - 真机验证：`mygo build -platform android/arm64` 构建成功，Redmi K20 Pro（Android 10）安装启动正常且权限与广播接收器合并完整；跨版本线上增量覆盖安装待下一次正式发版后完成闭环实测。
 
 ### 活跃工作线：「一起听」功能（已实现、服务端已上线、双端真机已验收）
 - **实现模块**：`internal/roomproto`（协议与 6 位防混房间号/口令解析）、`internal/roomserver` + `cmd/roomserver`、`internal/room`（客户端同步引擎）、`internal/player` 拦截集成、`internal/library` 本机配置、`internal/app/ui_room.go`（桌面弹窗/入口/设置卡 + 移动抽屉/二级设置页/共享队列点歌人）。

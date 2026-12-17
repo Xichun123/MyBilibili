@@ -186,8 +186,8 @@ jobs:
           MYGO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           MYGO_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ "${{ matrix.name }}" != "Android" ] && [ -z "$MYGO_UPDATER_PRIVATE_KEY" ]; then
-            echo "::error::Missing MYGO_UPDATER_PRIVATE_KEY secret; refusing to publish unsigned desktop update manifests"
+          if [ -z "$MYGO_UPDATER_PRIVATE_KEY" ]; then
+            echo "::error::Missing MYGO_UPDATER_PRIVATE_KEY secret; refusing to publish unsigned update manifests"
             exit 1
           fi
           if [ "${{ matrix.name }}" = "Windows" ]; then
@@ -242,6 +242,36 @@ jobs:
             exit 1
           fi
 
+      - name: Generate Android incremental deltas and signed manifest
+        if: matrix.name == 'Android'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: |
+          cp "build/android/mybilibili-${VERSION}.apk" "build/android/mybilibili-${VERSION}-android-arm64.apk"
+          go run ./cmd/apkdelta \
+            -apk "build/android/mybilibili-${VERSION}-android-arm64.apk" \
+            -version "$VERSION" \
+            -target android-arm64 \
+            -out-dir build/android \
+            -changelog CHANGELOG.md \
+            -deltas 3
+          manifest="build/android/update-android-arm64.json"
+          if [ ! -f "$manifest" ]; then
+            echo "::error::Expected Android update manifest not found: $manifest"
+            exit 1
+          fi
+          m_ver="$(jq -r '.version // empty' "$manifest")"
+          m_sig="$(jq -r '.signature2 // empty' "$manifest")"
+          m_sha="$(jq -r '.sha256 // empty' "$manifest")"
+          m_deltas="$(jq -r '(.deltas // []) | length' "$manifest")"
+          if [ "$m_ver" != "$VERSION" ] || [ -z "$m_sig" ] || [ -z "$m_sha" ]; then
+            echo "::error::Invalid Android update manifest $manifest (version=$m_ver sha_len=${#m_sha} sig_len=${#m_sig})"
+            exit 1
+          fi
+          echo "Verified Android manifest: version=$m_ver sha256=${m_sha:0:12}... deltas=$m_deltas"
+
       - name: Cleanup Android keystore
         if: always() && matrix.name == 'Android'
         run: rm -f .mygo-release.jks
@@ -269,8 +299,8 @@ jobs:
               manifests=(build/linux-*/update-*.json)
               ;;
             Android)
-              cp "build/android/mybilibili-${VERSION}.apk" "build/android/mybilibili-${VERSION}-android-arm64.apk"
-              files=("build/android/mybilibili-${VERSION}-android-arm64.apk")
+              files=("build/android/mybilibili-${VERSION}-android-arm64.apk" build/android/*.delta)
+              manifests=(build/android/update-*.json)
               ;;
           esac
           if [ "${#files[@]}" -eq 0 ]; then

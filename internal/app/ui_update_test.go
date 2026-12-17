@@ -1,13 +1,16 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -662,5 +665,128 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 		}
 		exportShots("light", false)
 		exportShots("dark", true)
+	}
+}
+
+type stubAndroidInstaller struct {
+	canInstall atomic.Bool
+}
+
+func (s *stubAndroidInstaller) SourceAPKPath() string           { return "" }
+func (s *stubAndroidInstaller) CanRequestPackageInstalls() bool { return s.canInstall.Load() }
+func (s *stubAndroidInstaller) OpenInstallPermissionSettings() error {
+	return nil
+}
+func (s *stubAndroidInstaller) InstallAPK(string) error { return nil }
+func (s *stubAndroidInstaller) OnInstallEvent(func(updater.AndroidInstallEvent)) io.Closer {
+	return io.NopCloser(bytes.NewReader(nil))
+}
+
+func TestMobileAndroidDeltaUpdateWorkflow(t *testing.T) {
+	dir := t.TempDir()
+	a, err := New(Options{
+		StatePath:       filepath.Join(dir, "state.json"),
+		CacheDir:        filepath.Join(dir, "cache"),
+		AppVersion:      "0.1.14",
+		Headless:        true,
+		SkipAutoRefresh: true,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { a.Close() })
+
+	stub := &stubAndroidInstaller{}
+	a.updaterSvc.AndroidInstaller = stub
+
+	var installCalls atomic.Int32
+	info := &updater.ReleaseInfo{
+		CurrentVersion:     "0.1.14",
+		LatestVersion:      "0.1.15",
+		HasUpdate:          true,
+		CanSelfInstall:     true,
+		NeedsSystemInstall: true,
+		IsDelta:            true,
+		DeltaSize:          3_600_000,
+		AssetSize:          23_500_000,
+		AssetName:          "mybilibili-0.1.15-android-arm64.apk",
+		ReleaseNotes:       "- 支持 Android 应用内增量更新",
+	}
+	info.SetInstallFunc(func(_ context.Context, progress func(downloaded, total int64)) error {
+		n := installCalls.Add(1)
+		if progress != nil {
+			progress(1_800_000, 3_600_000)
+			progress(3_600_000, 3_600_000)
+		}
+		if n == 1 {
+			return updater.ErrInstallPermissionRequired
+		}
+		return nil
+	})
+
+	a.dataMu.Lock()
+	a.updateInfo = info
+	a.updateStatusText = "发现新版本 0.1.15"
+	a.dataMu.Unlock()
+
+	// 1. 验证增量更新文案与按钮渲染（弹窗 + 设置二级页）
+	desc := updateModeDescription(info, true)
+	if !strings.Contains(desc, "增量更新") || !strings.Contains(desc, "省") {
+		t.Fatalf("expected delta savings description, got %q", desc)
+	}
+	a.updateModalOpen.Set(true)
+	tt := ui.NewTester(a.View, 390, 844)
+	tt.Frame()
+	if !tt.HasText("增量更新") || !tt.HasText("省 85% 流量") {
+		t.Fatalf("expected delta update button & savings in mobile modal, texts=%q", tt.Texts())
+	}
+
+	// 2. 点击增量更新按钮 -> 首次触发缺少未知来源权限 -> 进入 awaitingPerm 状态并显示「继续安装」
+	if err := tt.Click("增量更新 (3.4 MB)"); err != nil {
+		t.Fatalf("click delta update button: %v", err)
+	}
+	waitCondition(t, 2*time.Second, func() bool {
+		st := a.snapshotUpdate()
+		return !st.installing && st.awaitingPerm
+	})
+	if st := a.snapshotUpdate(); st.readyToRestart || st.statusErr {
+		t.Fatalf("expected clean awaitingPerm state, got %+v", st)
+	}
+	tt.Frame()
+	if !tt.HasText("继续安装") {
+		t.Fatalf("expected '继续安装' button when awaiting permission, texts=%q", tt.Texts())
+	}
+
+	// 3. 模拟用户授权后切回前台 HandleResume -> 自动续装并进入 systemPending（而非桌面端 readyToRestart）
+	stub.canInstall.Store(true)
+	a.HandleResume()
+	waitCondition(t, 2*time.Second, func() bool {
+		st := a.snapshotUpdate()
+		return installCalls.Load() == 2 && !st.installing && st.systemPending
+	})
+	if st := a.snapshotUpdate(); st.readyToRestart || st.awaitingPerm {
+		t.Fatalf("expected systemPending without readyToRestart, got %+v", st)
+	}
+
+	// 4. 模拟原生广播回传用户取消 -> 解锁按钮供免重下重试
+	a.handleAndroidInstallEvent(updater.AndroidInstallEvent{
+		Status:  "cancelled",
+		Message: "已取消安装更新",
+	})
+	if st := a.snapshotUpdate(); st.systemPending || st.statusErr {
+		t.Fatalf("expected cancelled event to clear systemPending, got %+v", st)
+	}
+
+	// 5. 模拟部分国产 ROM 未发取消广播、用户直接返回前台 -> HandleResume 同样安全解锁
+	a.handleAndroidInstallEvent(updater.AndroidInstallEvent{
+		Status:  "pending_user_action",
+		Message: "请在系统弹窗中确认安装更新",
+	})
+	if !a.snapshotUpdate().systemPending {
+		t.Fatalf("expected systemPending after pending_user_action")
+	}
+	a.HandleResume()
+	if a.snapshotUpdate().systemPending {
+		t.Fatalf("expected HandleResume to unlock systemPending when returning from installer sheet")
 	}
 }

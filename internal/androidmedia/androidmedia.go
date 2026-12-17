@@ -78,3 +78,20 @@ type VideoView interface {
 	State() VideoState
 	Close()
 }
+
+// InstallEvent 描述 Android 原生应用安装器回传的异步状态。
+type InstallEvent struct {
+	Status  string
+	Message string
+}
+
+// AppUpdater 封装 Android 本机 APK 路径读取、未知来源安装权限检查与 PackageInstaller 应用内安装。
+//
+//mygo:native
+type AppUpdater interface {
+	SourceAPKPath() string
+	CanRequestPackageInstalls() bool
+	OpenInstallPermissionSettings() error
+	InstallAPK(apkPath string) error
+	OnInstallEvent(cb func(event InstallEvent)) io.Closer
+}

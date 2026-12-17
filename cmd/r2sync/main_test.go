@@ -100,3 +100,52 @@ func TestBuildLatestJSON(t *testing.T) {
 		t.Fatalf("unexpected latest.json: %+v", got)
 	}
 }
+
+func TestRewriteAndroidManifestURLsPreservesIntegrityFields(t *testing.T) {
+	raw := []byte(`{
+  "version": "0.1.15",
+  "notes": "- 安卓增量更新",
+  "date": "2026-12-17T12:00:00Z",
+  "url": "https://github.com/Xichun123/MyBilibili/releases/download/v0.1.15/mybilibili-0.1.15-android-arm64.apk",
+  "size": 23496111,
+  "sha256": "aaa111",
+  "signature2": "sig-apk",
+  "deltas": [
+    {
+      "from": "0.1.14",
+      "from_sha256": "bbb222",
+      "url": "https://github.com/Xichun123/MyBilibili/releases/download/v0.1.15/mybilibili-0.1.14-to-0.1.15-android-arm64.delta",
+      "size": 3602988,
+      "sha256": "ccc333",
+      "signature2": "sig-delta"
+    }
+  ]
+}`)
+	out, err := rewriteManifestURLs(raw, "Xichun123/MyBilibili", "https://dl.feralnext.com/mybilibili")
+	if err != nil {
+		t.Fatalf("rewriteManifestURLs: %v", err)
+	}
+	var doc struct {
+		URL        string `json:"url"`
+		SHA256     string `json:"sha256"`
+		Signature2 string `json:"signature2"`
+		Deltas     []struct {
+			From       string `json:"from"`
+			FromSHA256 string `json:"from_sha256"`
+			URL        string `json:"url"`
+			SHA256     string `json:"sha256"`
+			Signature2 string `json:"signature2"`
+		} `json:"deltas"`
+	}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	wantFull := "https://dl.feralnext.com/mybilibili/v0.1.15/mybilibili-0.1.15-android-arm64.apk"
+	wantDelta := "https://dl.feralnext.com/mybilibili/v0.1.15/mybilibili-0.1.14-to-0.1.15-android-arm64.delta"
+	if doc.URL != wantFull || doc.SHA256 != "aaa111" || doc.Signature2 != "sig-apk" {
+		t.Fatalf("unexpected rewritten android manifest: %+v", doc)
+	}
+	if len(doc.Deltas) != 1 || doc.Deltas[0].URL != wantDelta || doc.Deltas[0].FromSHA256 != "bbb222" || doc.Deltas[0].SHA256 != "ccc333" || doc.Deltas[0].Signature2 != "sig-delta" {
+		t.Fatalf("unexpected rewritten android delta: %+v", doc.Deltas)
+	}
+}
