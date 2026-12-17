@@ -97,18 +97,19 @@ type Manager struct {
 	nickname         string
 	avatarURL        string
 	memberID         string
+	memberSecret     string
 	state            *roomproto.RoomState
 	lastError        string
 	reconnectAttempt int
 
-	clockOffsetMs   float64
-	hasClockSample  bool
-	bestRTTMs       int64
-	pingInterval    time.Duration
-	driftInterval   time.Duration
-	driftLimit      time.Duration
-	dialTimeout     time.Duration
-	writeTimeout    time.Duration
+	clockOffsetMs  float64
+	hasClockSample bool
+	bestRTTMs      int64
+	pingInterval   time.Duration
+	driftInterval  time.Duration
+	driftLimit     time.Duration
+	dialTimeout    time.Duration
+	writeTimeout   time.Duration
 
 	sessionGen      uint64
 	sessionCancel   context.CancelFunc
@@ -287,6 +288,7 @@ func (m *Manager) startSession(ctx context.Context, rawServerURL, wsURL, nick, a
 	}
 	m.status = StatusConnected
 	m.memberID = welcome.MemberID
+	m.memberSecret = welcome.Secret
 	m.state = cloneRoomState(welcome.State)
 	m.lastError = ""
 	m.reconnectAttempt = 0
@@ -325,6 +327,7 @@ func (m *Manager) LeaveRoom() {
 	m.status = StatusDisconnected
 	m.state = nil
 	m.memberID = ""
+	m.memberSecret = ""
 	m.lastError = ""
 	m.reconnectAttempt = 0
 	m.mu.Unlock()
@@ -479,6 +482,11 @@ func (m *Manager) runSession(ctx context.Context, gen uint64, initialConn *webso
 		wsURL := m.wsURL
 		nick := m.nickname
 		avatar := m.avatarURL
+		memberID := m.memberID
+		if memberID == "" {
+			memberID = m.clientID
+		}
+		secret := m.memberSecret
 		m.status = StatusReconnecting
 		m.conn = nil
 		m.sendCh = nil
@@ -517,7 +525,8 @@ func (m *Manager) runSession(ctx context.Context, gen uint64, initialConn *webso
 			hello := roomproto.ClientMessage{
 				Type:      roomproto.MsgHelloJoin,
 				Code:      code,
-				ClientID:  m.clientID,
+				ClientID:  memberID,
+				Secret:    secret,
 				Nickname:  nick,
 				AvatarURL: avatar,
 			}
@@ -541,6 +550,7 @@ func (m *Manager) runSession(ctx context.Context, gen uint64, initialConn *webso
 			}
 			m.status = StatusConnected
 			m.memberID = welcome.MemberID
+			m.memberSecret = welcome.Secret
 			m.state = cloneRoomState(welcome.State)
 			m.conn = nextConn
 			m.sendCh = nextSend
@@ -685,6 +695,7 @@ func (m *Manager) handleFatalRoomEnded(gen uint64, reason string) {
 	m.status = StatusDisconnected
 	m.state = nil
 	m.memberID = ""
+	m.memberSecret = ""
 	m.conn = nil
 	m.sendCh = nil
 	m.lastError = reason

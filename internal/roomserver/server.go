@@ -3,6 +3,7 @@ package roomserver
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -24,17 +25,20 @@ import (
 
 // Config 配置房间中继服务的容量与限流参数。
 type Config struct {
-	MaxRooms           int
-	MaxConnections     int
-	MaxRoomMembers     int
-	MaxQueueSize       int
-	CreatePerIPPerMin  int
-	ActionsPerConnSec  int
-	EmptyRoomGrace     time.Duration
-	TrustProxyHeaders  bool
-	WriteTimeout       time.Duration
-	ReadIdleTimeout    time.Duration
-	Now                func() time.Time
+	MaxRooms          int
+	MaxConnections    int
+	MaxRoomMembers    int
+	MaxQueueSize      int
+	CreatePerIPPerMin int
+	ActionsPerConnSec int
+	EmptyRoomGrace    time.Duration
+	TrustProxyHeaders bool
+	// AllowedOriginPatterns 列出允许跨源连接的浏览器 Origin host 模式（path.Match 语义）。
+	// 原生客户端不发 Origin 头，默认即被接受；设为空则只有同源/无 Origin 的请求能连接。
+	AllowedOriginPatterns []string
+	WriteTimeout          time.Duration
+	ReadIdleTimeout       time.Duration
+	Now                   func() time.Time
 }
 
 func (c Config) withDefaults() Config {
@@ -81,19 +85,28 @@ type connRateWindow struct {
 }
 
 type clientConn struct {
-	id         string
+	id string
+	// connSecret 是服务端生成的、随连接下发的一次性成员凭证。
+	// 断线重连时客户端必须携带该凭证才能替换旧连接，防止仅凭公开的成员 ID 冒充他人（包括房主）。
+	connSecret string
 	nickname   string
 	avatarURL  string
 	joinedAt   int64
 	remoteIP   string
 	ws         *websocket.Conn
 	send       chan []byte
-	closeOnce  sync.Once
+	sendMu     sync.Mutex
+	sendClosed bool
 	roomCode   string
 	rateWindow connRateWindow
 }
 
 func (c *clientConn) enqueue(payload []byte) bool {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if c.sendClosed {
+		return false
+	}
 	select {
 	case c.send <- payload:
 		return true
@@ -103,9 +116,12 @@ func (c *clientConn) enqueue(payload []byte) bool {
 }
 
 func (c *clientConn) closeSend() {
-	c.closeOnce.Do(func() {
+	c.sendMu.Lock()
+	if !c.sendClosed {
+		c.sendClosed = true
 		close(c.send)
-	})
+	}
+	c.sendMu.Unlock()
 }
 
 type room struct {
@@ -326,7 +342,7 @@ func (h *Hub) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
+		OriginPatterns: h.cfg.AllowedOriginPatterns,
 	})
 	if err != nil {
 		return
@@ -523,6 +539,7 @@ func (h *Hub) handleCreate(conn *clientConn, msg roomproto.ClientMessage) {
 	}
 
 	conn.id = sanitizeClientID(msg.ClientID)
+	conn.connSecret = newConnSecret()
 	conn.nickname = roomproto.SanitizeNickname(msg.Nickname)
 	conn.avatarURL = roomproto.SanitizeAvatarURL(msg.AvatarURL)
 	conn.joinedAt = nowMs
@@ -587,6 +604,7 @@ func (h *Hub) handleCreate(conn *clientConn, msg roomproto.ClientMessage) {
 	h.sendMsg(conn, roomproto.ServerMessage{
 		Type:     roomproto.SrvWelcome,
 		MemberID: conn.id,
+		Secret:   conn.connSecret,
 		ServerMs: nowMs,
 		State:    &state,
 	})
@@ -617,7 +635,8 @@ func (h *Hub) handleJoin(conn *clientConn, msg roomproto.ClientMessage) {
 	nickname := roomproto.SanitizeNickname(msg.Nickname)
 	avatarURL := roomproto.SanitizeAvatarURL(msg.AvatarURL)
 
-	// 检查同 clientID 断线重连替换旧连接
+	// 检查同 clientID 断线重连替换旧连接：必须携带服务端此前下发的 connSecret，
+	// 否则视为新成员（不允许通过公开的成员 ID 顶替房主等身份）。
 	replaced := false
 	for i, existing := range r.members {
 		if existing == conn {
@@ -626,10 +645,12 @@ func (h *Hub) handleJoin(conn *clientConn, msg roomproto.ClientMessage) {
 			replaced = true
 			break
 		}
-		if existing.id == clientID {
+		if existing.id == clientID && existing.connSecret != "" &&
+			subtle.ConstantTimeCompare([]byte(msg.Secret), []byte(existing.connSecret)) == 1 {
 			evicted = existing
 			existing.roomCode = ""
 			conn.id = clientID
+			conn.connSecret = existing.connSecret
 			conn.nickname = nickname
 			conn.avatarURL = avatarURL
 			conn.joinedAt = existing.joinedAt
@@ -646,7 +667,13 @@ func (h *Hub) handleJoin(conn *clientConn, msg roomproto.ClientMessage) {
 			h.sendError(conn, roomproto.ErrRoomFull, fmt.Sprintf("房间人数已满（上限 %d 人）", h.cfg.MaxRoomMembers))
 			return
 		}
+		// 成员 ID 在房间内必须唯一：若该 ID 已被其他成员占用（例如未携带 secret 的冒名者），
+		// 拒绝复用，改为分配新的服务端 ID，避免同 id 造成权限判定混淆。
+		if r.findMemberLocked(clientID) != nil {
+			clientID = newMemberID()
+		}
 		conn.id = clientID
+		conn.connSecret = newConnSecret()
 		conn.nickname = nickname
 		conn.avatarURL = avatarURL
 		conn.joinedAt = nowMs
@@ -669,18 +696,20 @@ func (h *Hub) handleJoin(conn *clientConn, msg roomproto.ClientMessage) {
 	}
 	h.mu.Unlock()
 
-	if evicted != nil {
-		evicted.closeSend()
-		_ = evicted.ws.Close(websocket.StatusNormalClosure, "reconnected")
-	}
-
 	h.sendMsg(conn, roomproto.ServerMessage{
 		Type:      roomproto.SrvWelcome,
 		MemberID:  conn.id,
+		Secret:    conn.connSecret,
 		ServerMs:  nowMs,
 		State:     &state,
 		ForceSeek: true,
 	})
+
+	if evicted != nil {
+		evicted.closeSend()
+		// 旧连接可能已失联，Close 会等待对端握手最长约 5 秒；直接 CloseNow 避免拖慢新连接的入房响应。
+		_ = evicted.ws.CloseNow()
+	}
 
 	if !replaced && len(others) > 0 {
 		h.broadcast(others, roomproto.ServerMessage{
@@ -1494,6 +1523,26 @@ func sanitizeClientID(raw string) string {
 	}
 	var b [8]byte
 	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("u%x", binary.BigEndian.Uint64(b[:]))
+}
+
+// newConnSecret 生成服务端签发的随机成员凭证，仅随 Welcome 下发给对应连接，
+// 用于断线重连时证明身份，避免公开的成员 ID 被冒用。
+func newConnSecret() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// crypto/rand 失败极罕见；退化为进程内唯一值，保证不会为空。
+		return fmt.Sprintf("s%x", time.Now().UnixNano())
+	}
+	return fmt.Sprintf("s%x", b[:])
+}
+
+// newMemberID 生成服务端成员 ID（用于 clientID 冲突时改派）。
+func newMemberID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("u%x", time.Now().UnixNano())
+	}
 	return fmt.Sprintf("u%x", binary.BigEndian.Uint64(b[:]))
 }
 
