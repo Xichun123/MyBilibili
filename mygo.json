@@ -1,7 +1,7 @@
 {
   "name": "MyBilibili",
   "identifier": "com.mybilibili",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "urlSchemes": ["mybilibili"],
   "out": "build",
   "updates": {
@@ -15,7 +15,9 @@
     "permissions": [
       "FOREGROUND_SERVICE",
       "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
-      "WAKE_LOCK"
+      "WAKE_LOCK",
+      "REQUEST_INSTALL_PACKAGES",
+      "UPDATE_PACKAGES_WITHOUT_USER_ACTION"
     ],
     "adaptiveIcon": {
       "foreground": "resources/icon.png",
