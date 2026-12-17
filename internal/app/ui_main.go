@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -132,10 +133,15 @@ func (a *App) View() {
 		}
 	})
 
-	// Toast 2.5 秒自动消失
+	// Toast 自动消失：短提示 2.8 秒，一起听或较长提示 3.8 秒，便于用户看清内容
 	ui.Watch(a.toastSeq.Get, func(seq, _ int) {
-		if seq > 0 && a.toastMsg.Peek() != "" {
-			cancel := c.After(2500*time.Millisecond, func() {
+		msg := a.toastMsg.Peek()
+		if seq > 0 && msg != "" {
+			dur := 2800 * time.Millisecond
+			if a.toastKind.Peek() == toastKindRoom || utf8.RuneCountInString(msg) > 14 {
+				dur = 3800 * time.Millisecond
+			}
+			cancel := c.After(dur, func() {
 				if a.toastSeq.Peek() == seq {
 					a.toastMsg.Set("")
 				}
@@ -1426,7 +1432,7 @@ func (a *App) renderAudioQualityButton(darkTopDown bool) {
 		btnKey = "np-qual-btn"
 		popKey = "np-qual-pop"
 		fontSize = 11
-		padV, padH = 4, 10
+		padV, padH = 0, 9
 		radius = 12
 		place = ui.Placement{Side: ui.SideBottom, Align: style.Start, Offset: 8}
 	}
@@ -1439,9 +1445,12 @@ func (a *App) renderAudioQualityButton(darkTopDown bool) {
 		return pal.BadgeBg, pal.Hover, pal.TextSecondary
 	}
 
-	b := ui.ButtonBase().Key(btnKey).FocusRing(false).Label("切换音质").Tooltip("点击切换当前曲目音质").Style(
+	btnAttrs := []style.Attr{
 		style.Padding(padV, padH),
 		style.Radius(radius),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.NoShrink(true),
 		style.Cursor(style.CursorPointer),
 		style.Dynamic(func() style.Attr {
 			bg, hoverBg, _ := getBtnColors()
@@ -1454,7 +1463,11 @@ func (a *App) renderAudioQualityButton(darkTopDown bool) {
 				style.Hover(style.Background(hoverBg)),
 			)
 		}),
-	)
+	}
+	if darkTopDown {
+		btnAttrs = append(btnAttrs, style.Height(24))
+	}
+	b := ui.ButtonBase().Key(btnKey).FocusRing(false).Label("切换音质").Tooltip("点击切换当前曲目音质").Style(btnAttrs...)
 	b.Children(func() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(4)).Children(func() {
 			ui.Text(func() string {
@@ -2643,20 +2656,25 @@ func (a *App) renderRenamePlaylistModal() {
 func (a *App) renderToast() {
 	c := ui.Current()
 
-	// 移动端沿顶部安全区下浮入；桌面端采用 Sonner 经典底部居中浮出（播放条上方或全屏播放页底部），彻底避开页面标题与切换器
+	// 移动端沿顶部安全区下浮入；桌面端采用 Sonner 经典底部居中浮出（播放条上方或全屏播放页底部），彻底避开页面标题与切换器。
+	// 采用与页面反色的高对比浮层 + 实心主题色图标圆章，避免深色模式下融入顶部深色栏导致用户难以察觉。
 	ui.Overlay(func() {
 		ui.DynamicOn(a.toastSeq.Get, func(int) {
 			msg := a.toastMsg.Peek()
 			if msg == "" {
 				return
 			}
-			isErr := strings.Contains(msg, "失败") || strings.Contains(msg, "错误") ||
+			kind := a.toastKind.Peek()
+			isErr := kind == toastKindError ||
+				strings.Contains(msg, "失败") || strings.Contains(msg, "错误") ||
 				strings.Contains(msg, "无效") || strings.Contains(msg, "无法") ||
 				strings.Contains(msg, "不能为空") || strings.Contains(msg, "未找到")
 
 			badgeIcon := iconCheck
 			if isErr {
 				badgeIcon = iconClose
+			} else if kind == toastKindRoom {
+				badgeIcon = iconListenTogether
 			}
 
 			ui.Row().Style(
@@ -2668,9 +2686,9 @@ func (a *App) renderToast() {
 					if isMobileLayout(c) {
 						safeTop := c.SafeArea().Get().Top
 						if a.nowPlayingOpen.Get() {
-							return style.Top(safeTop + 96)
+							return style.Top(safeTop + 82)
 						}
-						return style.Top(max(float32(18), safeTop+10))
+						return style.Top(max(float32(72), safeTop+68))
 					}
 					if a.nowPlayingOpen.Get() {
 						return style.Bottom(24)
@@ -2680,27 +2698,41 @@ func (a *App) renderToast() {
 			).PassThrough(true).Children(func() {
 				enterY := float32(12)
 				if peekMobileLayout(c) {
-					enterY = -10
+					enterY = -12
 				}
 				pillAttrs := []style.Attr{
-					style.Padding(8, 14, 8, 10),
-					style.Radius(999),
-					style.BorderWidth(0.5),
+					style.MaxWidth(style.Fill),
+					style.Padding(10, 16, 10, 12),
+					style.Radius(20),
+					style.BorderWidth(1),
 					style.Align(style.Center),
-					style.Gap(8),
+					style.Gap(10),
 					style.Dynamic(func() style.Attr {
+						pal := a.palette()
 						darkStyle := a.darkMode.Get() || a.nowPlayingOpen.Get()
 						if darkStyle {
+							border := style.RGBA(255, 255, 255, 0.92)
+							if isErr {
+								border = pal.Danger.Alpha(0.40)
+							} else if kind == toastKindRoom {
+								border = pal.Accent.Alpha(0.32)
+							}
 							return style.Of(
-								style.Background(style.Hex("#1F212B")),
-								style.BorderColor(style.RGBA(255, 255, 255, 0.12)),
-								style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.42)}),
+								style.Background(style.Hex("#F7F8FC")),
+								style.BorderColor(border),
+								style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: 0, Color: style.RGBA(0, 0, 0, 0.48)}),
 							)
 						}
+						border := style.RGBA(255, 255, 255, 0.10)
+						if isErr {
+							border = pal.Danger.Alpha(0.45)
+						} else if kind == toastKindRoom {
+							border = pal.Accent.Alpha(0.38)
+						}
 						return style.Of(
-							style.Background(style.Hex("#FFFFFF")),
-							style.BorderColor(style.RGBA(15, 23, 42, 0.08)),
-							style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(15, 23, 42, 0.14)}),
+							style.Background(style.Hex("#1A1C24")),
+							style.BorderColor(border),
+							style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: 0, Color: style.RGBA(15, 23, 42, 0.28)}),
 						)
 					}),
 				}
@@ -2708,38 +2740,33 @@ func (a *App) renderToast() {
 					pillAttrs = append(pillAttrs, style.Enter(style.Y(enterY), style.Scale(0.94), style.Opacity(0)), ui.Animate(&ui.Transition{Animation: ui.Snappy}))
 				}
 				ui.Row().Key("app-toast-"+msg).Style(pillAttrs...).Children(func() {
-					ui.Box().Style(style.Width(18), style.Height(18), 
-						style.Radius(9),
+					ui.Box().Style(
+						style.Width(22),
+						style.Height(22),
+						style.Radius(11),
+						style.NoShrink(true),
 						style.Background(func() style.Color {
-							pal := a.palette()
-							tint := pal.Accent
-							if isErr {
-								tint = pal.Danger
-							}
-							if pal.Dark || a.nowPlayingOpen.Get() {
-								return tint.Alpha(0.22)
-							}
-							return tint.Alpha(0.14)
-						}),
-						style.Align(style.Center),
-						style.Justify(style.Center),
-					).Children(func() {
-						ui.Icon(badgeIcon).Style(style.Width(11), style.Height(11), style.TextColor(func() style.Color {
 							pal := a.palette()
 							if isErr {
 								return pal.Danger
 							}
 							return pal.Accent
-						}))
+						}),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+					).Children(func() {
+						ui.Icon(badgeIcon).Style(style.Width(12), style.Height(12), style.TextColor(colorWhite))
 					})
 					ui.Text(msg).Style(
-						style.FontSize(12.5),
+						style.FontSize(13.5),
 						style.FontWeight(600),
+						style.Shrink(1),
+						style.MinWidth(0),
 						style.TextColor(func() style.Color {
 							if a.darkMode.Get() || a.nowPlayingOpen.Get() {
-								return style.Hex("#F5F5F8")
+								return style.Hex("#14161D")
 							}
-							return style.Hex("#141418")
+							return style.Hex("#F7F8FC")
 						}),
 						style.MaxLines(2),
 					)

@@ -233,6 +233,32 @@ func mobActionPill(icon *ui.SVG, text string, bg, fg style.Color, height float32
 	return b
 }
 
+func mobCompactPill(icon *ui.SVG, text string, bg, fg style.Color) ui.Element {
+	const height float32 = 24
+	b := ui.ButtonBase().Style(
+		style.Height(height),
+		style.Padding(0, 8),
+		style.Radius(height/2),
+		style.Background(bg),
+		style.TextColor(fg),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.NoShrink(true),
+		style.Cursor(style.CursorPointer),
+		style.Pressed(style.Scale(0.94)),
+		ui.Animate(&ui.Transition{Animation: ui.Snappy, Pose: true}),
+	).FocusRing(false).Label(text)
+	b.Children(func() {
+		ui.Row().Style(style.Align(style.Center), style.Gap(4)).Children(func() {
+			if icon != nil {
+				ui.Icon(icon).Style(style.Width(12), style.Height(12), style.TextColor(fg))
+			}
+			ui.Text(text).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(fg), style.NoWrap(true))
+		})
+	})
+	return b
+}
+
 func mobChip(text string, active bool, mp mobilePalette) ui.Element {
 	bg := mp.SurfaceRaised
 	fg := mp.TextSub
@@ -3639,9 +3665,22 @@ func (a *App) renderMobileNowPlayingCard(getVideo func() player.VideoInstance) {
 							})
 						})
 
-						// 次级信息条
-						ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(8)).Children(func() {
-							ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(6)).Children(func() {
+						// 次级信息条：优先单行紧凑排布，窄屏或信息较长时自动折行防重叠
+						ui.Row().Style(
+							style.Width(style.Fill),
+							style.Justify(style.SpaceBetween),
+							style.Align(style.Center),
+							style.Wrap(true),
+							style.GapX(6),
+							style.GapY(6),
+						).Children(func() {
+							ui.Row().Style(
+								style.MaxWidth(style.Fill),
+								style.Align(style.Center),
+								style.Wrap(true),
+								style.GapX(6),
+								style.GapY(4),
+							).Children(func() {
 								ui.Show(func() bool { return getSnap().AudioQuality != "" }, func() {
 									a.renderAudioQualityButton(true)
 								})
@@ -3649,7 +3688,7 @@ func (a *App) renderMobileNowPlayingCard(getVideo func() player.VideoInstance) {
 									snap := getSnap()
 									if snap.Track != nil && snap.Track.TotalPages > 1 {
 										bvid := snap.Track.BVID
-										mobActionPill(nil, fmt.Sprintf("%dP 分集", snap.Track.TotalPages), colorWhite.Alpha(0.12), textSub, 24).Key("mob-np-pages").OnClick(func() {
+										mobCompactPill(nil, fmt.Sprintf("%dP 分集", snap.Track.TotalPages), colorWhite.Alpha(0.12), textSub).Key("mob-np-pages").OnClick(func() {
 											a.nowPlayingOpen.Set(false)
 											a.OpenVideoDetail(bvid)
 										})
@@ -3659,9 +3698,14 @@ func (a *App) renderMobileNowPlayingCard(getVideo func() player.VideoInstance) {
 									}
 								})
 							})
-							ui.Row().Style(style.Align(style.Center), style.Gap(2)).Children(func() {
+							ui.Row().Style(
+								style.Grow(1),
+								style.Justify(style.End),
+								style.Align(style.Center),
+								style.Gap(2),
+							).Children(func() {
 								a.renderMobileRoomButton(textSub, npMobPal.Accent)
-								mobCircleIconBtn(iconComment, 18, 34, textSub, style.Transparent, "查看评论").Key("mob-np-cmt").OnClick(func() {
+								mobCircleIconBtn(iconComment, 18, 32, textSub, style.Transparent, "查看评论").Key("mob-np-cmt").OnClick(func() {
 									if tr := a.player.Snapshot().Track; tr != nil {
 										a.commentSheetOpen.Set(true)
 										a.commentMobileFloorID.Set("")
@@ -3678,16 +3722,16 @@ func (a *App) renderMobileNowPlayingCard(getVideo func() player.VideoInstance) {
 									if pct, busy := a.downloadPct(tCopy.Key()); busy {
 										ui.Textf("%d%%", pct).Style(style.FontSize(11), style.FontWeight(700), style.FontFeatures("tnum"), style.TextColor(npMobPal.Accent), style.Padding(0, 6), style.NoWrap(true))
 									} else if a.cacheMgr != nil && a.cacheMgr.IsPinned(tCopy.Key()) {
-										mobCircleIconBtn(iconCheck, 18, 34, npMobPal.Accent, style.Transparent, "已离线下载").Key("mob-np-dl-done").OnClick(func() {
+										mobCircleIconBtn(iconCheck, 18, 32, npMobPal.Accent, style.Transparent, "已离线下载").Key("mob-np-dl-done").OnClick(func() {
 											a.showToast("已离线下载，无网也可播放")
 										})
 									} else {
-										mobCircleIconBtn(iconDownload, 18, 34, textSub, style.Transparent, "离线下载").Key("mob-np-dl").OnClick(func() {
+										mobCircleIconBtn(iconDownload, 18, 32, textSub, style.Transparent, "离线下载").Key("mob-np-dl").OnClick(func() {
 											a.DownloadTrack(tCopy)
 										})
 									}
 								})
-								mobCircleIconBtn(iconPlus, 18, 34, textSub, style.Transparent, "添加到歌单").Key("mob-np-addpl").OnClick(func() {
+								mobCircleIconBtn(iconPlus, 18, 32, textSub, style.Transparent, "添加到歌单").Key("mob-np-addpl").OnClick(func() {
 									if tr := a.player.Snapshot().Track; tr != nil {
 										a.openAddToPlaylistModal(*tr)
 									}

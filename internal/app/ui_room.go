@@ -20,9 +20,13 @@ func (a *App) onRoomChanged() {
 	a.postBump(a.roomVer)
 }
 
-func (a *App) onRoomNotice(msg string, _ bool) {
+func (a *App) onRoomNotice(msg string, isErr bool) {
 	if strings.TrimSpace(msg) != "" {
-		a.showToast(msg)
+		if isErr {
+			a.showToastWithKind(msg, toastKindError)
+			return
+		}
+		a.showToastWithKind(msg, toastKindRoom)
 	}
 }
 
@@ -425,7 +429,7 @@ func (a *App) renderMobileRoomButton(textSub, accent s.Color) {
 			rSnap = a.room.Snapshot()
 		}
 		if !rSnap.Active() {
-			mobCircleIconBtn(iconListenTogether, 18, 34, textSub, s.Transparent, "一起听歌").Key("mob-np-room").OnClick(func() {
+			mobCircleIconBtn(iconListenTogether, 18, 32, textSub, s.Transparent, "一起听歌").Key("mob-np-room").OnClick(func() {
 				a.OpenRoomModal()
 			})
 			return
@@ -434,7 +438,7 @@ func (a *App) renderMobileRoomButton(textSub, accent s.Color) {
 		if rSnap.Status == room.StatusReconnecting {
 			lbl = "重连"
 		}
-		mobActionPill(iconListenTogether, lbl, accent.Alpha(0.22), colorWhite, 28).Key("mob-np-room").OnClick(func() {
+		mobCompactPill(iconListenTogether, lbl, accent.Alpha(0.22), colorWhite).Key("mob-np-room").OnClick(func() {
 			a.OpenRoomModal()
 		})
 	})

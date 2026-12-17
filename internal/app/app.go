@@ -118,6 +118,7 @@ type App struct {
 	themePref            *ui.Signal[string] // "dark" | "light" | "system"
 	deskCfg              *ui.Signal[library.DeskSettings]
 	toastMsg             *ui.Signal[string]
+	toastKind            *ui.Signal[toastKind]
 	toastSeq             *ui.Signal[int]
 	mobileExitArmed      *ui.Signal[bool]
 	mobileExitSeq        *ui.Signal[int]
@@ -386,6 +387,7 @@ func New(opts Options) (*App, error) {
 		themePref:             ui.NewSignal(themePref),
 		deskCfg:               ui.NewSignal(store.DeskSettings()),
 		toastMsg:              ui.NewSignal(""),
+		toastKind:             ui.NewSignal(toastKindInfo),
 		toastSeq:              ui.NewSignal(0),
 		mobileExitArmed:       ui.NewSignal(false),
 		mobileExitSeq:         ui.NewSignal(0),
@@ -930,8 +932,21 @@ func (a *App) Close() {
 	})
 }
 
+type toastKind uint8
+
+const (
+	toastKindInfo toastKind = iota
+	toastKindError
+	toastKindRoom
+)
+
 func (a *App) showToast(msg string) {
+	a.showToastWithKind(msg, toastKindInfo)
+}
+
+func (a *App) showToastWithKind(msg string, kind toastKind) {
 	a.postMain(func() {
+		a.toastKind.Set(kind)
 		a.toastMsg.Set(msg)
 		bumpSig(a.toastSeq)
 	})

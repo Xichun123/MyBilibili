@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"image/png"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"mybilibili/internal/bilibili"
+	"mybilibili/internal/player"
 	"mybilibili/internal/room"
 	"mybilibili/internal/roomproto"
 	"mybilibili/internal/roomserver"
@@ -369,4 +372,202 @@ func TestRoomVisualSnapshots(t *testing.T) {
 	a.OpenRoomModal()
 	mob.Advance(600 * time.Millisecond)
 	savePNG(mob, "07-mob-room-lobby-dark")
+}
+
+// TestMobileNowPlayingSecondaryBarNoOverlap 回归验证移动端播放页次级信息条：
+// 当同时显示音质胶囊（192K 高品质）、多分 P 胶囊（130P 分集）、一起听人数胶囊（2人）与评论/下载/加歌单按钮时，
+// 各控件在常规与窄屏下均不得互相重叠或溢出视口，且三枚胶囊高度保持一致。
+func TestMobileNowPlayingSecondaryBarNoOverlap(t *testing.T) {
+	hub := roomserver.NewHub(roomserver.Config{MaxRoomMembers: 8})
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+	defer hub.Close()
+
+	bili, hlsSrv, track := newFakeBiliAndHLS(t)
+	track.Title = "007. 梁静茹-没有如果"
+	track.Artist = "无损音乐合集"
+	track.PartTitle = "【梁静茹 无损音质全集】 130首珍藏版"
+	track.TotalPages = 130
+
+	newApp := func(sub string) *App {
+		dir := filepath.Join(t.TempDir(), sub)
+		a, err := New(Options{
+			StatePath:       filepath.Join(dir, "state.json"),
+			CacheDir:        filepath.Join(dir, "cache"),
+			Headless:        true,
+			SkipAutoRefresh: true,
+		})
+		if err != nil {
+			t.Fatalf("New app(%s): %v", sub, err)
+		}
+		t.Cleanup(a.Close)
+		return a
+	}
+
+	a := newApp("host")
+	b := newApp("guest")
+
+	audioInst := &testFakeAudioInst{playing: true, pos: 9 * time.Second, dur: 267 * time.Second}
+	a.player.Close()
+	a.bili = bili
+	a.hls = hlsSrv
+	ctrl := player.NewController(bili, hlsSrv, &testFakeAudioBackend{inst: audioInst}, &testFakeVideoOpener{inst: &testFakeVideoInst{}}, player.NewDesktopSystemMedia(false))
+	ctrl.SetCallbacks(a.onPlayerChanged, nil)
+	a.player = ctrl
+	a.trayPlayer = ctrl
+
+	ctrl.PlayQueue([]bilibili.Track{track}, 0)
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		snap := ctrl.Snapshot()
+		if !snap.Loading && snap.AudioQuality != "" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := ctrl.Snapshot().AudioQuality; got == "" {
+		t.Fatalf("expected non-empty AudioQuality after PlayQueue, snap=%+v", ctrl.Snapshot())
+	}
+
+	code, err := a.room.CreateRoom(context.Background(), srv.URL, "小明", "", roomproto.ControlModeFree)
+	if err != nil {
+		t.Fatalf("CreateRoom: %v", err)
+	}
+	if _, err := b.room.JoinRoom(context.Background(), srv.URL, code, "小红", ""); err != nil {
+		t.Fatalf("JoinRoom: %v", err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(a.room.Snapshot().Members) == 2 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := len(a.room.Snapshot().Members); got != 2 {
+		t.Fatalf("expected 2 room members, got %d", got)
+	}
+
+	a.nowPlayingOpen.Set(true)
+	bumpSig(a.playerVer)
+	bumpSig(a.roomVer)
+
+	rectsOverlap := func(x, y ui.Rect) bool {
+		const eps float32 = 0.5
+		return x.X < y.X+y.W-eps && x.X+x.W > y.X+eps && x.Y < y.Y+y.H-eps && x.Y+x.H > y.Y+eps
+	}
+
+	labels := []string{"切换音质", "130P 分集", "2人", "查看评论", "离线下载", "添加到歌单"}
+
+	for _, w := range []float32{320, 360, 365, 390} {
+		t.Run(fmt.Sprintf("width_%d", int(w)), func(t *testing.T) {
+			tt := ui.NewTester(a.View, w, 820)
+			defer tt.Close()
+			tt.Frame()
+			tt.Advance(400 * time.Millisecond)
+			assertCleanReactivity(t, tt)
+
+			saveVisualSnapshot(t, tt, fmt.Sprintf("mob-np-secondary-%d.png", int(w)))
+
+			found := make(map[string]ui.Rect, len(labels))
+			for _, n := range tt.Access().Nodes {
+				for _, lbl := range labels {
+					if n.Label == lbl {
+						found[lbl] = ui.Rect{
+							X: float32(n.Bounds.X),
+							Y: float32(n.Bounds.Y),
+							W: float32(n.Bounds.W),
+							H: float32(n.Bounds.H),
+						}
+					}
+				}
+			}
+
+			for _, lbl := range labels {
+				r, ok := found[lbl]
+				if !ok {
+					t.Fatalf("width=%v: missing control %q, texts=%q", w, lbl, tt.Texts())
+				}
+				if r.W <= 0 || r.H <= 0 {
+					t.Fatalf("width=%v: control %q has invalid bounds %+v", w, lbl, r)
+				}
+				if r.X < -0.5 || r.X+r.W > w+0.5 {
+					t.Fatalf("width=%v: control %q overflows viewport [0, %v]: %+v", w, lbl, w, r)
+				}
+				t.Logf("width=%d %s: x=%.1f y=%.1f w=%.1f h=%.1f (right=%.1f)", int(w), lbl, r.X, r.Y, r.W, r.H, r.X+r.W)
+			}
+
+			// 所有控件两两不可重叠
+			for i := 0; i < len(labels); i++ {
+				for j := i + 1; j < len(labels); j++ {
+					ri, rj := found[labels[i]], found[labels[j]]
+					if rectsOverlap(ri, rj) {
+						t.Fatalf("width=%v: controls %q (%+v) and %q (%+v) overlap!", w, labels[i], ri, labels[j], rj)
+					}
+				}
+			}
+
+			// 三枚胶囊高度对齐（24px）
+			for _, pill := range []string{"切换音质", "130P 分集", "2人"} {
+				r := found[pill]
+				if r.H < 23 || r.H > 25 {
+					t.Fatalf("width=%v: pill %q expected height ~24, got %.1f (%+v)", w, pill, r.H, r)
+				}
+			}
+		})
+	}
+}
+
+// TestToastHighContrastAndNoOverflow 验证长文本提示窗（如一起听切歌通知）在窄屏深/浅色下均完整展示不截断、不溢出视口。
+func TestToastHighContrastAndNoOverflow(t *testing.T) {
+	dir := t.TempDir()
+	a, err := New(Options{
+		StatePath:       filepath.Join(dir, "state.json"),
+		CacheDir:        filepath.Join(dir, "cache"),
+		Headless:        true,
+		SkipAutoRefresh: true,
+	})
+	if err != nil {
+		t.Fatalf("New app: %v", err)
+	}
+	t.Cleanup(a.Close)
+
+	longMsg := "皮蛋solo粥8711 切换播放《Pink Pony Club》"
+
+	for _, tc := range []struct {
+		name  string
+		theme string
+		w     float32
+	}{
+		{"dark_360", "dark", 360},
+		{"light_360", "light", 360},
+		{"dark_390", "dark", 390},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a.applyThemePref(tc.theme)
+			a.page.Set(PageDiscover)
+			a.nowPlayingOpen.Set(false)
+
+			tt := ui.NewTester(a.View, tc.w, 800)
+			defer tt.Close()
+			tt.Frame()
+
+			a.onRoomNotice(longMsg, false)
+			tt.Frame()
+			tt.Advance(250 * time.Millisecond)
+			assertCleanReactivity(t, tt)
+
+			if !tt.HasText(longMsg) {
+				t.Fatalf("expected toast text %q, texts=%q", longMsg, tt.Texts())
+			}
+			for _, n := range tt.Access().Nodes {
+				if n.Label == longMsg {
+					if n.Bounds.X < 15 || n.Bounds.X+n.Bounds.W > float64(tc.w)-15 {
+						t.Fatalf("toast text overflows viewport [16, %v-16]: %+v", tc.w, n.Bounds)
+					}
+					t.Logf("%s toast text bounds: x=%.1f y=%.1f w=%.1f h=%.1f", tc.name, n.Bounds.X, n.Bounds.Y, n.Bounds.W, n.Bounds.H)
+				}
+			}
+			saveVisualSnapshot(t, tt, "mob-toast-"+tc.name+".png")
+		})
+	}
 }
