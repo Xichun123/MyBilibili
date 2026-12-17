@@ -55,7 +55,8 @@ type session struct {
 }
 
 type audioStream struct {
-	mu          sync.Mutex
+	stateMu     sync.Mutex
+	ioMu        sync.Mutex
 	rs          io.ReadSeeker
 	size        int64
 	contentType string
@@ -63,15 +64,15 @@ type audioStream struct {
 	closed      bool
 	// active 记录正在处理中的 HTTP 请求数（handleAudioRequest 进出各增减一次）。
 	// close() 被调用时若仍有在途请求，先标记 closing 并等它们全部结束后再关闭底层流，
-	// 避免在途 Range 请求被截断。
+	// 避免在途 Range 请求被截断；stateMu 与 ioMu 分离，避免 RemoveAudio/Close 被慢上游 IO 阻塞。
 	active  int
 	closing bool
 }
 
 // acquire 表示一个 HTTP 请求开始使用该流；已关闭或正在关闭时返回 false。
 func (a *audioStream) acquire() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
 	if a.closed || a.closing {
 		return false
 	}
@@ -81,21 +82,24 @@ func (a *audioStream) acquire() bool {
 
 // release 表示一个 HTTP 请求结束使用该流；若流正在等待关闭且已无在途请求，则释放底层流。
 func (a *audioStream) release() {
-	a.mu.Lock()
+	a.stateMu.Lock()
 	a.active--
 	shouldClose := a.closing && a.active == 0
-	a.mu.Unlock()
+	a.stateMu.Unlock()
 	if shouldClose {
 		a.closeUnderlying()
 	}
 }
 
 func (a *audioStream) ReadAt(p []byte, off int64) (int, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.closed {
+	a.stateMu.Lock()
+	closed := a.closed
+	a.stateMu.Unlock()
+	if closed {
 		return 0, io.ErrClosedPipe
 	}
+	a.ioMu.Lock()
+	defer a.ioMu.Unlock()
 	if _, err := a.rs.Seek(off, io.SeekStart); err != nil {
 		return 0, err
 	}
@@ -103,30 +107,32 @@ func (a *audioStream) ReadAt(p []byte, off int64) (int, error) {
 }
 
 func (a *audioStream) close() {
-	a.mu.Lock()
+	a.stateMu.Lock()
 	if a.closed || a.closing {
-		a.mu.Unlock()
+		a.stateMu.Unlock()
 		return
 	}
 	a.closing = true
 	shouldClose := a.active == 0
-	a.mu.Unlock()
+	a.stateMu.Unlock()
 	if shouldClose {
 		a.closeUnderlying()
 	}
 }
 
 func (a *audioStream) closeUnderlying() {
-	a.mu.Lock()
+	a.stateMu.Lock()
 	if a.closed {
-		a.mu.Unlock()
+		a.stateMu.Unlock()
 		return
 	}
 	a.closed = true
-	a.mu.Unlock()
+	a.stateMu.Unlock()
+	a.ioMu.Lock()
 	if c, ok := a.rs.(io.Closer); ok {
 		_ = c.Close()
 	}
+	a.ioMu.Unlock()
 }
 
 // Server 在本机回环地址提供零重封装虚拟 HLS 服务与音频 Range 代理，让系统原生音视频控件
@@ -194,11 +200,8 @@ func (s *Server) Close() error {
 	for _, st := range streams {
 		st.close()
 	}
-	// 先强制关闭所有活动连接（解除慢客户端写阻塞），再优雅收尾；避免 Shutdown 卡满超时。
-	_ = s.httpServer.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	return s.httpServer.Shutdown(ctx)
+	// 直接强制关闭监听与所有活动连接（解除慢客户端写阻塞），避免 Shutdown 卡满超时。
+	return s.httpServer.Close()
 }
 
 // RegisterAudio 将任意可 Seek 的音频流（如分片缓存读取器）注册到本地回环 HTTP Range 端点，

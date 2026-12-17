@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path"
 	"path/filepath"
 	"strings"
@@ -18,16 +19,17 @@ import (
 )
 
 type fakeWebDAVServer struct {
-	mu           sync.Mutex
-	user         string
-	pass         string
-	dirs         map[string]bool
-	files        map[string][]byte
-	etags        map[string]string
-	seq          int
-	putCount     int
-	put412Count  int
-	onAfterGet   func(cleanPath string)
+	mu                  sync.Mutex
+	user                string
+	pass                string
+	dirs                map[string]bool
+	files               map[string][]byte
+	etags               map[string]string
+	seq                 int
+	putCount            int
+	put412Count         int
+	rejectCondPutStatus int
+	onAfterGet          func(cleanPath string)
 }
 
 func newFakeWebDAVServer(user, pass string) (*fakeWebDAVServer, *httptest.Server) {
@@ -112,6 +114,12 @@ func (f *fakeWebDAVServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_, exists := f.files[clean]
 		curETag := f.etags[clean]
+		if f.rejectCondPutStatus > 0 && (r.Header.Get("If-None-Match") != "" || r.Header.Get("If-Match") != "") {
+			status := f.rejectCondPutStatus
+			f.mu.Unlock()
+			w.WriteHeader(status)
+			return
+		}
 		if r.Header.Get("If-None-Match") == "*" && exists {
 			f.put412Count++
 			f.mu.Unlock()
@@ -367,5 +375,227 @@ func TestWebDAVConcurrentETagConflictAutoRemergeNoOverwrite(t *testing.T) {
 	fake.mu.Unlock()
 	if putsAfterNoop != putsBeforeNoop {
 		t.Fatalf("expected Mac catch-up sync to skip redundant PUT, puts changed from %d to %d", putsBeforeNoop, putsAfterNoop)
+	}
+}
+
+func TestWebDAVConditionalPutFallbackDetectsConcurrentWrite(t *testing.T) {
+	t.Run("If-Match 501 fallback detects ETag change", func(t *testing.T) {
+		fake, srv := newFakeWebDAVServer("alice", "secret")
+		defer srv.Close()
+		fake.rejectCondPutStatus = http.StatusNotImplemented
+
+		client, err := NewClient(library.WebDAVConfig{
+			Enabled:   true,
+			Endpoint:  srv.URL + "/dav/",
+			Username:  "alice",
+			Password:  "secret",
+			RemoteDir: "/MyBilibili",
+		})
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+
+		tmp := t.TempDir()
+		storeMac, _ := library.Open(filepath.Join(tmp, "mac.json"))
+		storeAndroid, _ := library.Open(filepath.Join(tmp, "android.json"))
+
+		trackA := bilibili.Track{BVID: "BV1A", CID: 1, Title: "A"}
+		trackB := bilibili.Track{BVID: "BV1B", CID: 2, Title: "B"}
+		trackC := bilibili.Track{BVID: "BV1C", CID: 3, Title: "C"}
+
+		pl, _ := storeMac.CreatePlaylist("共享", []bilibili.Track{trackA})
+		if _, err := client.Sync(context.Background(), storeMac); err != nil {
+			t.Fatalf("mac init sync: %v", err)
+		}
+		if _, err := client.Sync(context.Background(), storeAndroid); err != nil {
+			t.Fatalf("android init sync: %v", err)
+		}
+
+		time.Sleep(5 * time.Millisecond)
+		_ = storeMac.AddTrackToPlaylist(pl.ID, trackB)
+		time.Sleep(5 * time.Millisecond)
+		_ = storeAndroid.AddTrackToPlaylist(pl.ID, trackC)
+
+		injected := false
+		fake.mu.Lock()
+		fake.onAfterGet = func(string) {
+			fake.mu.Lock()
+			if injected {
+				fake.mu.Unlock()
+				return
+			}
+			injected = true
+			fake.onAfterGet = nil
+			fake.mu.Unlock()
+			if _, err := client.Sync(context.Background(), storeMac); err != nil {
+				t.Errorf("concurrent mac sync failed: %v", err)
+			}
+		}
+		fake.mu.Unlock()
+
+		if _, err := client.Sync(context.Background(), storeAndroid); err != nil {
+			t.Fatalf("android sync failed: %v", err)
+		}
+		pls := storeAndroid.Playlists()
+		if len(pls) != 1 || len(pls[0].Tracks) != 3 {
+			t.Fatalf("expected merged 3 tracks [A,B,C] without overwrite, got %+v", pls)
+		}
+	})
+
+	t.Run("If-None-Match 400 fallback detects newly created remote", func(t *testing.T) {
+		fake, srv := newFakeWebDAVServer("alice", "secret")
+		defer srv.Close()
+		fake.rejectCondPutStatus = http.StatusBadRequest
+
+		client, err := NewClient(library.WebDAVConfig{
+			Enabled:   true,
+			Endpoint:  srv.URL + "/dav/",
+			Username:  "alice",
+			Password:  "secret",
+			RemoteDir: "/MyBilibili",
+		})
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+
+		tmp := t.TempDir()
+		storeMac, _ := library.Open(filepath.Join(tmp, "mac.json"))
+		storeAndroid, _ := library.Open(filepath.Join(tmp, "android.json"))
+
+		trackMac := bilibili.Track{BVID: "BV1MAC", CID: 1, Title: "Mac 喜欢"}
+		trackAnd := bilibili.Track{BVID: "BV1AND", CID: 2, Title: "Android 喜欢"}
+		_, _ = storeMac.ToggleFavorite(trackMac)
+		_, _ = storeAndroid.ToggleFavorite(trackAnd)
+
+		// 在 Android 首次 GET 返回 404 后、条件 PUT (If-None-Match: *) 发出前，让 Mac 抢先创建远端备份。
+		// 借助自定义 Transport 拦截首次 404 响应注入并发写入。
+		baseRT := client.http.Transport
+		injected := false
+		client.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			resp, err := baseRT.RoundTrip(req)
+			if err == nil && req.Method == http.MethodGet && resp.StatusCode == http.StatusNotFound && !injected {
+				injected = true
+				macClient, _ := NewClient(library.WebDAVConfig{
+					Enabled:   true,
+					Endpoint:  srv.URL + "/dav/",
+					Username:  "alice",
+					Password:  "secret",
+					RemoteDir: "/MyBilibili",
+				})
+				if _, sErr := macClient.Sync(context.Background(), storeMac); sErr != nil {
+					t.Errorf("concurrent mac initial sync failed: %v", sErr)
+				}
+			}
+			return resp, err
+		})
+
+		if _, err := client.Sync(context.Background(), storeAndroid); err != nil {
+			t.Fatalf("android initial sync failed: %v", err)
+		}
+		if !storeAndroid.IsFavorite(trackMac.Key()) || !storeAndroid.IsFavorite(trackAnd.Key()) {
+			t.Fatalf("expected both Mac and Android favorites preserved after 400 fallback conflict")
+		}
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestWebDAVRedirectStripsAuthAcrossHostOrScheme(t *testing.T) {
+	// 1. 端到端验证：跨主机（不同 host:port）重定向必须剥离 Authorization，同源重定向保留 Authorization。
+	var gotCrossAuth string
+	crossTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCrossAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusMultiStatus)
+	}))
+	defer crossTarget.Close()
+
+	var gotSameAuth string
+	originSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cross/":
+			http.Redirect(w, r, crossTarget.URL+"/steal", http.StatusFound)
+		case "/same/":
+			http.Redirect(w, r, "/same-final/", http.StatusMovedPermanently)
+		case "/same-final/":
+			gotSameAuth = r.Header.Get("Authorization")
+			w.WriteHeader(http.StatusMultiStatus)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer originSrv.Close()
+
+	crossClient, err := NewClient(library.WebDAVConfig{
+		Endpoint: originSrv.URL + "/cross",
+		Username: "alice",
+		Password: "secret",
+	})
+	if err != nil {
+		t.Fatalf("NewClient cross: %v", err)
+	}
+	if err := crossClient.TestConnection(context.Background()); err != nil {
+		t.Fatalf("cross TestConnection: %v", err)
+	}
+	if gotCrossAuth != "" {
+		t.Fatalf("expected Authorization stripped on cross-host redirect, got %q", gotCrossAuth)
+	}
+
+	sameClient, err := NewClient(library.WebDAVConfig{
+		Endpoint: originSrv.URL + "/same",
+		Username: "alice",
+		Password: "secret",
+	})
+	if err != nil {
+		t.Fatalf("NewClient same: %v", err)
+	}
+	if err := sameClient.TestConnection(context.Background()); err != nil {
+		t.Fatalf("same TestConnection: %v", err)
+	}
+	if gotSameAuth == "" {
+		t.Fatalf("expected Authorization preserved on same-origin redirect")
+	}
+
+	// 2. 直接验证 CheckRedirect：同域子域跳转与 https -> http 降级均必须剥离 Authorization。
+	viaReq := &http.Request{
+		URL:    &url.URL{Scheme: "https", Host: "dav.example.com", Path: "/dav/"},
+		Header: http.Header{"Authorization": []string{"Basic YWxpY2U6c2VjcmV0"}},
+	}
+	for _, tc := range []struct {
+		name      string
+		target    *url.URL
+		wantClean bool
+	}{
+		{
+			name:      "subdomain redirect",
+			target:    &url.URL{Scheme: "https", Host: "sub.dav.example.com", Path: "/dav/"},
+			wantClean: true,
+		},
+		{
+			name:      "https to http downgrade",
+			target:    &url.URL{Scheme: "http", Host: "dav.example.com", Path: "/dav/"},
+			wantClean: true,
+		},
+		{
+			name:      "same scheme and host (case-insensitive)",
+			target:    &url.URL{Scheme: "https", Host: "DAV.example.com", Path: "/dav/new/"},
+			wantClean: false,
+		},
+	} {
+		req := &http.Request{
+			URL:    tc.target,
+			Header: http.Header{"Authorization": []string{"Basic YWxpY2U6c2VjcmV0"}},
+		}
+		if err := sameClient.http.CheckRedirect(req, []*http.Request{viaReq}); err != nil {
+			t.Fatalf("%s: CheckRedirect err: %v", tc.name, err)
+		}
+		got := req.Header.Get("Authorization")
+		if tc.wantClean && got != "" {
+			t.Fatalf("%s: expected Authorization stripped, got %q", tc.name, got)
+		}
+		if !tc.wantClean && got == "" {
+			t.Fatalf("%s: expected Authorization preserved", tc.name)
+		}
 	}
 }

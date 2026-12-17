@@ -327,6 +327,70 @@ func TestDriftToleranceAndAutoReconnect(t *testing.T) {
 	}, "reconnected as host")
 }
 
+func TestReconnectUsesServerAssignedMemberIDOnCollision(t *testing.T) {
+	hub := roomserver.NewHub(roomserver.Config{
+		MaxRoomMembers: 4,
+		EmptyRoomGrace: 30 * time.Second,
+	})
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+	defer hub.Close()
+
+	bili := newFakeBiliClient(t)
+	ctrlA := player.NewController(bili, nil, &fakeAudioBackend{}, noopVideoOpener{}, noopSysMedia{})
+	ctrlB := player.NewController(bili, nil, &fakeAudioBackend{}, noopVideoOpener{}, noopSysMedia{})
+	defer ctrlA.Close()
+	defer ctrlB.Close()
+
+	// 两个客户端使用相同初始 clientID，第二个入房时应被服务端改派新 memberID。
+	mgrA := NewManager(ctrlA, "shared-client-id")
+	mgrB := NewManager(ctrlB, "shared-client-id")
+	defer mgrA.Close()
+	defer mgrB.Close()
+
+	ctx := context.Background()
+	code, err := mgrA.CreateRoom(ctx, srv.URL, "房主", "", roomproto.ControlModeFree)
+	if err != nil {
+		t.Fatalf("CreateRoom: %v", err)
+	}
+	if _, err := mgrB.JoinRoom(ctx, srv.URL, code, "听友", ""); err != nil {
+		t.Fatalf("JoinRoom: %v", err)
+	}
+
+	assignedID := mgrB.Snapshot().MemberID
+	if assignedID == "" || assignedID == "shared-client-id" {
+		t.Fatalf("expected fresh server-assigned memberID on collision, got %q", assignedID)
+	}
+	if !mgrA.Snapshot().IsHost {
+		t.Fatalf("expected mgrA to remain host")
+	}
+
+	// 强制断开听友连接并触发自动重连：必须携带服务端改派的 assignedID + secret，保持原 memberID 且不产生幽灵成员。
+	mgrB.mu.Lock()
+	rawConn := mgrB.conn
+	mgrB.mu.Unlock()
+	_ = rawConn.CloseNow()
+
+	waitUntil(t, 2*time.Second, func() bool {
+		return mgrB.Snapshot().Status == StatusReconnecting
+	}, "mgrB reconnecting")
+	mgrB.ReconnectNow()
+	waitUntil(t, 3*time.Second, func() bool {
+		s := mgrB.Snapshot()
+		return s.Status == StatusConnected && s.Code == code
+	}, "mgrB reconnected")
+
+	if got := mgrB.Snapshot().MemberID; got != assignedID {
+		t.Fatalf("expected reconnect to preserve server-assigned memberID %q, got %q", assignedID, got)
+	}
+	if !mgrA.Snapshot().IsHost {
+		t.Fatalf("expected mgrA to remain host after mgrB reconnect")
+	}
+	if n := len(mgrA.Snapshot().Members); n != 2 {
+		t.Fatalf("expected 2 members after reconnect, got %d", n)
+	}
+}
+
 func TestLiveRoomServerEndToEnd(t *testing.T) {
 	if os.Getenv("MYBILI_LIVE") != "1" {
 		t.Skip("set MYBILI_LIVE=1 to run live comusic.ixichun.com verification")

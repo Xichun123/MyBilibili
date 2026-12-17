@@ -3,6 +3,7 @@ package roomserver
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -94,12 +95,18 @@ type clientConn struct {
 	remoteIP   string
 	ws         *websocket.Conn
 	send       chan []byte
-	closeOnce  sync.Once
+	sendMu     sync.Mutex
+	sendClosed bool
 	roomCode   string
 	rateWindow connRateWindow
 }
 
 func (c *clientConn) enqueue(payload []byte) bool {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if c.sendClosed {
+		return false
+	}
 	select {
 	case c.send <- payload:
 		return true
@@ -109,9 +116,12 @@ func (c *clientConn) enqueue(payload []byte) bool {
 }
 
 func (c *clientConn) closeSend() {
-	c.closeOnce.Do(func() {
+	c.sendMu.Lock()
+	if !c.sendClosed {
+		c.sendClosed = true
 		close(c.send)
-	})
+	}
+	c.sendMu.Unlock()
 }
 
 type room struct {
@@ -635,7 +645,8 @@ func (h *Hub) handleJoin(conn *clientConn, msg roomproto.ClientMessage) {
 			replaced = true
 			break
 		}
-		if existing.id == clientID && existing.connSecret != "" && msg.Secret == existing.connSecret {
+		if existing.id == clientID && existing.connSecret != "" &&
+			subtle.ConstantTimeCompare([]byte(msg.Secret), []byte(existing.connSecret)) == 1 {
 			evicted = existing
 			existing.roomCode = ""
 			conn.id = clientID

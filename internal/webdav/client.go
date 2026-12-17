@@ -66,13 +66,13 @@ func NewClient(cfg library.WebDAVConfig) (*Client, error) {
 			if len(via) >= 5 {
 				return errors.New("重定向次数过多")
 			}
-			// 跨主机重定向时显式剥离 Basic Auth（避免被 Go 的同域自动复制带到其它主机）
-			if len(via) > 0 && req.URL.Host != via[0].URL.Host {
-				req.Header.Del("Authorization")
-				return nil
-			}
-			// 同主机重定向时保留 Basic Auth（常见于目录斜杠规范化重定向）
-			if len(via) > 0 && req.URL.Host == via[0].URL.Host {
+			// 跨主机或协议变更（如 https -> http 降级）重定向时显式剥离 Basic Auth，
+			// 避免被 Go 的同域子域自动复制或协议降级泄露凭据；同源同协议时保留（常见于目录斜杠规范化）。
+			if len(via) > 0 {
+				if req.URL.Scheme != via[0].URL.Scheme || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+					req.Header.Del("Authorization")
+					return nil
+				}
 				if auth := via[0].Header.Get("Authorization"); auth != "" {
 					req.Header.Set("Authorization", auth)
 				}

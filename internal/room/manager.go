@@ -482,6 +482,10 @@ func (m *Manager) runSession(ctx context.Context, gen uint64, initialConn *webso
 		wsURL := m.wsURL
 		nick := m.nickname
 		avatar := m.avatarURL
+		memberID := m.memberID
+		if memberID == "" {
+			memberID = m.clientID
+		}
 		secret := m.memberSecret
 		m.status = StatusReconnecting
 		m.conn = nil
@@ -521,7 +525,7 @@ func (m *Manager) runSession(ctx context.Context, gen uint64, initialConn *webso
 			hello := roomproto.ClientMessage{
 				Type:      roomproto.MsgHelloJoin,
 				Code:      code,
-				ClientID:  m.clientID,
+				ClientID:  memberID,
 				Secret:    secret,
 				Nickname:  nick,
 				AvatarURL: avatar,
