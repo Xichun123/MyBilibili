@@ -11,23 +11,28 @@ import (
 	"mybilibili/internal/bilibili"
 )
 
-// DiscoverTab 表示「发现音乐」页的四个推荐分类。
+// DiscoverTab 表示「发现音乐」页的五个推荐分类。
 type DiscoverTab int
 
 const (
-	DiscoverTabForYou   DiscoverTab = iota // 猜你喜欢（基于本地红心与最近播放的种子相似推荐）
-	DiscoverTabHot                         // 热歌榜（B 站官方全站音乐榜周榜，刷新切换近期往期）
-	DiscoverTabNew                         // 新歌速递（B 站近期新歌）
-	DiscoverTabZoneFeed                    // 音乐区（新版音乐分区推荐流，刷新换一批）
+	DiscoverTabForYou     DiscoverTab = iota // 猜你喜欢（基于本地红心与最近播放的种子相似推荐）
+	DiscoverTabHot                           // 热歌榜（B 站官方全站音乐榜周榜，刷新切换近期往期）
+	DiscoverTabNew                           // 新歌速递（B 站近期新歌）
+	DiscoverTabPlaylists                     // 歌单（B 站多 P 歌单视频，按风格/场景分类）
+	DiscoverTabZoneFeed                      // 音乐区（新版音乐分区推荐流，刷新换一批）
 	discoverTabCount
 )
 
-var discoverTabLabels = []string{"猜你喜欢", "热歌榜", "新歌速递", "音乐区"}
+var (
+	discoverTabLabels       = []string{"猜你喜欢", "热歌榜", "新歌速递", "歌单", "音乐区"}
+	mobileDiscoverTabLabels = []string{"推荐", "热歌", "新歌", "歌单", "音乐区"}
+)
 
 const (
-	discoverHotMaxPages  = 5
-	discoverForYouSeeds  = 3
-	discoverForYouMaxLen = 24
+	discoverHotMaxPages      = 5
+	discoverPlaylistMaxPages = 5
+	discoverForYouSeeds      = 3
+	discoverForYouMaxLen     = 24
 )
 
 // discoverProvider 抽象发现页依赖的 B 站音乐接口；运行时即 *bilibili.Client，便于单测注入假源。
@@ -36,6 +41,15 @@ type discoverProvider interface {
 	MusicNewReleases(ctx context.Context) ([]bilibili.Track, error)
 	MusicZoneFeed(ctx context.Context, displayID int) ([]bilibili.Track, error)
 	RelatedTracks(ctx context.Context, bvid string) ([]bilibili.Track, error)
+	MusicPlaylists(ctx context.Context, category bilibili.PlaylistCategory, page int) ([]bilibili.PlaylistItem, error)
+}
+
+type playlistTabState struct {
+	items   []bilibili.PlaylistItem
+	loading bool
+	err     string
+	loaded  bool
+	page    int
 }
 
 type discoverTabState struct {
@@ -172,6 +186,19 @@ func (a *App) discoverSnapshot(tab DiscoverTab) discoverTabState {
 	return st
 }
 
+func (a *App) playlistSnapshot(cat bilibili.PlaylistCategory) playlistTabState {
+	if cat == "" {
+		cat = bilibili.PlaylistCatFeatured
+	}
+	a.dataMu.RLock()
+	st := a.playlistTabs[cat]
+	if len(st.items) > 0 {
+		st.items = append([]bilibili.PlaylistItem(nil), st.items...)
+	}
+	a.dataMu.RUnlock()
+	return st
+}
+
 func (a *App) discoverSubtitle(tab DiscoverTab, st discoverTabState) string {
 	switch tab {
 	case DiscoverTabForYou:
@@ -186,6 +213,12 @@ func (a *App) discoverSubtitle(tab DiscoverTab, st discoverTabState) string {
 		return "B 站官方全站音乐榜最新一期，点击即可听歌或随时切看原视频"
 	case DiscoverTabNew:
 		return "B 站近期上线的新歌与官方 MV"
+	case DiscoverTabPlaylists:
+		pst := a.playlistSnapshot(a.playlistCat.Peek())
+		if pst.page > 1 {
+			return fmt.Sprintf("B 站精选多 P 歌单（第 %d 批）", pst.page)
+		}
+		return "B 站精选多 P 歌单，已自动过滤单曲循环"
 	case DiscoverTabZoneFeed:
 		return "B 站新版音乐分区实时推荐，已过滤短段子，点击刷新换一批"
 	default:
@@ -199,6 +232,14 @@ func (a *App) SelectDiscoverTab(tab DiscoverTab) {
 		return
 	}
 	a.discoverTab.Set(tab)
+	if tab == DiscoverTabPlaylists {
+		cat := a.playlistCat.Peek()
+		st := a.playlistSnapshot(cat)
+		if !st.loaded && !st.loading {
+			go a.LoadPlaylistCategory(cat, false)
+		}
+		return
+	}
 	a.dataMu.RLock()
 	st := a.discoverTabs[tab]
 	a.dataMu.RUnlock()
@@ -208,6 +249,130 @@ func (a *App) SelectDiscoverTab(tab DiscoverTab) {
 	}
 	if needLoad {
 		go a.LoadDiscoverTab(tab, false)
+	}
+}
+
+// SelectPlaylistCategory 切换「推荐歌单」的风格/场景分类，未加载时自动触发拉取。
+func (a *App) SelectPlaylistCategory(cat bilibili.PlaylistCategory) {
+	if cat == "" {
+		cat = bilibili.PlaylistCatFeatured
+	}
+	a.playlistCat.Set(cat)
+	st := a.playlistSnapshot(cat)
+	if !st.loaded && !st.loading {
+		go a.LoadPlaylistCategory(cat, false)
+	}
+}
+
+// LoadPlaylistCategory 加载或翻页刷新指定分类的多 P 歌单视频。
+func (a *App) LoadPlaylistCategory(cat bilibili.PlaylistCategory, refresh bool) {
+	if cat == "" {
+		cat = bilibili.PlaylistCatFeatured
+	}
+	a.dataMu.Lock()
+	if a.playlistTabs == nil {
+		a.playlistTabs = make(map[bilibili.PlaylistCategory]playlistTabState)
+	}
+	st := a.playlistTabs[cat]
+	if st.loading {
+		a.dataMu.Unlock()
+		return
+	}
+	st.loading = true
+	st.err = ""
+	nextPage := st.page
+	if nextPage < 1 {
+		nextPage = 1
+	} else if refresh {
+		nextPage = (nextPage % discoverPlaylistMaxPages) + 1
+	}
+	a.playlistTabs[cat] = st
+	provider := a.discoverSvc
+	a.dataMu.Unlock()
+	a.postBump(a.discoverVer)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	items, err := provider.MusicPlaylists(ctx, cat, nextPage)
+
+	a.dataMu.Lock()
+	cur := a.playlistTabs[cat]
+	cur.loading = false
+	if err != nil {
+		cur.err = fmt.Sprintf("加载推荐歌单失败：%v", err)
+	} else {
+		cur.loaded = true
+		cur.items = items
+		cur.page = nextPage
+	}
+	a.playlistTabs[cat] = cur
+	a.dataMu.Unlock()
+
+	a.postMain(func() {
+		bumpSig(a.discoverVer)
+		a.discoverRefreshing.Set(false)
+	})
+}
+
+// PlayMultiPPlaylist 展开多 P 歌单视频的全部分 P 并直接从第 1 首开始连播。
+func (a *App) PlayMultiPPlaylist(item bilibili.PlaylistItem) {
+	bv := bilibili.ExtractBVID(item.BVID)
+	if bv == "" {
+		return
+	}
+	a.dataMu.Lock()
+	if a.playlistStartingBVID == bv {
+		a.dataMu.Unlock()
+		return
+	}
+	a.playlistStartingBVID = bv
+	a.dataMu.Unlock()
+
+	if item.PageCount > 0 {
+		a.showToast(fmt.Sprintf("正在展开歌单（%dP）…", item.PageCount))
+	} else {
+		a.showToast("正在展开歌单…")
+	}
+
+	go func() {
+		defer func() {
+			a.dataMu.Lock()
+			if a.playlistStartingBVID == bv {
+				a.playlistStartingBVID = ""
+			}
+			a.dataMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		detail, err := a.bili.VideoDetail(ctx, bv)
+		if err != nil {
+			a.postMain(func() {
+				a.showToast("展开歌单失败：" + err.Error())
+			})
+			return
+		}
+		tracks := detail.ToTracks()
+		if len(tracks) == 0 {
+			a.postMain(func() {
+				a.showToast("该歌单暂无可播放曲目")
+			})
+			return
+		}
+		a.player.PlayQueue(tracks, 0)
+	}()
+}
+
+// formatCompactCount 将收藏/播放数格式化为简短中文热度（如 14.6万 / 8011）。
+func formatCompactCount(n int) string {
+	switch {
+	case n >= 100000000:
+		return fmt.Sprintf("%.1f亿", float64(n)/100000000)
+	case n >= 10000:
+		return fmt.Sprintf("%.1f万", float64(n)/10000)
+	case n > 0:
+		return fmt.Sprintf("%d", n)
+	default:
+		return ""
 	}
 }
 
@@ -223,6 +388,10 @@ func (a *App) RefreshDiscover() {
 
 // LoadDiscoverTab 加载或刷新指定发现页分类。
 func (a *App) LoadDiscoverTab(tab DiscoverTab, refresh bool) {
+	if tab == DiscoverTabPlaylists {
+		a.LoadPlaylistCategory(a.playlistCat.Peek(), refresh)
+		return
+	}
 	if tab < 0 || tab >= discoverTabCount {
 		tab = DiscoverTabHot
 	}

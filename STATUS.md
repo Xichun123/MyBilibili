@@ -18,7 +18,7 @@
 - **暂不做**：动态音量均衡、空降助手（用户明确跳过）。
 - **「一起听」边界**：需同时兼容二人局与多人小房间（默认上限 16 人，支持自由共控 / 房主主控、房主转让与退房顺延）；**暂不做语音连麦、快捷表情与文字弹幕**。
 - **更新策略**：更新弹窗**禁止点击空白遮罩关闭**，仅由弹窗按钮关闭；Android 端采用应用内 Ed25519 验签增量更新（`bsdiff + DEFLATE` 二进制差分合包，失败自动回退完整 APK）并通过原生 `PackageInstaller` 拉起安装，未发签名清单时平滑降级浏览器下载。
-- **发现与搜索**：发现页「热歌榜」主数据源为 B 站官方「全站音乐榜」周榜（失败时依次兜底综合热歌榜与音乐区热榜）；搜索页不设写死热词，仅保留本地最近搜索。
+- **发现与搜索**：发现页含 5 个分段（猜你喜欢 / 热歌榜 / 新歌速递 / 歌单 / 音乐区；移动端精简为 推荐 / 热歌 / 新歌 / 歌单 / 音乐区）；热歌榜主源为 B 站官方「全站音乐榜」周榜；「歌单」板块聚焦 B 站真实多 P 歌单视频（自动过滤单曲循环与不分 P 串烧，校验 `≥ 5P`，含精选/华语/欧美/日语·ACG/纯音乐/粤语/学习 7 个分类）；搜索页不设写死热词，仅保留本地最近搜索。
 - **默认体验与隐私**：原视频（MV）剧场与全屏模式默认隐藏叠加歌词（按 `L` 或按钮可临时开启）；WebDAV 同步绝不上传 B 站登录态与密码，「一起听」本机昵称配置亦仅存本机。
 - **「一起听」服务与加入体验**：固定直连官方房间中继（`https://comusic.ixichun.com`），不提供自定义房间服务器配置；支持 `mybilibili://room/<CODE>` 协议唤醒、官网邀请直达页（`https://mybilibili.ixichun.com/join/<CODE>`）、搜索框粘贴邀请链接/口令直达、打开弹窗时单次剪贴板识别一键加入与「粘贴并加入」。
 
@@ -43,8 +43,14 @@
 
 ## 进展与验证
 
+### 活跃工作线：发现页多 P 歌单推荐板块（已完成双端构建验收并随正式版发布）
+- **实现模块**：`internal/bilibili/playlists.go`（7 分类多 P 歌单检索、标题去噪、分类相关性过滤与 `≥ 5P` 并发校验）、`internal/app/discover.go`（独立分类缓存、翻页换一批与整单快捷连播）、`internal/app/ui_pages.go`（桌面 5 分段、7 分类胶囊与多 P 卡片）、`internal/app/ui_mobile.go`（移动精简 5 分段、2 行换行分类胶囊与无裁剪圆角卡片）及 `e2e/tests/app.e2e.ts` 回归用例。
+- **已完成验证**：
+  - 静态、竞态与实网测试：`mygo vet`、`go vet`、`mygo native check internal/androidmedia`、`go test -race -count=1 ./...` 与 `MYBILI_LIVE=1 go test -v ./internal/bilibili -run TestLiveMusicPlaylists` 全通过。
+  - 构建与视觉验收：macOS 打包 + `MYBILI_SMOKE_EXIT=1`、Windows/Linux 交叉编译、Android arm64 APK/AAB 打包均通过；6 张桌面（宽/窄/深/浅/详情）与移动（390×844 深/浅）真实数据渲染截图经独立只读视觉复核通过（零必修缺陷）。macOS 真窗口 E2E 因本机已有正式版实例运行未强杀复跑，Android 真机未连接，待后续联机/合版实机复测。
+
 ### 活跃工作线：Android 应用内增量更新（已实现并通过单测与真机启动验证）
-- **实现模块**：`internal/apkdelta`（纯 Go `bsdiff + DEFLATE` 流式合包与 Ed25519 验签）、`cmd/apkdelta`（CI 差分与清单生成）、`internal/updater`（Android 增量更新与完整包回退）、`internal/androidmedia/kotlin/.../AppUpdater.kt`（`PackageInstaller` 原生安装桥接）、`internal/app/ui_update.go` 与 `.github/workflows/release.yml`。
+- **实现模块**：`internal/apkdelta`、`cmd/apkdelta`、`internal/updater`、`internal/androidmedia/kotlin/.../AppUpdater.kt`、`internal/app/ui_update.go` 与 `.github/workflows/release.yml`（流式 `bsdiff + DEFLATE` 合包、Ed25519 验签与 `PackageInstaller` 安装桥接）。
 - **已完成验证**：
   - 静态与单测：`mygo vet`、`go vet`、`mygo native check internal/androidmedia`、`go test -race -count=1 ./...` 全包通过。
   - 真实包体实测：`v0.1.13 → v0.1.14` 正式 APK（22.41 MB）生成补丁 3.44 MB（省 84.7% 流量），流式合包 ~50 ms 且 SHA-256 逐字节一致。

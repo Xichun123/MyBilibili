@@ -89,6 +89,7 @@ type App struct {
 	lastBarStyle         mygo.BarStyle
 	discoverTab        *ui.Signal[DiscoverTab]
 	discoverRefreshing *ui.Signal[bool]
+	playlistCat        *ui.Signal[bilibili.PlaylistCategory]
 	mobSheetDepth        *ui.Signal[float32] // 0..1 底部抽屉可见进度，用于驱动 Vaul 背景微缩景深
 	mobNPDepth           *ui.Signal[float32] // 0..1 移动端全屏播放页可见进度
 	queueDrawerOpen      *ui.Signal[bool]
@@ -176,8 +177,10 @@ type App struct {
 	lastCopiedRoomCode string
 
 	// 异步数据状态（由 dataMu 保护）
-	dataMu       sync.RWMutex
-	discoverTabs [discoverTabCount]discoverTabState
+	dataMu               sync.RWMutex
+	discoverTabs         [discoverTabCount]discoverTabState
+	playlistTabs         map[bilibili.PlaylistCategory]playlistTabState
+	playlistStartingBVID string
 	searchResults    []bilibili.Track
 	searchPageCounts map[string]int
 	searchSeq        uint64
@@ -362,6 +365,7 @@ func New(opts Options) (*App, error) {
 		mobileNewPlSheetOpen:  ui.NewSignal(false),
 		discoverTab:           ui.NewSignal(initialDiscoverTab),
 		discoverRefreshing:    ui.NewSignal(false),
+		playlistCat:           ui.NewSignal(bilibili.PlaylistCatFeatured),
 		mobSheetDepth:         ui.NewSignal(float32(0)),
 		mobNPDepth:            ui.NewSignal(float32(0)),
 		queueDrawerOpen:       ui.NewSignal(false),
@@ -442,6 +446,7 @@ func New(opts Options) (*App, error) {
 		openExternalFn:        mygo.Shell.OpenExternal,
 		relaunchFn:            func() { mygo.App.Relaunch() },
 		downloading:           make(map[string]int),
+		playlistTabs:          make(map[bilibili.PlaylistCategory]playlistTabState),
 		searchPageCounts:      make(map[string]int),
 		covers:                make(map[string]*cachedCover),
 		coverLoading:          make(map[string]bool),

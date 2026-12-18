@@ -17,11 +17,12 @@ import (
 )
 
 type fakeDiscoverProvider struct {
-	mu           sync.Mutex
-	hotPages     []int
-	newCalls     int
-	zoneBatches  []int
-	relatedSeeds []string
+	mu            sync.Mutex
+	hotPages      []int
+	newCalls      int
+	zoneBatches   []int
+	relatedSeeds  []string
+	playlistCalls []string
 }
 
 func (f *fakeDiscoverProvider) MusicHotRank(_ context.Context, page int) ([]bilibili.Track, error) {
@@ -60,6 +61,32 @@ func (f *fakeDiscoverProvider) RelatedTracks(_ context.Context, bvid string) ([]
 		{BVID: bvid, Title: "种子自身应被排除", Artist: "原歌手", Duration: 200},
 		{BVID: "BV1rel_" + bvid + "_1", Title: "相似推荐_" + bvid, Artist: "推荐歌手", Duration: 222},
 		{BVID: "BV1rel_shared", Title: "共同相似曲目", Artist: "去重歌手", Duration: 185},
+	}, nil
+}
+
+func (f *fakeDiscoverProvider) MusicPlaylists(_ context.Context, cat bilibili.PlaylistCategory, page int) ([]bilibili.PlaylistItem, error) {
+	f.mu.Lock()
+	f.playlistCalls = append(f.playlistCalls, fmt.Sprintf("%s:%d", cat, page))
+	f.mu.Unlock()
+	return []bilibili.PlaylistItem{
+		{
+			BVID:      fmt.Sprintf("BV1pl_%s_p%d_1", cat, page),
+			Title:     fmt.Sprintf("[%s] 第%d批百首精选歌单", cat, page),
+			Artist:    "宝藏歌单UP",
+			Duration:  24000,
+			PageCount: 120,
+			Favorites: 56800,
+			PlayCount: 1200000,
+		},
+		{
+			BVID:      fmt.Sprintf("BV1pl_%s_p%d_2", cat, page),
+			Title:     fmt.Sprintf("[%s] 第%d批舒缓合集", cat, page),
+			Artist:    "听歌小站",
+			Duration:  14400,
+			PageCount: 60,
+			Favorites: 4200,
+			PlayCount: 180000,
+		},
 	}, nil
 }
 
@@ -221,14 +248,16 @@ func TestDiscoverTabsAndRefreshWorkflows(t *testing.T) {
 			t.Fatalf("expected 2 previously unused seeds prioritized on refresh, got %d (first=%v second=%v)", newSeedCount, firstSeeds, st2.lastSeeds)
 		}
 
-		// 移动端界面验证 4 段切换与渲染无响应式问题
+		// 移动端界面验证 5 段切换与渲染无响应式问题
 		tt := ui.NewTester(a.View, 390, 844)
 		tt.Frame()
-		if !tt.HasText("猜你喜欢") || !tt.HasText("热歌榜") || !tt.HasText("新歌速递") || !tt.HasText("音乐区") {
-			t.Fatalf("expected all 4 discover segments visible on mobile, texts=%q", tt.Texts())
+		for _, lbl := range mobileDiscoverTabLabels {
+			if !tt.HasText(lbl) {
+				t.Fatalf("expected discover segment %q visible on mobile, texts=%q", lbl, tt.Texts())
+			}
 		}
-		if err := tt.Click("热歌榜"); err != nil {
-			t.Fatalf("mobile click 热歌榜: %v", err)
+		if err := tt.Click("热歌"); err != nil {
+			t.Fatalf("mobile click 热歌: %v", err)
 		}
 		waitCondition(t, 2*time.Second, func() bool {
 			return a.discoverSnapshot(DiscoverTabHot).loaded
@@ -352,6 +381,89 @@ func TestDiscoverTabsAndRefreshWorkflows(t *testing.T) {
 			t.Fatalf("expected page 2 hot rank after top pull-to-refresh, texts=%q", tt.Texts())
 		}
 		assertCleanReactivity(t, tt)
+	})
+
+	t.Run("MultiPPlaylistsDesktopAndMobileCategories", func(t *testing.T) {
+		a, fp := newTestDiscoverApp(t, false)
+		a.LoadDiscover()
+
+		// 桌面端：切换到「歌单」，验证默认精选、切换「学习」分类、刷新换一批、返回已缓存分类不重复请求
+		tt := ui.NewTester(a.View, 1220, 780)
+		tt.Frame()
+		if err := tt.Click("歌单"); err != nil {
+			t.Fatalf("desktop click 歌单: %v", err)
+		}
+		waitCondition(t, 2*time.Second, func() bool {
+			return a.playlistSnapshot(bilibili.PlaylistCatFeatured).loaded
+		})
+		tt.Frame()
+		if !tt.HasText("[featured] 第1批百首精选歌单") || !tt.HasText("120P") || !tt.HasText("5.7万收藏") {
+			t.Fatalf("expected featured playlist card with 120P and favorites badge, texts=%q", tt.Texts())
+		}
+		if tt.HasText("播放全部") {
+			t.Fatalf("did not expect top 播放全部 button on playlists tab")
+		}
+		// 切换到「学习」分类
+		if err := tt.Click("学习"); err != nil {
+			t.Fatalf("desktop click 学习: %v", err)
+		}
+		waitCondition(t, 2*time.Second, func() bool {
+			return a.playlistSnapshot(bilibili.PlaylistCatStudy).loaded
+		})
+		tt.Frame()
+		if !tt.HasText("[study] 第1批百首精选歌单") {
+			t.Fatalf("expected study playlist card, texts=%q", tt.Texts())
+		}
+		// 刷新「学习」分类换第 2 批
+		if err := tt.Click("换一批 / 刷新"); err != nil {
+			t.Fatalf("desktop refresh study playlists: %v", err)
+		}
+		waitCondition(t, 2*time.Second, func() bool {
+			st := a.playlistSnapshot(bilibili.PlaylistCatStudy)
+			return !st.loading && st.page == 2
+		})
+		tt.Frame()
+		if !tt.HasText("[study] 第2批百首精选歌单") {
+			t.Fatalf("expected study page 2 after refresh, texts=%q", tt.Texts())
+		}
+		// 切回「精选」命中缓存，不应多发请求
+		if err := tt.Click("精选"); err != nil {
+			t.Fatalf("desktop click 精选: %v", err)
+		}
+		tt.Frame()
+		if !tt.HasText("[featured] 第1批百首精选歌单") {
+			t.Fatalf("expected cached featured playlist on return, texts=%q", tt.Texts())
+		}
+		fp.mu.Lock()
+		callsCount := len(fp.playlistCalls)
+		fp.mu.Unlock()
+		if callsCount != 3 {
+			t.Fatalf("expected 3 playlist fetches (featured:1, study:1, study:2), got %d (%v)", callsCount, fp.playlistCalls)
+		}
+		assertCleanReactivity(t, tt)
+
+		// 移动端：390x844 验证歌单 Tab、分类胶囊与深浅双主题渲染
+		mtt := ui.NewTester(a.View, 390, 844)
+		for _, dark := range []bool{true, false} {
+			a.darkMode.Set(dark)
+			for step := 0; step < 8; step++ {
+				mtt.Advance(25 * time.Millisecond)
+				mtt.Frame()
+			}
+			if !mtt.HasText("[featured] 第1批百首精选歌单") || !mtt.HasText("120P") {
+				t.Fatalf("mobile dark=%v: expected featured playlist rendered, texts=%q", dark, mtt.Texts())
+			}
+			assertCleanReactivity(t, mtt)
+		}
+		// 移动端点击「学习」胶囊切回已缓存的第 2 批
+		if err := mtt.Click("学习"); err != nil {
+			t.Fatalf("mobile click 学习: %v", err)
+		}
+		mtt.Frame()
+		if !mtt.HasText("[study] 第2批百首精选歌单") {
+			t.Fatalf("mobile expected cached study page 2, texts=%q", mtt.Texts())
+		}
+		assertCleanReactivity(t, mtt)
 	})
 }
 

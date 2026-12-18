@@ -110,6 +110,7 @@ func (a *App) renderDiscoverPage() {
 			ui.Text("发现音乐").Style(pageHeadingStyle)
 			ui.Text(func() string {
 				a.discoverVer.Get()
+				a.playlistCat.Get()
 				tab := a.discoverTab.Get()
 				return a.discoverSubtitle(tab, a.discoverSnapshot(tab))
 			}).Style(pageSubheadingStyle, s.SingleLine(true))
@@ -117,7 +118,11 @@ func (a *App) renderDiscoverPage() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Show(func() bool {
 				a.discoverVer.Get()
-				return len(a.discoverSnapshot(a.discoverTab.Get()).tracks) > 0
+				tab := a.discoverTab.Get()
+				if tab == DiscoverTabPlaylists {
+					return false
+				}
+				return len(a.discoverSnapshot(tab).tracks) > 0
 			}, func() {
 				ui.PrimaryButton("播放全部").Key("disc-play-all").OnClick(func() {
 					tracks := a.discoverSnapshot(a.discoverTab.Peek()).tracks
@@ -149,7 +154,7 @@ func (a *App) renderDiscoverPage() {
 		})
 	})
 
-	// 发现分类分段切换（猜你喜欢 / 热歌榜 / 新歌速递 / 音乐区）
+	// 发现分类分段切换（猜你喜欢 / 热歌榜 / 新歌速递 / 歌单 / 音乐区）
 	ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(12)).Children(func() {
 		deskSpringSegmented("disc-tab", discoverTabLabels, func() int {
 			return int(a.discoverTab.Get())
@@ -158,7 +163,18 @@ func (a *App) renderDiscoverPage() {
 		})
 		ui.Text(func() string {
 			a.discoverVer.Get()
-			st := a.discoverSnapshot(a.discoverTab.Get())
+			tab := a.discoverTab.Get()
+			if tab == DiscoverTabPlaylists {
+				pst := a.playlistSnapshot(a.playlistCat.Get())
+				if pst.loading && len(pst.items) > 0 {
+					return "正在换一批…"
+				}
+				if len(pst.items) > 0 {
+					return fmt.Sprintf("共 %d 张歌单", len(pst.items))
+				}
+				return ""
+			}
+			st := a.discoverSnapshot(tab)
 			if st.loading && len(st.tracks) > 0 {
 				return "正在换一批…"
 			}
@@ -167,6 +183,51 @@ func (a *App) renderDiscoverPage() {
 			}
 			return ""
 		}).Style(s.FontSize(12), s.FontFeatures("tnum"), s.TextColor(tokTextMuted), s.NoWrap(true))
+	})
+
+	// 「歌单」板块专属风格/场景分类胶囊
+	ui.Show(func() bool {
+		return a.discoverTab.Get() == DiscoverTabPlaylists
+	}, func() {
+		cats := bilibili.PlaylistCategories()
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
+			for _, cat := range cats {
+				cMeta := cat
+				isActive := func() bool { return a.playlistCat.Get() == cMeta.ID }
+				btn := ui.ButtonBase().Key("disc-pl-cat-"+string(cMeta.ID)).FocusRing(false).Style(
+					s.Padding(5, 13),
+					s.Radius(999),
+					s.Cursor(s.CursorPointer),
+					s.Dynamic(func() s.Attr {
+						if isActive() {
+							return s.Of(
+								s.Background(tokAccent),
+								s.TextColor(colorWhite),
+							)
+						}
+						return s.Of(
+							s.Background(tokSurfaceRaised),
+							s.TextColor(tokTextSecondary),
+							s.Hover(s.Background(tokHover)),
+						)
+					}),
+				).OnClick(func() {
+					a.SelectPlaylistCategory(cMeta.ID)
+				})
+				btn.Children(func() {
+					ui.Text(cMeta.Label).Style(
+						s.FontSize(12.5),
+						s.Dynamic(func() s.Attr {
+							if isActive() {
+								return s.FontWeight(s.Semibold)
+							}
+							return s.FontWeight(s.Medium)
+						}),
+						s.NoWrap(true),
+					)
+				})
+			}
+		})
 	})
 
 	cols := ui.NewMemo(func() int {
@@ -184,12 +245,37 @@ func (a *App) renderDiscoverPage() {
 	ts := a.newTrackSelector()
 	discoverItems := ui.NewMemoFunc(func() []indexedTrack {
 		a.discoverVer.Get()
-		st := a.discoverSnapshot(a.discoverTab.Get())
+		tab := a.discoverTab.Get()
+		if tab == DiscoverTabPlaylists {
+			return nil
+		}
+		st := a.discoverSnapshot(tab)
 		return indexTrackSlice(st.tracks)
+	}, slices.Equal)
+	playlistItems := ui.NewMemoFunc(func() []bilibili.PlaylistItem {
+		a.discoverVer.Get()
+		if a.discoverTab.Get() != DiscoverTabPlaylists {
+			return nil
+		}
+		return a.playlistSnapshot(a.playlistCat.Get()).items
 	}, slices.Equal)
 	discoverState := ui.NewMemo(func() string {
 		a.discoverVer.Get()
-		st := a.discoverSnapshot(a.discoverTab.Get())
+		tab := a.discoverTab.Get()
+		if tab == DiscoverTabPlaylists {
+			pst := a.playlistSnapshot(a.playlistCat.Get())
+			if len(pst.items) == 0 && pst.loading {
+				return "loading_playlists"
+			}
+			if len(pst.items) == 0 && pst.err != "" {
+				return "err:" + pst.err
+			}
+			if len(pst.items) == 0 && pst.loaded {
+				return "empty_playlists"
+			}
+			return "ready_playlists"
+		}
+		st := a.discoverSnapshot(tab)
 		if len(st.tracks) == 0 && st.loading {
 			return "loading"
 		}
@@ -205,6 +291,21 @@ func (a *App) renderDiscoverPage() {
 	ui.DynamicOn(discoverState.Get, func(st string) {
 		if st == "loading" {
 			loadingNotice("正在为你挑选音乐…", tokTextMuted, tokAccent)
+			return
+		}
+		if st == "loading_playlists" {
+			loadingNotice("正在为你筛选高口碑多 P 歌单…", tokTextMuted, tokAccent)
+			return
+		}
+		if st == "empty_playlists" {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(44, 24), s.Align(s.Center), s.Gap(12), deskCard16).Children(func() {
+				ui.Icon(iconPlaylist).Style(s.Width(32), s.Height(32), s.TextColor(tokTextMuted))
+				ui.Text("这一批暂未筛到合适的多 P 歌单").Style(s.FontSize(16), s.FontWeight(700), s.TextColor(tokText))
+				ui.Text("试试刷新换一批，或切换到其他风格分类看看").Style(s.FontSize(13), s.TextColor(tokTextMuted))
+				ui.PrimaryButton("换一批试试").Key("disc-pl-empty-refresh").OnClick(func() {
+					go a.RefreshDiscover()
+				})
+			})
 			return
 		}
 		if st == "no_seeds" {
@@ -228,6 +329,23 @@ func (a *App) renderDiscoverPage() {
 			return
 		}
 
+		if st == "ready_playlists" {
+			ui.Box().Style(
+				s.Width(s.Fill),
+				s.Dynamic(func() s.Attr {
+					return s.Columns(s.Repeat(cols.Get(), s.Fr(1)))
+				}),
+				s.Gap(16),
+			).Children(func() {
+				ui.For(playlistItems.Get, func(it bilibili.PlaylistItem) string {
+					return it.BVID
+				}, func(it bilibili.PlaylistItem) {
+					a.renderPlaylistCard(it)
+				})
+			})
+			return
+		}
+
 		// MySpotify 风格的自适应等宽卡片网格，左右边缘与搜索栏齐平
 		ui.Box().Style(
 			s.Width(s.Fill),
@@ -244,6 +362,100 @@ func (a *App) renderDiscoverPage() {
 				}, it.Index, ts)
 			})
 		})
+	})
+}
+
+func (a *App) renderPlaylistCard(item bilibili.PlaylistItem) {
+	cardAttrs := []s.Attr{
+		s.Width(s.Fill),
+		s.MinWidth(0),
+		s.Padding(10),
+		s.Gap(8),
+		s.Cursor(s.CursorPointer),
+		deskCard14,
+		trackCardIdleBorderStyle,
+	}
+	if !a.isHeadless {
+		cardAttrs = append(cardAttrs, s.Pressed(s.Scale(0.98)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 130 * time.Millisecond}}))
+	}
+
+	card := ui.Column().Key("plcard-"+item.BVID).Group().Style(cardAttrs...)
+	card.Children(func() {
+		ui.Box().Key("plcard-cov-"+item.BVID).Style(
+			s.Width(s.Fill),
+			s.Height(124),
+			s.Radius(10),
+			s.Overflow(s.Clip),
+			s.Background(tokSurfaceRaised),
+		).Children(func() {
+			renderFadeCover(
+				func() *ui.Bitmap { return a.coverBitmap(item.CoverURL) },
+				26,
+				func() s.Color { return tokTextMuted },
+			)
+			// 左上角轻盈收藏热度角标（仅收藏数达到 100 以上展示）
+			if item.Favorites >= 100 {
+				if favText := formatCompactCount(item.Favorites); favText != "" {
+					ui.Box().Style(
+						s.Position(s.Absolute),
+						s.Left(6),
+						s.Top(6),
+						s.Padding(2, 6),
+						s.Radius(5),
+						s.Background(s.Hex("#000000").Alpha(0.62)),
+					).PassThrough(true).Children(func() {
+						ui.Text(favText+"收藏").Style(s.FontSize(10), s.FontFeatures("tnum"), s.TextColor(colorWhite), s.NoWrap(true))
+					})
+				}
+			}
+			// 右下角醒目多 P 歌单徽标（与单曲时长角标明显区分）
+			ui.Row().Style(
+				s.Position(s.Absolute),
+				s.Right(6),
+				s.Bottom(6),
+				s.Padding(2.5, 7),
+				s.Radius(6),
+				s.Background(tokAccent),
+				s.Align(s.Center),
+				s.Gap(3),
+			).PassThrough(true).Children(func() {
+				ui.Icon(iconPlaylist).Style(s.Width(10), s.Height(10), s.TextColor(colorWhite))
+				ui.Textf("%dP", item.PageCount).Style(s.FontSize(10.5), s.FontWeight(700), s.FontFeatures("tnum"), s.TextColor(colorWhite), s.NoWrap(true))
+			})
+		})
+
+		ui.Text(item.Title).Style(
+			s.FontSize(13),
+			s.FontWeight(600),
+			s.TextColor(tokText),
+			s.MaxLines(2),
+			s.Height(36),
+		)
+
+		ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Text(item.Artist).Style(
+				s.FontSize(11.5),
+				s.TextColor(tokTextMuted),
+				s.SingleLine(true),
+				s.Grow(1),
+			)
+			playBtn := ui.ButtonBase().Key("plcard-play-"+item.BVID).Style(
+				trackMultiPStyle,
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond}, Colors: true}),
+			).FocusRing(false).Label("连播整张歌单").Tooltip("直接展开全部分 P 并开始连播")
+			playBtn.Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
+					ui.Icon(iconPlay).Style(s.Width(9), s.Height(9))
+					ui.Text("连播").Style(s.FontSize(11), s.FontWeight(700), s.NoWrap(true))
+				})
+			})
+			playBtn.OnClick(func() {
+				a.PlayMultiPPlaylist(item)
+			})
+		})
+	})
+	card.OnClick(func() {
+		a.OpenVideoDetail(item.BVID)
 	})
 }
 

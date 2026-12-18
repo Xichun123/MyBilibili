@@ -895,12 +895,16 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 	// 顶部标题与操作栏
 	ui.Dynamic(func() {
 		a.discoverVer.Get()
+		a.playlistCat.Get()
 		a.accountVer.Get()
 		a.roomVer.Get()
 		mp := a.mobilePalette()
 		tab := a.discoverTab.Get()
 		st := a.discoverSnapshot(tab)
 		tracks := st.tracks
+		if tab == DiscoverTabPlaylists {
+			tracks = nil
+		}
 		a.dataMu.RLock()
 		user := a.user
 		a.dataMu.RUnlock()
@@ -993,11 +997,33 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 		})
 	})
 
-	// 发现分类分段切换（猜你喜欢 / 热歌榜 / 新歌速递 / 音乐区）
-	mobSegmentedControl("mob-disc-tab", discoverTabLabels, func() int {
+	// 发现分类分段切换（推荐 / 热歌 / 新歌 / 歌单 / 音乐区）
+	mobSegmentedControl("mob-disc-tab", mobileDiscoverTabLabels, func() int {
 		return int(a.discoverTab.Get())
 	}, a.mobilePalette, func(idx int) {
 		a.SelectDiscoverTab(DiscoverTab(idx))
+	})
+
+	// 「歌单」板块专属风格/场景分类胶囊（自动换行展示全部 7 个分类，免横滑一步直达）
+	ui.Show(func() bool {
+		return a.discoverTab.Get() == DiscoverTabPlaylists
+	}, func() {
+		cats := bilibili.PlaylistCategories()
+		ui.Dynamic(func() {
+			mp := a.mobilePalette()
+			curCat := a.playlistCat.Get()
+			ui.Row().Key("mob-pl-cats").Style(style.Width(style.Fill), style.Wrap(true), style.Align(style.Center), style.Gap(8)).Children(func() {
+				for _, cat := range cats {
+					cMeta := cat
+					mobChip(cMeta.Label, curCat == cMeta.ID, mp).Key("mob-pl-cat-"+string(cMeta.ID)).OnClick(func() {
+						if runtime.GOOS == "android" || runtime.GOOS == "ios" {
+							mygo.Haptics.Selection()
+						}
+						a.SelectPlaylistCategory(cMeta.ID)
+					})
+				}
+			})
+		})
 	})
 
 	ui.Dynamic(func() {
@@ -1038,6 +1064,37 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 		mp := a.mobilePalette()
 		dims := gridDims.Get()
 		tab := a.discoverTab.Get()
+
+		if tab == DiscoverTabPlaylists {
+			pst := a.playlistSnapshot(a.playlistCat.Get())
+			if pst.loading && len(pst.items) == 0 {
+				mobEmptyState(iconRefresh, "正在筛选多 P 歌单", "马上为你呈现高口碑音乐歌单…", "", "", nil, mp)
+				return
+			}
+			if pst.err != "" && len(pst.items) == 0 {
+				mobEmptyState(iconRefresh, "加载失败", pst.err, "重试", "mob-disc-retry", func() {
+					go a.RefreshDiscover()
+				}, mp)
+				return
+			}
+			if pst.loaded && len(pst.items) == 0 {
+				mobEmptyState(iconPlaylist, "暂未筛到合适歌单", "试试换一批，或切换其他风格分类。", "换一批", "mob-pl-retry", func() {
+					go a.RefreshDiscover()
+				}, mp)
+				return
+			}
+			ui.Box().Style(
+				style.Width(style.Fill),
+				style.Columns(style.Repeat(dims.cols, style.Fr(1))),
+				style.Gap(10),
+			).Children(func() {
+				for _, item := range pst.items {
+					a.renderMobilePlaylistCard(mp, item, dims.coverH)
+				}
+			})
+			return
+		}
+
 		st := a.discoverSnapshot(tab)
 		tracks := st.tracks
 
@@ -1067,6 +1124,90 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 				a.renderMobileTrackCard(mp, tr, tracks, i, dims.coverH)
 			}
 		})
+	})
+}
+
+func (a *App) renderMobilePlaylistCard(mp mobilePalette, item bilibili.PlaylistItem, coverH float32) {
+	getBmp := func() *ui.Bitmap {
+		a.coverVer.Get()
+		bmp, _ := a.getCover(item.CoverURL)
+		return bmp
+	}
+
+	// 严格遵循移动端滚动性能红线：不给整卡或封面外层叠加 Overflow(Clip)+Radius，
+	// 封面圆角直接透传至图片原生着色器，信息区单独绘制下圆角 Surface 底色。
+	attrs := []style.Attr{
+		style.Width(style.Fill),
+		style.MinWidth(0),
+		style.Cursor(style.CursorPointer),
+	}
+	if !a.isHeadless {
+		attrs = append(attrs,
+			style.Pressed(style.Scale(0.97)),
+			ui.Animate(&ui.Transition{Animation: ui.Snappy, Pose: true}),
+		)
+	}
+
+	subText := item.Artist
+	if item.Favorites >= 100 {
+		if favText := formatCompactCount(item.Favorites); favText != "" {
+			if subText != "" {
+				subText = subText + " · " + favText + "收藏"
+			} else {
+				subText = favText + "收藏"
+			}
+		}
+	}
+
+	card := ui.Column().Key("mplcard-"+item.BVID).
+		Style(attrs...).
+		Role(ui.RoleButton).Label(item.Title)
+	card.Children(func() {
+		ui.Box().Key("mplcard-cov-"+item.BVID).Style(
+			style.Width(style.Fill),
+			style.Height(coverH),
+		).Children(func() {
+			renderFadeCoverWithPlaceholder(
+				getBmp,
+				26,
+				func() style.Color { return mp.TextMuted },
+				func() style.Color { return mp.SurfaceRaised },
+				style.Radius(12, 12, 0, 0),
+			)
+			ui.Row().Style(
+				style.Position(style.Absolute),
+				style.Right(6),
+				style.Bottom(6),
+				style.Padding(2.5, 7),
+				style.Radius(6),
+				style.Background(mp.Accent),
+				style.Align(style.Center),
+				style.Gap(3),
+			).Children(func() {
+				ui.Icon(iconPlaylist).Style(style.Width(9.5), style.Height(9.5), style.TextColor(colorWhite))
+				ui.Textf("%dP", item.PageCount).Style(style.FontSize(10), style.FontWeight(700), style.FontFeatures("tnum"), style.TextColor(colorWhite), style.NoWrap(true))
+			})
+		})
+
+		ui.Column().Style(
+			style.Width(style.Fill),
+			style.Grow(1),
+			style.Padding(8, 10, 10, 10),
+			style.Gap(4),
+			style.Background(mp.Surface),
+			style.Radius(0, 0, 12, 12),
+		).Children(func() {
+			ui.Text(item.Title).Style(
+				style.FontSize(13),
+				style.FontWeight(600),
+				style.TextColor(mp.Text),
+				style.MaxLines(2),
+			)
+			ui.Text(subText).Style(style.FontSize(11.5), style.TextColor(mp.TextSub), style.SingleLine(true))
+		})
+	})
+	card.OnClick(func() {
+		a.OpenVideoDetail(item.BVID)
 	})
 }
 

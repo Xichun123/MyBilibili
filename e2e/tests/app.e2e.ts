@@ -34,6 +34,18 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
   await expect(screen.getByRole('button', '播放全部')).toBeVisible({ timeout: 10_000 });
   await snap(app, '01-discover-dark');
 
+  // 1.5 切换到「歌单」板块，验证真实 B 站多 P 歌单加载、「学习」分类切换与点击展开多 P 详情页
+  await screen.getByRole('button', '歌单').tap();
+  await expect(screen.getByRole('button', '学习')).toBeVisible({ timeout: 5_000 });
+  await expect(screen.getByRole('button', '连播整张歌单').first()).toBeVisible({ timeout: 15_000 });
+  await snap(app, '01b-playlists-featured-dark');
+  await screen.getByRole('button', '学习').tap();
+  await expect(screen.getByRole('button', '连播整张歌单').first()).toBeVisible({ timeout: 15_000 });
+  await snap(app, '01c-playlists-study-dark');
+  // 切回热歌榜，确保后续流程发现页处于默认热歌单曲流
+  await screen.getByRole('button', '热歌榜').tap();
+  await expect(screen.getByRole('button', '播放全部')).toBeVisible({ timeout: 10_000 });
+
   // 2. 进入搜索页并逐字输入含 l/m/空格 的真实关键词，验证不与全局单键快捷键冲突
   await screen.getByRole('button', '搜索').tap();
   const searchBox = screen.getByRole('textbox', /搜歌名/);
@@ -126,6 +138,12 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
   await expect(screen.getByRole('button', '播放全部')).toBeVisible({ timeout: 5_000 });
   await expect(screen.getByRole('button', '直达 / 搜索')).toBeVisible({ timeout: 5_000 });
   await snap(app, '07-discover-light');
+
+  // 浅色主题下再核对一次歌单推荐页（含「学习」分类已缓存秒开）
+  await screen.getByRole('button', '歌单').tap();
+  await expect(screen.getByRole('button', '连播整张歌单').first()).toBeVisible({ timeout: 10_000 });
+  await snap(app, '07b-playlists-light');
+  await screen.getByRole('button', '热歌榜').tap();
 
   // 6. 切换到「B 站收藏与合集」并验证所有可见时长（含超过 10 小时的多 P 合集）严格单行不折行
   await screen.getByRole('button', 'B 站收藏与合集').tap();
