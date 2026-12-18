@@ -64,7 +64,7 @@ func TestSearchInputAllowsShortcutKeysWithoutHijack(t *testing.T) {
 	tt.Frame()
 
 	// 1. 聚焦搜索栏后，全局单键快捷键必须卸载（textInputFocused=true），输入 l/m/[/]/空格 均不触发快捷键
-	if err := tt.Click("搜歌名、歌手、翻唱、现场 Live，或粘贴 BV 号…"); err != nil {
+	if err := tt.Click("搜歌名、歌手、歌单、现场 Live，或粘贴 BV 号…"); err != nil {
 		t.Fatalf("click search field: %v", err)
 	}
 	if !a.textInputFocused.Peek() {

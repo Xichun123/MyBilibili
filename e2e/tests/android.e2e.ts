@@ -39,20 +39,47 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
     await screen.getByRole('button', '深色主题').tap();
     await screen.getByText('发现').last().tap();
 
-    // 1. 发现页（深色主题）
+    // 1. 发现页（深色主题）+ 多 P 歌单推荐板块真机验证
     await expect(screen.getByText('发现音乐').first()).toBeVisible({ timeout: 15_000 });
     await snap(app, '01-discover-dark');
 
-    // 2. 搜索页（空态 + 输入关键词搜索 + 结果页与本地搜索历史）
+    await screen.getByRole('button', '歌单').tap();
+    await expect(screen.getByRole('button', '学习')).toBeVisible({ timeout: 5_000 });
+    await expect(screen.getByText('正在筛选多 P 歌单')).toBeHidden({ timeout: 20_000 });
+    await expect(screen.getByRole('button', /合集|歌单|精选|神仙|分[pP]/).first()).toBeVisible({ timeout: 10_000 });
+    await snap(app, '01b-discover-playlists-dark');
+    await screen.getByRole('button', '学习').tap();
+    await expect(screen.getByText('正在筛选多 P 歌单')).toBeHidden({ timeout: 20_000 });
+    await snap(app, '01c-discover-playlists-study-dark');
+    await screen.getByRole('button', '热歌').tap();
+    await expect(screen.getByRole('button', '播放全部')).toBeVisible({ timeout: 15_000 });
+
+    // 2. 搜索页（空态 + 单曲搜索 + 独立「歌单」模式多 P 歌单搜索 + 切回单曲）
     await screen.getByText('搜索').last().tap();
     const searchInput = screen.getByRole('textbox').first();
     await expect(searchInput).toBeVisible({ timeout: 8_000 });
     await snap(app, '02-search-empty');
 
-    await searchInput.pressSequentially('Jay Chou live');
+    await searchInput.pressSequentially('Beyond');
     await screen.getByRole('button', '搜索').first().tap();
     await expect(screen.getByRole('button', '离线下载').first()).toBeVisible({ timeout: 15_000 });
     await snap(app, '03-search-results');
+
+    await screen.getByRole('button', '歌单').tap();
+    await expect(screen.getByText(/歌单结果 · \d+ 个/)).toBeVisible({ timeout: 25_000 });
+    await expect(screen.getByRole('button', /Beyond/i).first()).toBeVisible({ timeout: 10_000 });
+    await snap(app, '03b-search-playlists-dark');
+    await screen.scrollTo('bottom');
+    const loadMorePlaylists = screen.getByRole('button', '加载更多歌单');
+    if (await loadMorePlaylists.isVisible()) {
+      await loadMorePlaylists.tap();
+      await expect(screen.getByText('正在筛选更多歌单…')).toBeHidden({ timeout: 25_000 });
+      await screen.scrollTo('bottom');
+      await snap(app, '03c-search-playlists-more-dark');
+    }
+    await screen.scrollTo('top');
+    await screen.getByRole('button', '单曲').tap();
+    await expect(screen.getByRole('button', '离线下载').first()).toBeVisible({ timeout: 10_000 });
 
     // 3. 音乐库各单行横向胶囊子标签
     await screen.getByText('曲库').last().tap();

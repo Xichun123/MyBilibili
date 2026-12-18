@@ -478,9 +478,15 @@ func parseColonDuration(raw string) int {
 
 // SearchVideos 按关键词搜索 B 站视频（默认按相关性，支持翻页）。
 func (c *Client) SearchVideos(ctx context.Context, keyword string, page int) ([]Track, error) {
+	tracks, _, err := c.SearchVideosPage(ctx, keyword, page)
+	return tracks, err
+}
+
+// SearchVideosPage 按关键词分页搜索 B 站视频，严格依据 B 站返回的 numPages 判断是否还有下一页。
+func (c *Client) SearchVideosPage(ctx context.Context, keyword string, page int) ([]Track, bool, error) {
 	keyword = strings.TrimSpace(keyword)
 	if keyword == "" {
-		return nil, nil
+		return nil, false, nil
 	}
 	if page <= 0 {
 		page = 1
@@ -493,6 +499,7 @@ func (c *Client) SearchVideos(ctx context.Context, keyword string, page int) ([]
 		Message string `json:"message"`
 		Data    struct {
 			VVoucher string `json:"v_voucher"`
+			NumPages int    `json:"numPages"`
 			Result   []struct {
 				BVID     string `json:"bvid"`
 				AID      int64  `json:"aid"`
@@ -561,13 +568,13 @@ func (c *Client) SearchVideos(ctx context.Context, keyword string, page int) ([]
 		}
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if resp.Code != 0 {
-		return nil, fmt.Errorf("bilibili: search failed (code=%d %s)", resp.Code, resp.Message)
+		return nil, false, fmt.Errorf("bilibili: search failed (code=%d %s)", resp.Code, resp.Message)
 	}
 	if resp.Data.VVoucher != "" && len(resp.Data.Result) == 0 {
-		return nil, fmt.Errorf("%w: search returned v_voucher", ErrRiskControl)
+		return nil, false, fmt.Errorf("%w: search returned v_voucher", ErrRiskControl)
 	}
 
 	tracks := make([]Track, 0, len(resp.Data.Result))
@@ -592,7 +599,8 @@ func (c *Client) SearchVideos(ctx context.Context, keyword string, page int) ([]
 			Source:     "搜索",
 		})
 	}
-	return tracks, nil
+	hasMore := resp.Data.NumPages > 0 && page < resp.Data.NumPages
+	return tracks, hasMore, nil
 }
 
 // PageCount 轻量查询指定 BV 号的分 P 数量（走公开 pagelist 接口并按 BV 内存缓存）。

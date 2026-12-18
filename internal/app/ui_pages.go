@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -388,10 +389,11 @@ func (a *App) renderPlaylistCard(item bilibili.PlaylistItem) {
 			s.Overflow(s.Clip),
 			s.Background(tokSurfaceRaised),
 		).Children(func() {
-			renderFadeCover(
-				func() *ui.Bitmap { return a.coverBitmap(item.CoverURL) },
+			a.renderFixedCover(
+				item.CoverURL,
 				26,
 				func() s.Color { return tokTextMuted },
+				nil,
 			)
 			// 左上角轻盈收藏热度角标（仅收藏数达到 100 以上展示）
 			if item.Favorites >= 100 {
@@ -456,6 +458,9 @@ func (a *App) renderPlaylistCard(item bilibili.PlaylistItem) {
 	})
 	card.OnClick(func() {
 		a.OpenVideoDetail(item.BVID)
+	})
+	card.ContextMenu(func(m *ui.Menu) {
+		a.buildPlaylistCardContextMenu(m, item)
 	})
 }
 
@@ -535,10 +540,11 @@ func (a *App) renderTrackCard(tr bilibili.Track, getList func() []bilibili.Track
 			s.Overflow(s.Clip),
 			s.Background(tokSurfaceRaised),
 		).Children(func() {
-			renderFadeCover(
-				func() *ui.Bitmap { return a.coverBitmap(tr.CoverURL) },
+			a.renderFixedCover(
+				tr.CoverURL,
 				26,
 				func() s.Color { return tokTextMuted },
+				nil,
 			)
 			// 右下角纯时长角标（无时长字段的新歌条目自动隐藏，避免展示 00:00）
 			if tr.Duration > 0 {
@@ -624,14 +630,26 @@ func (a *App) renderTrackCard(tr bilibili.Track, getList func() []bilibili.Track
 			a.player.PlayQueue(list, idx)
 		}
 	})
+	card.ContextMenu(func(m *ui.Menu) {
+		a.buildTrackContextMenu(m, tr, trackMenuOptions{
+			onPlay: func() {
+				list := getList()
+				if idx < len(list) {
+					a.player.PlayQueue(list, idx)
+				}
+			},
+			queueIndex: -1,
+		})
+	})
 }
 
 func (a *App) renderSearchPage() {
+	c := ui.Current()
 	ui.Text("搜索").Style(pageHeadingStyle)
 
 	ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 		sf := a.bindTextInput(ui.SearchField(a.searchInput).
-			Placeholder("搜歌名、歌手、翻唱、现场 Live，或粘贴 BV 号…").
+			Placeholder("搜歌名、歌手、歌单、现场 Live，或粘贴 BV 号…").
 			OnSubmit(func() {
 				a.RunSearch(a.searchInput.Peek())
 			}))
@@ -639,6 +657,35 @@ func (a *App) renderSearchPage() {
 		ui.PrimaryButton("搜索").Key("main-search-go").OnClick(func() {
 			a.RunSearch(a.searchInput.Peek())
 		})
+	})
+
+	// 单曲 / 歌单检索维度切换栏 + 结果概览
+	ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(12), s.Wrap(true)).Children(func() {
+		deskSpringSegmented("search-mode", searchModeLabels, func() int {
+			return int(a.searchMode.Get())
+		}, a.palette, false, func(idx int) {
+			a.SelectSearchMode(SearchMode(idx))
+		}).Style(s.Width(176))
+
+		ui.Text(func() string {
+			a.searchVer.Get()
+			mode := a.searchMode.Get()
+			a.dataMu.RLock()
+			defer a.dataMu.RUnlock()
+			if mode == SearchModePlaylists {
+				if a.searchPlaylistLoading {
+					return "正在筛选 B 站真实多 P 歌单…"
+				}
+				if a.searchPlaylistLoaded && len(a.searchPlaylists) > 0 {
+					return fmt.Sprintf("找到 %d 个多 P 歌单 · 点卡片看全部曲目或直接连播", len(a.searchPlaylists))
+				}
+				return "仅筛选 B 站真实多 P 歌单（≥ 3P）"
+			}
+			if !a.searchLoading && len(a.searchResults) > 0 {
+				return fmt.Sprintf("共 %d 条结果", len(a.searchResults))
+			}
+			return ""
+		}).Style(s.FontSize(12), s.TextColor(tokTextMuted), s.SingleLine(true))
 	})
 
 	// 本地最近搜索历史
@@ -681,20 +728,59 @@ func (a *App) renderSearchPage() {
 		})
 	})
 
+	cols := ui.NewMemo(func() int {
+		w := c.Size().Get().Width
+		switch {
+		case w > 0 && w < 1050:
+			return 3
+		case w >= 1480:
+			return 5
+		default:
+			return 4
+		}
+	})
+
+	searchPlaylistItems := ui.NewMemoFunc(func() []bilibili.PlaylistItem {
+		a.searchVer.Get()
+		if a.searchMode.Get() != SearchModePlaylists {
+			return nil
+		}
+		a.dataMu.RLock()
+		res := append([]bilibili.PlaylistItem(nil), a.searchPlaylists...)
+		a.dataMu.RUnlock()
+		return res
+	}, slices.Equal)
+
 	searchStatus := ui.NewMemo(func() string {
 		a.searchVer.Get()
+		mode := a.searchMode.Get()
 		a.dataMu.RLock()
-		loading := a.searchLoading
-		errMsg := a.searchErr
-		n := len(a.searchResults)
-		a.dataMu.RUnlock()
-		if loading {
+		defer a.dataMu.RUnlock()
+		if mode == SearchModePlaylists {
+			if a.searchPlaylistLoading {
+				return "loading_playlists"
+			}
+			if a.searchPlaylistErr != "" {
+				return "err_playlists:" + a.searchPlaylistErr
+			}
+			if a.searchPlaylistLoaded && len(a.searchPlaylists) == 0 {
+				return "empty_playlists_searched:" + a.searchPlaylistQuery
+			}
+			if len(a.searchPlaylists) == 0 {
+				return "empty_playlists"
+			}
+			return "ready_playlists"
+		}
+		if a.searchLoading {
 			return "loading"
 		}
-		if errMsg != "" {
-			return "err:" + errMsg
+		if a.searchErr != "" {
+			return "err:" + a.searchErr
 		}
-		if n == 0 {
+		if a.searchTracksLoaded && len(a.searchResults) == 0 {
+			return "empty_searched:" + a.searchTracksQuery
+		}
+		if len(a.searchResults) == 0 {
 			return "empty"
 		}
 		return "ready"
@@ -704,8 +790,72 @@ func (a *App) renderSearchPage() {
 		switch {
 		case st == "loading":
 			loadingNotice("正在搜索 B 站曲库…", tokTextMuted, tokAccent)
-		case len(st) > 4 && st[:4] == "err:":
-			ui.Text(st[4:]).Style(s.FontSize(14), s.TextColor(tokDanger))
+		case st == "loading_playlists":
+			loadingNotice("正在筛选 B 站多 P 歌单…", tokTextMuted, tokAccent)
+		case strings.HasPrefix(st, "err_playlists:"):
+			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 0), s.Gap(10), s.Align(s.Start)).Children(func() {
+				ui.Text(strings.TrimPrefix(st, "err_playlists:")).Style(s.FontSize(14), s.TextColor(tokDanger))
+				ui.PrimaryButton("重新搜索").Key("search-pl-retry").OnClick(func() {
+					a.RunSearch(a.searchInput.Peek())
+				})
+			})
+		case strings.HasPrefix(st, "err:"):
+			ui.Text(strings.TrimPrefix(st, "err:")).Style(s.FontSize(14), s.TextColor(tokDanger))
+		case st == "empty_playlists":
+			ui.Text("输入歌手、曲风或场景，单独筛选 B 站多 P 歌单（如“王力宏”“粤语”“学习”）").Style(s.FontSize(14), s.TextColor(tokTextMuted))
+		case strings.HasPrefix(st, "empty_playlists_searched:"):
+			kw := strings.TrimPrefix(st, "empty_playlists_searched:")
+			ui.Column().Style(s.Width(s.Fill), s.Padding(44, 24), s.Align(s.Center), s.Gap(12), deskCard16).Children(func() {
+				ui.Icon(iconPlaylist).Style(s.Width(32), s.Height(32), s.TextColor(tokTextMuted))
+				ui.Textf("未找到与「%s」相关的多 P 歌单", kw).Style(s.FontSize(16), s.FontWeight(700), s.TextColor(tokText))
+				ui.Text("试试更简短的歌手名或风格词，或切到「单曲」查看全部视频").Style(s.FontSize(13), s.TextColor(tokTextMuted))
+				ui.PrimaryButton("切到单曲搜索").Key("search-pl-goto-tracks").OnClick(func() {
+					a.SelectSearchMode(SearchModeTracks)
+				})
+			})
+		case st == "ready_playlists":
+			ui.Box().Style(
+				s.Width(s.Fill),
+				s.Dynamic(func() s.Attr {
+					return s.Columns(s.Repeat(cols.Get(), s.Fr(1)))
+				}),
+				s.Gap(16),
+			).Children(func() {
+				ui.For(searchPlaylistItems.Get, func(it bilibili.PlaylistItem) string {
+					return it.BVID
+				}, func(it bilibili.PlaylistItem) {
+					a.renderPlaylistCard(it)
+				})
+			})
+			ui.Dynamic(func() {
+				a.searchVer.Get()
+				a.dataMu.RLock()
+				hasMore := a.searchPlaylistHasMore
+				loadingMore := a.searchPlaylistLoadingMore
+				page := a.searchPlaylistPage
+				a.dataMu.RUnlock()
+				if hasMore {
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(10, 0, 4, 0)).Children(func() {
+						lbl := "加载更多歌单"
+						if loadingMore {
+							lbl = "正在筛选更多歌单…"
+						}
+						btn := ui.Button(lbl).Key("search-pl-more").OnClick(func() {
+							a.LoadMoreSearch()
+						})
+						if loadingMore {
+							btn.Disabled(true)
+						}
+					})
+				} else if page > 1 {
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(10, 0, 4, 0)).Children(func() {
+						ui.Text("已加载全部相关歌单").Style(s.FontSize(12), s.TextColor(tokTextMuted))
+					})
+				}
+			})
+		case strings.HasPrefix(st, "empty_searched:"):
+			kw := strings.TrimPrefix(st, "empty_searched:")
+			ui.Textf("未找到与「%s」相关的视频，换个关键词试试", kw).Style(s.FontSize(14), s.TextColor(tokTextMuted))
 		case st == "empty":
 			ui.Text("输入歌名、歌手或 B 站视频链接开始搜索").Style(s.FontSize(14), s.TextColor(tokTextMuted))
 		default:
@@ -716,6 +866,32 @@ func (a *App) renderSearchPage() {
 				a.dataMu.RUnlock()
 				return res
 			}), "")
+			ui.Dynamic(func() {
+				a.searchVer.Get()
+				a.dataMu.RLock()
+				hasMore := a.searchHasMore
+				loadingMore := a.searchLoadingMore
+				page := a.searchPage
+				a.dataMu.RUnlock()
+				if hasMore {
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(10, 0, 4, 0)).Children(func() {
+						lbl := "加载更多"
+						if loadingMore {
+							lbl = "正在加载…"
+						}
+						btn := ui.Button(lbl).Key("search-tr-more").OnClick(func() {
+							a.LoadMoreSearch()
+						})
+						if loadingMore {
+							btn.Disabled(true)
+						}
+					})
+				} else if page > 1 {
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(10, 0, 4, 0)).Children(func() {
+						ui.Text("已显示全部结果").Style(s.FontSize(12), s.TextColor(tokTextMuted))
+					})
+				}
+			})
 		}
 	})
 }
@@ -805,10 +981,11 @@ func (a *App) renderDownloadsPage() {
 					a.renderTrackIndexCell(i, isCurrent, isPlaying)
 
 					ui.Box().Key(fmt.Sprintf("dl-cov-%d-%s", i, tr.Key())).Style(trackCoverBoxStyle).Children(func() {
-						renderFadeCover(
-							func() *ui.Bitmap { return a.coverBitmap(tr.CoverURL) },
+						a.renderFixedCover(
+							tr.CoverURL,
 							13,
 							func() s.Color { return tokTextMuted },
+							nil,
 						)
 					})
 
@@ -860,6 +1037,22 @@ func (a *App) renderDownloadsPage() {
 						a.player.PlayQueue(tracks, i)
 					}
 				})
+				row.ContextMenu(func(m *ui.Menu) {
+					a.buildTrackContextMenu(m, tr, trackMenuOptions{
+						onPlay: func() {
+							items := pinnedItems.Peek()
+							tracks := make([]bilibili.Track, len(items))
+							for idx, item := range items {
+								tracks[idx] = item.Track
+							}
+							if i < len(tracks) {
+								a.player.PlayQueue(tracks, i)
+							}
+						},
+						queueIndex:  -1,
+						inDownloads: true,
+					})
+				})
 			})
 		})
 	})
@@ -876,7 +1069,7 @@ func (a *App) renderTrackCollectionPage(getTitle, getSubtitle func() string, get
 		})
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			ui.Show(hasTracks.Get, func() {
-				ui.PrimaryButton("播放全部").Key("col-play-all-" + getTitle()).OnClick(func() {
+				ui.PrimaryButton("播放全部").Key("col-play-all-" + playlistID).OnClick(func() {
 					tracks := extractTracks(items.Peek())
 					if len(tracks) > 0 {
 						a.player.PlayQueue(tracks, 0)
@@ -1204,10 +1397,11 @@ func (a *App) renderTrackList(items *ui.Memo[[]indexedTrack], localPlaylistID st
 				a.renderTrackIndexCell(i, isCurrent, isPlaying)
 
 				ui.Box().Key(fmt.Sprintf("tr-cov-%d-%s", i, tr.Key())).Style(trackCoverBoxStyle).Children(func() {
-					renderFadeCover(
-						func() *ui.Bitmap { return a.coverBitmap(tr.CoverURL) },
+					a.renderFixedCover(
+						tr.CoverURL,
 						13,
 						func() s.Color { return tokTextMuted },
+						nil,
 					)
 				})
 
@@ -1296,6 +1490,19 @@ func (a *App) renderTrackList(items *ui.Memo[[]indexedTrack], localPlaylistID st
 				if i < len(tracks) {
 					a.player.PlayQueue(tracks, i)
 				}
+			})
+			row.ContextMenu(func(m *ui.Menu) {
+				a.buildTrackContextMenu(m, tr, trackMenuOptions{
+					onPlay: func() {
+						tracks := extractTracks(items.Peek())
+						if i < len(tracks) {
+							a.player.PlayQueue(tracks, i)
+						}
+					},
+					localPlaylistID: localPlaylistID,
+					queueIndex:      -1,
+					hideDetailNav:   !showMultiPBadge,
+				})
 			})
 		})
 	})

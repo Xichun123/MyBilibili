@@ -18,7 +18,8 @@
 - **暂不做**：动态音量均衡、空降助手（用户明确跳过）。
 - **「一起听」边界**：需同时兼容二人局与多人小房间（默认上限 16 人，支持自由共控 / 房主主控、房主转让与退房顺延）；**暂不做语音连麦、快捷表情与文字弹幕**。
 - **更新策略**：更新弹窗**禁止点击空白遮罩关闭**，仅由弹窗按钮关闭；Android 端采用应用内 Ed25519 验签增量更新（`bsdiff + DEFLATE` 二进制差分合包，失败自动回退完整 APK）并通过原生 `PackageInstaller` 拉起安装，未发签名清单时平滑降级浏览器下载。
-- **发现与搜索**：发现页含 5 个分段（猜你喜欢 / 热歌榜 / 新歌速递 / 歌单 / 音乐区；移动端精简为 推荐 / 热歌 / 新歌 / 歌单 / 音乐区）；热歌榜主源为 B 站官方「全站音乐榜」周榜；「歌单」板块聚焦 B 站真实多 P 歌单视频（自动过滤单曲循环与不分 P 串烧，校验 `≥ 5P`，含精选/华语/欧美/日语·ACG/纯音乐/粤语/学习 7 个分类）；搜索页不设写死热词，仅保留本地最近搜索。
+- **发现与搜索**：发现页含 5 个分段（猜你喜欢 / 热歌榜 / 新歌速递 / 歌单 / 音乐区；移动端精简为 推荐 / 热歌 / 新歌 / 歌单 / 音乐区）；热歌榜主源为 B 站官方「全站音乐榜」周榜；「歌单」板块聚焦 B 站真实多 P 歌单视频（过滤单曲循环与不分 P 串烧，校验 `≥ 5P`，含精选/华语/欧美/日语·ACG/纯音乐/粤语/学习 7 分类）。搜索页提供「单曲 / 歌单」双维度筛选（「歌单」模式检索真实多 P 歌单 `≥ 3P`、剥离通用词并过滤无关跨主题噪声，切换维度自动补查并缓存复用），不设写死热词，仅保留本地最近搜索。
+- **桌面端右键菜单**：桌面端曲目列表行（我喜欢的音乐、搜索、本地歌单、B 站收藏、视频分 P 详情、最近播放）、离线下载行、发现/搜索卡片、待播队列抽屉行与侧边栏本地歌单均挂载 MyGo 原生 `ContextMenu`（按需动态构建、零常驻信号订阅），覆盖立即播放、下一首播放、看原视频/MV、喜欢/取消喜欢、一级子菜单直加歌单、移除、离线下载/删缓存、查看全部分集、复制链接与浏览器打开。
 - **默认体验与隐私**：原视频（MV）剧场与全屏模式默认隐藏叠加歌词（按 `L` 或按钮可临时开启）；WebDAV 同步绝不上传 B 站登录态与密码，「一起听」本机昵称配置亦仅存本机。
 - **「一起听」服务与加入体验**：固定直连官方房间中继（`https://comusic.ixichun.com`），不提供自定义房间服务器配置；支持 `mybilibili://room/<CODE>` 协议唤醒、官网邀请直达页（`https://mybilibili.ixichun.com/join/<CODE>`）、搜索框粘贴邀请链接/口令直达、打开弹窗时单次剪贴板识别一键加入与「粘贴并加入」。
 
@@ -29,7 +30,7 @@
 - **多端发版**：GitHub Actions 产出 macOS（含签名更新清单与增量包）、Windows（`-tags=mygo_nowebview`）、Linux 与正式签名 Android arm64 APK/AAB（同步由 `cmd/apkdelta` 生成近 3 个版本的 `.delta` 增量补丁与签名 `update-android-arm64.json`）。
 
 ### 易重蹈的高成本工程约束
-- **Android 滚动性能红线**：禁止在移动端滚动卡片、封面、缩略图、迷你播放条与头像外层包裹 `style.Overflow(style.Clip)` + `style.Radius(...)`（越界拉伸缩放矩阵下会触发每帧 CPU 裁剪蒙版掉至 5–7 FPS）；禁止叠加多层全屏底色或给滚动卡片加高斯 `BoxShadow`，封面圆角一律透传至图片原生着色器（`renderFadeCoverWithPlaceholder`）。
+- **Android 滚动性能红线**：禁止在移动端滚动卡片、封面、缩略图、迷你播放条与头像外层包裹 `style.Overflow(style.Clip)` + `style.Radius(...)`（越界拉伸缩放矩阵下会触发每帧 CPU 裁剪蒙版掉至 5–7 FPS）；禁止叠加多层全屏底色或给滚动卡片加高斯 `BoxShadow`，封面圆角一律透传至图片原生着色器（`renderFadeCoverWithPlaceholder` / `renderFixedCover`）。长列表分页必须用 `ui.DynamicOn` + `ui.For` 增量追加，配合临近底部自动预取（`TrackScroll`）与加载中骨架卡片缓冲高度（规避 MyGo `touch.go` 底部 `overscrollStretch` 回弹期续滑锁死）；固定 URL 列表封面走终态锁定 `renderFixedCover` 脱离全局 `coverVer` 广播，缩略图拉取走 4 并发 `coverSem` 与 40ms 合并刷新，柔焦背景 `blurCoverBackdrop` 仅在全屏播放页按需后台计算。
 - **MyGo 框架实测避坑**：
   - 移动端 `ScrollView` 不可直接挂 `PullToRefresh`（会跳过 `0.25x` 越界阻尼），发现页须保留外层自定义 `DragAxis(Vertical)` 下拉容器。
   - `mobile.Switch` 不会触发 `OnChange`，移动端持久化开关一律使用 `mobSwitch` 接管 `OnClick`。
@@ -43,11 +44,19 @@
 
 ## 进展与验证
 
-### 活跃工作线：发现页多 P 歌单推荐板块（已完成双端构建验收并随正式版发布）
-- **实现模块**：`internal/bilibili/playlists.go`（7 分类多 P 歌单检索、标题去噪、分类相关性过滤与 `≥ 5P` 并发校验）、`internal/app/discover.go`（独立分类缓存、翻页换一批与整单快捷连播）、`internal/app/ui_pages.go`（桌面 5 分段、7 分类胶囊与多 P 卡片）、`internal/app/ui_mobile.go`（移动精简 5 分段、2 行换行分类胶囊与无裁剪圆角卡片）及 `e2e/tests/app.e2e.ts` 回归用例。
+### 已发布工作线：搜索页单独搜歌单、分页续载优化与桌面端原生右键菜单
+- **实现模块**：
+  - 搜歌单：`internal/bilibili/playlists.go` 与 `client.go`（`SearchPlaylistsPage` / `SearchVideosPage`，单页全量校验全部 24 条候选、严格依据 B 站 `numPages` 判定 `hasMore`、剥离通用词与跨主题去噪）、`internal/app/app.go`（`SearchMode`、独立分页缓存、`LoadMoreSearch` 跨页去重，以及 `coverSem` 4 并发缩略图限流、`ensureCoverBackdrop` 按需延迟柔焦、40ms `coverVer` 合并刷新与 `renderFixedCover` 终态脱钩）、`internal/app/ui_pages.go` 与 `internal/app/ui_mobile.go`（双端「单曲 / 歌单」分段器、`ui.DynamicOn` + `ui.For` 增量多 P 卡片网格、移动端临近底部自动预取 + 加载中 4 卡骨架缓冲与独立底部「加载更多」区）。
+  - 右键菜单：`internal/app/ui_context_menu.go` 与 `ui_pages.go`/`ui_main.go` 挂载点（覆盖歌曲行、卡片、待播队列与侧边栏本地歌单），顺手修复 `renderTrackCollectionPage` 播放按钮 Key 未追踪信号读取。
+  - 回归测试：`internal/bilibili/playlists_test.go`、`internal/app/ui_search_playlist_test.go`（含 `TestMobileSearchPlaylistLoadMoreIncrementalAndScroll` 验证 40→50 卡增量追加零重建、单封面到达仅唤醒 O(1) 绑定及追加后即刻滚动）、`internal/app/ui_context_menu_test.go`、`e2e/tests/app.e2e.ts` 与 `e2e/tests/android.e2e.ts`。
 - **已完成验证**：
-  - 静态、竞态与实网测试：`mygo vet`、`go vet`、`mygo native check internal/androidmedia`、`go test -race -count=1 ./...` 与 `MYBILI_LIVE=1 go test -v ./internal/bilibili -run TestLiveMusicPlaylists` 全通过。
-  - 构建与视觉验收：macOS 打包 + `MYBILI_SMOKE_EXIT=1`、Windows/Linux 交叉编译、Android arm64 APK/AAB 打包均通过；6 张桌面（宽/窄/深/浅/详情）与移动（390×844 深/浅）真实数据渲染截图经独立只读视觉复核通过（零必修缺陷）。macOS 真窗口 E2E 因本机已有正式版实例运行未强杀复跑，Android 真机未连接，待后续联机/合版实机复测。
+  - 静态、竞态与实网测试：`mygo vet`、`go vet`、`mygo native check internal/androidmedia`、`go test -race -count=1 ./...`（含 `TestPerfBudgetTrackListQueueAndTheme` 与 `TestMobileSearchPlaylistLoadMoreIncrementalAndScroll`）及 `MYBILI_LIVE=1 go test -v ./internal/bilibili -run "TestLiveSearchPlaylists|TestLiveMusicPlaylists"` 全通过（实网「王力宏」第 1 页 11–12 个 + 后续页持续分页、「草东没有派对」8 个真实多 P 歌单）。
+  - 构建与桌面视觉验收：macOS 打包 + `MYBILI_SMOKE_EXIT=1`、Windows/Linux 交叉编译、Android arm64 APK/AAB 打包均通过；7 张桌面（宽/窄/深/浅/右键菜单）与移动（390×844 深/浅）渲染截图经独立只读视觉复核通过（零必修缺陷）。
+  - Android 真机验收：已同签名覆盖安装至 Redmi K20 Pro（`com.mybilibili`，`versionCode=116`），全量真机 E2E（`npm run test:android`，1/1，91.83s，覆盖发现页精选/学习歌单、搜索页「单曲/歌单」实搜 `Beyond` + 点击「加载更多歌单」并即刻续滑到底部、播控/MV 全屏/一起听建退房/二次返回退出）通过且零崩溃日志，实拍截图复核正常。
+  - 未验项：macOS 真窗口 E2E 因本机正在运行用户正式版 `MyBilibili.app` 未强杀复跑。
+
+### 已发布工作线：发现页多 P 歌单推荐板块
+- 已上线 7 分类多 P 歌单推荐（`internal/bilibili/playlists.go`、`internal/app/discover.go`、`ui_pages.go`、`ui_mobile.go`），并通过静态、竞态、实网与双端构建视觉验收。
 
 ### 活跃工作线：Android 应用内增量更新（已实现并通过单测与真机启动验证）
 - **实现模块**：`internal/apkdelta`、`cmd/apkdelta`、`internal/updater`、`internal/androidmedia/kotlin/.../AppUpdater.kt`、`internal/app/ui_update.go` 与 `.github/workflows/release.yml`（流式 `bsdiff + DEFLATE` 合包、Ed25519 验签与 `PackageInstaller` 安装桥接）。

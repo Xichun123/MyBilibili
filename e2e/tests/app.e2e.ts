@@ -69,7 +69,15 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
   await snap(app, '03-queue-drawer');
   await screen.getByRole('button', '关闭队列').tap();
 
-  // 3.5 搜索长视频合集关键词，验证搜索结果自动补齐并展示“展开视频分 P”按钮，点击可展开分 P 详情并返回
+  // 3.5 搜索页切到「歌单」单独搜索指定歌手多 P 歌单，验证真实 B 站歌单卡片渲染并可切回「单曲」
+  await searchBox.fill('王力宏');
+  await screen.getByRole('button', '歌单').tap();
+  await expect(screen.getByRole('button', '连播整张歌单').first()).toBeVisible({ timeout: 20_000 });
+  await snap(app, '02b-search-playlists-dark');
+  await screen.getByRole('button', '单曲').tap();
+  await expect(screen.getByRole('button', '下一首播放').first()).toBeVisible({ timeout: 15_000 });
+
+  // 3.6 搜索长视频合集关键词，验证搜索结果自动补齐并展示“展开视频分 P”按钮，点击可展开分 P 详情并返回
   await searchBox.fill('华语经典 无损');
   await screen.getByRole('button', '搜索').last().tap();
   const expandBtn = screen.getByRole('button', '展开视频分 P').first();

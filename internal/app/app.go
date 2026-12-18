@@ -36,6 +36,23 @@ import (
 // PageID 标识侧边栏与主内容区的当前视图。
 type PageID string
 
+// SearchMode 表示搜索页的检索类型（单曲 / 歌单）。
+type SearchMode int
+
+const (
+	SearchModeTracks    SearchMode = iota // 单曲
+	SearchModePlaylists                   // 歌单
+)
+
+var searchModeLabels = []string{"单曲", "歌单"}
+
+// searchProvider 抽象搜索页依赖的 B 站检索接口；运行时即 *bilibili.Client，便于单测注入假源。
+type searchProvider interface {
+	SearchVideosPage(ctx context.Context, keyword string, page int) ([]bilibili.Track, bool, error)
+	SearchPlaylistsPage(ctx context.Context, keyword string, page int) ([]bilibili.PlaylistItem, bool, error)
+	PageCount(ctx context.Context, bvid string) (int, error)
+}
+
 const (
 	PageDiscover    PageID = "discover"
 	PageSearch      PageID = "search"
@@ -49,10 +66,11 @@ const (
 )
 
 type cachedCover struct {
-	bmp      *ui.Bitmap
-	backdrop *ui.Bitmap
-	accent   s.Color
-	raw      []byte
+	bmp             *ui.Bitmap
+	backdrop        *ui.Bitmap
+	backdropLoading bool
+	accent          s.Color
+	raw             []byte
 }
 
 // App 持有 MyBilibili 全部运行时状态与 MyGo 1.0 响应式视图构建入口。
@@ -69,6 +87,7 @@ type App struct {
 	// trayPlayer 是迷你播控浮层使用的播放器能力（运行时即 player），便于无头测试注入假实现。
 	trayPlayer  trayPlayer
 	discoverSvc discoverProvider
+	searchSvc   searchProvider
 
 	winMu      sync.RWMutex
 	win        *mygo.Window
@@ -105,6 +124,7 @@ type App struct {
 	favoriteDedup        *ui.Signal[bool]
 	textInputFocused     *ui.Signal[bool]
 	searchInput          *ui.Signal[string]
+	searchMode           *ui.Signal[SearchMode]
 	directLinkInput      *ui.Signal[string]
 	newPlaylistName      *ui.Signal[string]
 	addToPlModalOpen     *ui.Signal[bool]
@@ -181,11 +201,25 @@ type App struct {
 	discoverTabs         [discoverTabCount]discoverTabState
 	playlistTabs         map[bilibili.PlaylistCategory]playlistTabState
 	playlistStartingBVID string
-	searchResults    []bilibili.Track
-	searchPageCounts map[string]int
-	searchSeq        uint64
-	searchLoading    bool
-	searchErr        string
+	searchResults             []bilibili.Track
+	searchPageCounts          map[string]int
+	searchSeq                 uint64
+	searchLoading             bool
+	searchLoadingMore         bool
+	searchErr                 string
+	searchTracksQuery         string
+	searchTracksLoaded        bool
+	searchPage                int
+	searchHasMore             bool
+	searchPlaylists           []bilibili.PlaylistItem
+	searchPlaylistSeq         uint64
+	searchPlaylistLoading     bool
+	searchPlaylistLoadingMore bool
+	searchPlaylistErr         string
+	searchPlaylistQuery       string
+	searchPlaylistLoaded      bool
+	searchPlaylistPage        int
+	searchPlaylistHasMore     bool
 	detail           *bilibili.VideoDetail
 	detailLoading    bool
 	detailErr        string
@@ -276,11 +310,13 @@ type App struct {
 	openExternalFn       func(string) error
 	relaunchFn           func()
 
-	// 封面位图缓存（使用 B 站缩略图参数限制内存占用）
-	coverMu      sync.RWMutex
-	covers       map[string]*cachedCover
-	coverLoading map[string]bool
-	coverOrder   []string
+	// 封面位图缓存（使用 B 站缩略图参数限制内存占用，并发限流并合并刷新通知）
+	coverMu        sync.RWMutex
+	covers         map[string]*cachedCover
+	coverLoading   map[string]bool
+	coverOrder     []string
+	coverSem       chan struct{}
+	coverBumpTimer *time.Timer
 
 	// 评论头像独立有界 LRU 缓存（最多 80 张缩略图，最多 4 并发拉取，避免撑爆内存）
 	avatarMu      sync.RWMutex
@@ -346,6 +382,7 @@ func New(opts Options) (*App, error) {
 		room:                  roomMgr,
 		trayPlayer:            ctrl,
 		discoverSvc:           bili,
+		searchSvc:             bili,
 		store:                 store,
 		lyrics:                lyrics.NewFetcher(bili),
 		commentsSvc:           comments.NewService(bili),
@@ -381,6 +418,7 @@ func New(opts Options) (*App, error) {
 		favoriteDedup:         ui.NewSignal(store.FavoriteDedupEnabled()),
 		textInputFocused:      ui.NewSignal(false),
 		searchInput:           ui.NewSignal(""),
+		searchMode:            ui.NewSignal(SearchModeTracks),
 		directLinkInput:       ui.NewSignal(""),
 		newPlaylistName:       ui.NewSignal(""),
 		addToPlModalOpen:      ui.NewSignal(false),
@@ -450,6 +488,7 @@ func New(opts Options) (*App, error) {
 		searchPageCounts:      make(map[string]int),
 		covers:                make(map[string]*cachedCover),
 		coverLoading:          make(map[string]bool),
+		coverSem:              make(chan struct{}, 4),
 		avatars:               make(map[string]*ui.Bitmap),
 		avatarLoading:         make(map[string]bool),
 		avatarSem:             make(chan struct{}, 4),
@@ -914,6 +953,12 @@ func (a *App) Close() {
 			a.autoSyncTimer = nil
 		}
 		a.autoSyncMu.Unlock()
+		a.coverMu.Lock()
+		if a.coverBumpTimer != nil {
+			a.coverBumpTimer.Stop()
+			a.coverBumpTimer = nil
+		}
+		a.coverMu.Unlock()
 		a.dataMu.Lock()
 		if a.startupUpdateTimer != nil {
 			a.startupUpdateTimer.Stop()
@@ -1417,7 +1462,71 @@ func (a *App) bootstrapAsync() {
 	}
 }
 
-// RunSearch 执行 B 站搜索。
+// SelectSearchMode 切换搜索页的「单曲 / 歌单」筛选模式；若输入框或另一模式已有当前关键词且目标模式尚未查过该词，则自动触发搜索。
+func (a *App) SelectSearchMode(mode SearchMode) {
+	if mode != SearchModeTracks && mode != SearchModePlaylists {
+		mode = SearchModeTracks
+	}
+	a.searchMode.Set(mode)
+	kw := strings.TrimSpace(a.searchInput.Peek())
+	if kw == "" {
+		a.dataMu.RLock()
+		if mode == SearchModePlaylists {
+			kw = a.searchTracksQuery
+		} else {
+			kw = a.searchPlaylistQuery
+		}
+		a.dataMu.RUnlock()
+		if kw != "" {
+			a.searchInput.Set(kw)
+		}
+	}
+	if kw == "" {
+		return
+	}
+	if bilibili.ExtractBVID(kw) != "" || roomproto.IsExplicitRoomInvite(kw) {
+		return
+	}
+	a.dataMu.RLock()
+	needFetch := false
+	if mode == SearchModePlaylists {
+		needFetch = !a.searchPlaylistLoading && (!a.searchPlaylistLoaded || a.searchPlaylistQuery != kw)
+	} else {
+		needFetch = !a.searchLoading && (!a.searchTracksLoaded || a.searchTracksQuery != kw)
+	}
+	a.dataMu.RUnlock()
+	if needFetch {
+		a.runSearchForMode(kw, mode, false)
+	}
+}
+
+// ClearSearch 清空搜索词以及单曲、歌单两个维度的搜索结果与状态。
+func (a *App) ClearSearch() {
+	a.searchInput.Set("")
+	a.dataMu.Lock()
+	a.searchSeq++
+	a.searchPlaylistSeq++
+	a.searchResults = nil
+	a.searchLoading = false
+	a.searchLoadingMore = false
+	a.searchErr = ""
+	a.searchTracksQuery = ""
+	a.searchTracksLoaded = false
+	a.searchPage = 0
+	a.searchHasMore = false
+	a.searchPlaylists = nil
+	a.searchPlaylistLoading = false
+	a.searchPlaylistLoadingMore = false
+	a.searchPlaylistErr = ""
+	a.searchPlaylistQuery = ""
+	a.searchPlaylistLoaded = false
+	a.searchPlaylistPage = 0
+	a.searchPlaylistHasMore = false
+	a.dataMu.Unlock()
+	bumpSig(a.searchVer)
+}
+
+// RunSearch 执行 B 站搜索（根据当前搜索模式检索单曲或真实多 P 歌单）。
 func (a *App) RunSearch(keyword string) {
 	keyword = strings.TrimSpace(keyword)
 	if keyword == "" {
@@ -1434,23 +1543,76 @@ func (a *App) RunSearch(keyword string) {
 		}
 	}
 
-	_ = a.store.RecordSearchHistory(keyword)
-
 	a.searchInput.Set(keyword)
 	a.page.Set(PageSearch)
-	bumpSig(a.libraryVer)
+	a.runSearchForMode(keyword, a.searchMode.Peek(), true)
+}
+
+func (a *App) runSearchForMode(keyword string, mode SearchMode, recordHistory bool) {
+	if recordHistory {
+		_ = a.store.RecordSearchHistory(keyword)
+		bumpSig(a.libraryVer)
+	}
+	svc := a.searchSvc
+	if svc == nil {
+		svc = a.bili
+	}
+
+	if mode == SearchModePlaylists {
+		a.dataMu.Lock()
+		a.searchPlaylistSeq++
+		seq := a.searchPlaylistSeq
+		a.searchPlaylistLoading = true
+		a.searchPlaylistLoadingMore = false
+		a.searchPlaylistErr = ""
+		a.searchPlaylistQuery = keyword
+		a.searchPlaylistLoaded = false
+		a.searchPlaylistPage = 0
+		a.searchPlaylistHasMore = false
+		a.dataMu.Unlock()
+		bumpSig(a.searchVer)
+
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
+			defer cancel()
+			items, hasMore, err := svc.SearchPlaylistsPage(ctx, keyword, 1)
+			a.dataMu.Lock()
+			if a.searchPlaylistSeq != seq {
+				a.dataMu.Unlock()
+				return
+			}
+			a.searchPlaylistLoading = false
+			if err != nil {
+				a.searchPlaylistErr = fmt.Sprintf("搜索歌单失败：%v", err)
+			} else {
+				a.searchPlaylists = items
+				a.searchPlaylistLoaded = true
+				a.searchPlaylistPage = 1
+				a.searchPlaylistHasMore = hasMore
+			}
+			a.dataMu.Unlock()
+			a.postBump(a.searchVer)
+		}()
+		return
+	}
+
 	a.dataMu.Lock()
 	a.searchSeq++
 	seq := a.searchSeq
 	a.searchLoading = true
+	a.searchLoadingMore = false
 	a.searchErr = ""
+	a.searchTracksQuery = keyword
+	a.searchTracksLoaded = false
+	a.searchPage = 0
+	a.searchHasMore = false
 	a.dataMu.Unlock()
 	bumpSig(a.searchVer)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		tracks, err := a.bili.SearchVideos(ctx, keyword, 1)
+		tracks, hasMore, err := svc.SearchVideosPage(ctx, keyword, 1)
 		a.dataMu.Lock()
 		if a.searchSeq != seq {
 			a.dataMu.Unlock()
@@ -1461,12 +1623,164 @@ func (a *App) RunSearch(keyword string) {
 			a.searchErr = fmt.Sprintf("搜索失败：%v", err)
 		} else {
 			a.searchResults = tracks
+			a.searchTracksLoaded = true
+			a.searchPage = 1
+			a.searchHasMore = hasMore
 		}
 		a.dataMu.Unlock()
 		a.postBump(a.searchVer)
 
 		if err == nil && len(tracks) > 0 {
-			a.enrichSearchPageCounts(seq, tracks)
+			a.enrichSearchPageCounts(seq, 0, tracks)
+		}
+	}()
+}
+
+// LoadMoreSearch 为当前搜索模式（单曲 / 歌单）加载下一页并按 BVID 自动去重追加。
+func (a *App) LoadMoreSearch() {
+	mode := a.searchMode.Peek()
+	svc := a.searchSvc
+	if svc == nil {
+		svc = a.bili
+	}
+
+	if mode == SearchModePlaylists {
+		a.dataMu.Lock()
+		if a.searchPlaylistLoading || a.searchPlaylistLoadingMore || !a.searchPlaylistHasMore || a.searchPlaylistQuery == "" {
+			a.dataMu.Unlock()
+			return
+		}
+		a.searchPlaylistLoadingMore = true
+		seq := a.searchPlaylistSeq
+		keyword := a.searchPlaylistQuery
+		nextPage := a.searchPlaylistPage + 1
+		if nextPage < 2 {
+			nextPage = 2
+		}
+		existing := make(map[string]struct{}, len(a.searchPlaylists))
+		for _, it := range a.searchPlaylists {
+			existing[it.BVID] = struct{}{}
+		}
+		a.dataMu.Unlock()
+		bumpSig(a.searchVer)
+
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			defer cancel()
+
+			// 若某页全部被过滤为单 P 或与前页重复且 B 站仍有后续页，最多自动多翻 1 页避免空点。
+			curPage := nextPage
+			var fresh []bilibili.PlaylistItem
+			hasMore := false
+			var fetchErr error
+			for attempt := 0; attempt < 2; attempt++ {
+				items, more, err := svc.SearchPlaylistsPage(ctx, keyword, curPage)
+				if err != nil {
+					fetchErr = err
+					break
+				}
+				hasMore = more
+				for _, it := range items {
+					if it.BVID == "" {
+						continue
+					}
+					if _, dup := existing[it.BVID]; dup {
+						continue
+					}
+					existing[it.BVID] = struct{}{}
+					fresh = append(fresh, it)
+				}
+				if len(fresh) > 0 || !hasMore {
+					break
+				}
+				curPage++
+			}
+
+			a.dataMu.Lock()
+			if a.searchPlaylistSeq != seq {
+				a.dataMu.Unlock()
+				return
+			}
+			a.searchPlaylistLoadingMore = false
+			if fetchErr != nil {
+				a.dataMu.Unlock()
+				a.postBump(a.searchVer)
+				a.showToast("加载更多歌单失败：" + fetchErr.Error())
+				return
+			}
+			if len(fresh) > 0 {
+				a.searchPlaylists = append(a.searchPlaylists, fresh...)
+			}
+			a.searchPlaylistPage = curPage
+			a.searchPlaylistHasMore = hasMore
+			a.dataMu.Unlock()
+			a.postBump(a.searchVer)
+			if len(fresh) == 0 && !hasMore {
+				a.showToast("已加载全部相关歌单")
+			}
+		}()
+		return
+	}
+
+	a.dataMu.Lock()
+	if a.searchLoading || a.searchLoadingMore || !a.searchHasMore || a.searchTracksQuery == "" {
+		a.dataMu.Unlock()
+		return
+	}
+	a.searchLoadingMore = true
+	seq := a.searchSeq
+	keyword := a.searchTracksQuery
+	nextPage := a.searchPage + 1
+	if nextPage < 2 {
+		nextPage = 2
+	}
+	existing := make(map[string]struct{}, len(a.searchResults))
+	for _, tr := range a.searchResults {
+		existing[tr.BVID] = struct{}{}
+	}
+	a.dataMu.Unlock()
+	bumpSig(a.searchVer)
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		tracks, hasMore, err := svc.SearchVideosPage(ctx, keyword, nextPage)
+
+		var fresh []bilibili.Track
+		baseOffset := 0
+		a.dataMu.Lock()
+		if a.searchSeq != seq {
+			a.dataMu.Unlock()
+			return
+		}
+		a.searchLoadingMore = false
+		if err != nil {
+			a.dataMu.Unlock()
+			a.postBump(a.searchVer)
+			a.showToast("加载更多结果失败：" + err.Error())
+			return
+		}
+		baseOffset = len(a.searchResults)
+		for _, tr := range tracks {
+			if tr.BVID == "" {
+				continue
+			}
+			if _, dup := existing[tr.BVID]; dup {
+				continue
+			}
+			existing[tr.BVID] = struct{}{}
+			fresh = append(fresh, tr)
+		}
+		if len(fresh) > 0 {
+			a.searchResults = append(a.searchResults, fresh...)
+		}
+		a.searchPage = nextPage
+		a.searchHasMore = hasMore
+		a.dataMu.Unlock()
+		a.postBump(a.searchVer)
+
+		if len(fresh) > 0 {
+			a.enrichSearchPageCounts(seq, baseOffset, fresh)
 		}
 	}()
 }
@@ -1489,7 +1803,7 @@ func shouldProbeMultiP(tr bilibili.Track) bool {
 }
 
 // enrichSearchPageCounts 并发补齐搜索结果中长视频/疑似合集的精确分 P 数，使搜索页与收藏夹一样显示 100P/200P 展开按钮。
-func (a *App) enrichSearchPageCounts(seq uint64, tracks []bilibili.Track) {
+func (a *App) enrichSearchPageCounts(seq uint64, baseOffset int, tracks []bilibili.Track) {
 	type job struct {
 		idx  int
 		bvid string
@@ -1497,7 +1811,7 @@ func (a *App) enrichSearchPageCounts(seq uint64, tracks []bilibili.Track) {
 	jobs := make([]job, 0, len(tracks))
 	for i, tr := range tracks {
 		if shouldProbeMultiP(tr) {
-			jobs = append(jobs, job{idx: i, bvid: tr.BVID})
+			jobs = append(jobs, job{idx: baseOffset + i, bvid: tr.BVID})
 		}
 	}
 	if len(jobs) == 0 {
@@ -1526,7 +1840,11 @@ func (a *App) enrichSearchPageCounts(seq uint64, tracks []bilibili.Track) {
 				if stale || ctx.Err() != nil {
 					return
 				}
-				n, err := a.bili.PageCount(ctx, j.bvid)
+				svc := a.searchSvc
+				if svc == nil {
+					svc = a.bili
+				}
+				n, err := svc.PageCount(ctx, j.bvid)
 				if err != nil || n <= 0 {
 					continue
 				}
@@ -2119,9 +2437,67 @@ func (a *App) coverBitmap(rawURL string) *ui.Bitmap {
 	return bmp
 }
 
+// renderFixedCover 为 URL 固定的列表项/卡片渲染封面：
+// 1. 无封面地址时仅绘制静态占位，零信号零动画；
+// 2. 封面已命中内存缓存时直接绘制静态 ui.Image，避免多余占位过绘与 coverVer 订阅；
+// 3. 尚未缓存时通过终态锁定 Memo 订阅 coverVer，下载就绪后淡入并自动脱离 coverVer 依赖，
+//    避免批量加载新封面时唤醒屏幕上几十张旧卡片，同时彻底消除 LRU 淘汰重拉循环。
+func (a *App) renderFixedCover(rawURL string, iconSize float32, fallbackColor func() s.Color, placeholderBg func() s.Color, imgAttrs ...s.Attr) {
+	if rawURL == "" {
+		phAttrs := make([]s.Attr, 0, 5+len(imgAttrs))
+		phAttrs = append(phAttrs,
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+		)
+		if placeholderBg != nil {
+			phAttrs = append(phAttrs, s.Background(placeholderBg))
+		}
+		phAttrs = append(phAttrs, imgAttrs...)
+		ui.Column().Style(phAttrs...).PassThrough(true).Children(func() {
+			ui.Text("♪").Style(s.FontSize(iconSize), s.TextColor(fallbackColor))
+		})
+		return
+	}
+	if bmp, _ := a.getCover(rawURL); bmp != nil {
+		attrs := make([]s.Attr, 0, 2+len(imgAttrs))
+		attrs = append(attrs, s.Width(s.Fill), s.Height(s.Fill))
+		attrs = append(attrs, imgAttrs...)
+		ui.Image(bmp).Fit(ui.Cover).Style(attrs...).PassThrough(true)
+		return
+	}
+	var loaded *ui.Bitmap
+	memo := ui.NewMemo(func() *ui.Bitmap {
+		if loaded != nil {
+			return loaded
+		}
+		if bmp, _ := a.getCover(rawURL); bmp != nil {
+			loaded = bmp
+			return loaded
+		}
+		_ = a.coverVer.Get()
+		return nil
+	})
+	renderFadeCoverWithPlaceholder(memo.Get, iconSize, fallbackColor, placeholderBg, imgAttrs...)
+}
+
 func (a *App) getCover(rawURL string) (*ui.Bitmap, s.Color) {
-	bmp, _, accent := a.getCoverFull(rawURL)
-	return bmp, accent
+	if rawURL == "" {
+		return nil, s.Hex("#2a2a30")
+	}
+	a.coverMu.RLock()
+	if item, ok := a.covers[rawURL]; ok {
+		a.coverMu.RUnlock()
+		return item.bmp, item.accent
+	}
+	loading := a.coverLoading[rawURL]
+	a.coverMu.RUnlock()
+
+	if !loading && !a.isHeadless {
+		a.ensureCover(rawURL, "")
+	}
+	return nil, s.Hex("#2a2a30")
 }
 
 func (a *App) getCoverFull(rawURL string) (*ui.Bitmap, *ui.Bitmap, s.Color) {
@@ -2130,8 +2506,13 @@ func (a *App) getCoverFull(rawURL string) (*ui.Bitmap, *ui.Bitmap, s.Color) {
 	}
 	a.coverMu.RLock()
 	if item, ok := a.covers[rawURL]; ok {
+		needBlur := item.backdrop == nil && !item.backdropLoading && len(item.raw) > 0 && !a.isHeadless
+		bmp, backdrop, accent := item.bmp, item.backdrop, item.accent
 		a.coverMu.RUnlock()
-		return item.bmp, item.backdrop, item.accent
+		if needBlur {
+			a.ensureCoverBackdrop(rawURL)
+		}
+		return bmp, backdrop, accent
 	}
 	loading := a.coverLoading[rawURL]
 	a.coverMu.RUnlock()
@@ -2140,6 +2521,61 @@ func (a *App) getCoverFull(rawURL string) (*ui.Bitmap, *ui.Bitmap, s.Color) {
 		a.ensureCover(rawURL, "")
 	}
 	return nil, nil, s.Hex("#2a2a30")
+}
+
+// ensureCoverBackdrop 仅为全屏播放页按需在后台计算一次柔焦背景，
+// 避免列表/歌单网格里几十张缩略图全部执行高开销 CPU 高斯模糊。
+func (a *App) ensureCoverBackdrop(rawURL string) {
+	a.coverMu.Lock()
+	item, ok := a.covers[rawURL]
+	if !ok || item.backdrop != nil || item.backdropLoading || len(item.raw) == 0 {
+		a.coverMu.Unlock()
+		return
+	}
+	item.backdropLoading = true
+	raw := item.raw
+	a.coverMu.Unlock()
+
+	go func() {
+		var backdrop *ui.Bitmap
+		if img, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
+			backdrop = blurCoverBackdrop(img)
+		}
+		updated := false
+		a.coverMu.Lock()
+		if cur, ok := a.covers[rawURL]; ok {
+			cur.backdropLoading = false
+			if backdrop != nil {
+				cur.backdrop = backdrop
+				updated = true
+			}
+		}
+		a.coverMu.Unlock()
+		if updated {
+			a.postBump(a.coverVer)
+		}
+	}()
+}
+
+// scheduleCoverBump 将短时间内并发完成的多张缩略图合并为一次 UI 刷新，
+// 避免一次「加载更多」连续触发十余次全局 coverVer 广播。
+func (a *App) scheduleCoverBump() {
+	if a.isHeadless {
+		a.postBump(a.coverVer)
+		return
+	}
+	a.coverMu.Lock()
+	if a.coverBumpTimer != nil {
+		a.coverMu.Unlock()
+		return
+	}
+	a.coverBumpTimer = time.AfterFunc(40*time.Millisecond, func() {
+		a.coverMu.Lock()
+		a.coverBumpTimer = nil
+		a.coverMu.Unlock()
+		a.postBump(a.coverVer)
+	})
+	a.coverMu.Unlock()
 }
 
 func (a *App) ensureCover(rawURL string, artworkTrackKey string) {
@@ -2168,6 +2604,12 @@ func (a *App) ensureCover(rawURL string, artworkTrackKey string) {
 			delete(a.coverLoading, rawURL)
 			a.coverMu.Unlock()
 		}()
+		// 列表/网格缩略图受 4 并发信号量限流，避免移动端加载更多时挤占 CPU 与主线程帧预算；
+		// 当前播放曲目（artworkTrackKey != ""）走快车道不受排队阻塞。
+		if artworkTrackKey == "" && a.coverSem != nil {
+			a.coverSem <- struct{}{}
+			defer func() { <-a.coverSem }()
+		}
 
 		fetchURL := rawURL
 		if strings.HasPrefix(fetchURL, "http://") {
@@ -2203,21 +2645,22 @@ func (a *App) ensureCover(rawURL string, artworkTrackKey string) {
 		}
 		accent := extractDominantAccent(img)
 		bmp := ui.NewBitmap(img)
-		backdrop := blurCoverBackdrop(img)
 
 		a.coverMu.Lock()
-		if len(a.coverOrder) >= 120 {
+		if len(a.coverOrder) >= 240 {
 			evict := a.coverOrder[0]
 			a.coverOrder = a.coverOrder[1:]
 			delete(a.covers, evict)
 		}
-		a.covers[rawURL] = &cachedCover{bmp: bmp, backdrop: backdrop, accent: accent, raw: data}
+		a.covers[rawURL] = &cachedCover{bmp: bmp, accent: accent, raw: data}
 		a.coverOrder = append(a.coverOrder, rawURL)
 		a.coverMu.Unlock()
 
 		if artworkTrackKey != "" {
 			a.player.SetArtwork(artworkTrackKey, data)
+			a.postBump(a.coverVer)
+			return
 		}
-		a.postBump(a.coverVer)
+		a.scheduleCoverBump()
 	}()
 }

@@ -61,17 +61,23 @@ type PlaylistItem struct {
 }
 
 const (
-	minMultiPlaylistPages   = 5
-	maxPlaylistCheckCount   = 18
-	playlistCheckWorkers    = 4
-	minPlaylistRichResults  = 6
-	minStrictRelevantCount  = 4
-	playlistSearchRegionTID = "3" // 音乐主分区（视频搜索接口使用旧主分区 tid=3）
+	minMultiPlaylistPages       = 5
+	minSearchPlaylistPages      = 3
+	maxPlaylistCheckCount       = 18
+	maxSearchPlaylistCheckCount = 24 // 歌单搜索单页全量校验全部 24 条候选，避免漏掉同页尾部歌单
+	playlistCheckWorkers        = 4
+	searchPlaylistCheckWorkers  = 6
+	minPlaylistRichResults      = 6
+	minSearchPlaylistRichCount  = 10
+	minStrictRelevantCount      = 4
+	playlistSearchRegionTID     = "3" // 音乐主分区（视频搜索接口使用旧主分区 tid=3）
 )
 
 type playlistQuerySpec struct {
-	keyword string
-	order   string // stow / totalrank / click
+	keyword  string
+	order    string // stow / totalrank / click
+	tids     string // 空字符串沿用 playlistSearchRegionTID，"all" 表示不限分区
+	duration string // 空字符串沿用 "4"（60 分钟以上），"0" 表示不限时长
 }
 
 type playlistCategoryConfig struct {
@@ -193,17 +199,132 @@ func matchesPlaylistCategory(cat PlaylistCategory, title string) bool {
 	return false
 }
 
+// rejectedSearchPlaylistTitleFragments 过滤用户主动搜歌单时的单曲循环/假分 P 标题；
+// 故意保留“值得单曲循环的歌单”这类真实多 P 歌单，单 P 循环视频已由 PageCount >= 3 精准过滤。
+var rejectedSearchPlaylistTitleFragments = []string{
+	"循环歌单",
+	"不分p",
+	"无分p",
+	"一小时循环",
+	"1小时循环",
+	"循环播放",
+}
+
+func isRejectedSearchPlaylistTitle(title string) bool {
+	lower := strings.ToLower(strings.TrimSpace(title))
+	if lower == "" {
+		return true
+	}
+	for _, frag := range rejectedSearchPlaylistTitleFragments {
+		if strings.Contains(lower, frag) {
+			return true
+		}
+	}
+	return false
+}
+
+// genericPlaylistIntentWords 用于剥离用户已输入的通用歌单意图词，避免拼接“歌单 歌单”并提取真实主体词。
+var genericPlaylistIntentWords = []string{
+	"多p歌单", "分p歌单", "歌单", "合集", "分p", "分集", "全集", "精选集", "精选", "连播", "串烧", "playlist",
+}
+
+// extractPlaylistSearchCore 将用户输入的搜索词整理为干净的核心检索主体与相关性校验词。
+// 例如“王力宏 歌单” -> core="王力宏", tokens=["王力宏"]；
+// “王力宏的歌单” -> core="王力宏", tokens=["王力宏"]；
+// 若用户仅输入“歌单”等通用词，则原样保留且不做强制主体匹配。
+func extractPlaylistSearchCore(keyword string) (string, []string) {
+	raw := strings.TrimSpace(keyword)
+	if raw == "" {
+		return "", nil
+	}
+	// 先按空白拆词并移除纯意图词；若单段中粘连了“的歌单/歌单/合集”后缀也一并剥离。
+	fields := strings.Fields(raw)
+	tokens := make([]string, 0, len(fields))
+	for _, f := range fields {
+		cleaned := stripPlaylistIntentSuffix(f)
+		if cleaned == "" {
+			continue
+		}
+		if isGenericPlaylistIntentWord(cleaned) {
+			continue
+		}
+		tokens = append(tokens, cleaned)
+	}
+	if len(tokens) == 0 {
+		return raw, nil
+	}
+	return strings.Join(tokens, " "), tokens
+}
+
+func isGenericPlaylistIntentWord(word string) bool {
+	lower := strings.ToLower(strings.TrimSpace(word))
+	if lower == "" {
+		return true
+	}
+	for _, g := range genericPlaylistIntentWords {
+		if lower == g {
+			return true
+		}
+	}
+	return false
+}
+
+func stripPlaylistIntentSuffix(word string) string {
+	s := strings.TrimSpace(word)
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	suffixes := []string{"的歌单", "的合集", "歌单", "合集", "分p", "分集", "全集", "精选集", "playlist"}
+	for _, suf := range suffixes {
+		if len(lower) > len(suf) && strings.HasSuffix(lower, suf) {
+			trimmed := strings.TrimRight(s[:len(s)-len(suf)], "的 ·-_")
+			if trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return s
+}
+
+func searchPlaylistMatchScore(tokens []string, title, author string) int {
+	if len(tokens) == 0 {
+		return 2
+	}
+	haystack := strings.ToLower(title + " " + author)
+	matched := 0
+	for _, tok := range tokens {
+		if strings.Contains(haystack, strings.ToLower(tok)) {
+			matched++
+		}
+	}
+	if matched == len(tokens) {
+		return 2 // 全部核心词命中
+	}
+	if matched > 0 {
+		return 1 // 部分核心词命中
+	}
+	return 0
+}
+
+func isAccompanimentTitle(title string) bool {
+	lower := strings.ToLower(title)
+	return strings.Contains(lower, "伴奏") || strings.Contains(lower, "ktv")
+}
+
 type playlistSearchCandidate struct {
-	BVID      string
-	AID       int64
-	Title     string
-	Artist    string
-	ArtistMID int64
-	CoverURL  string
-	Duration  int
-	Favorites int
-	PlayCount int
-	Relevant  bool
+	BVID          string
+	AID           int64
+	Title         string
+	Artist        string
+	ArtistMID     int64
+	CoverURL      string
+	Duration      int
+	Favorites     int
+	PlayCount     int
+	Relevant      bool
+	MatchScore    int
+	Accompaniment bool
 }
 
 type playlistSearchResp struct {
@@ -211,6 +332,7 @@ type playlistSearchResp struct {
 	Message string `json:"message"`
 	Data    struct {
 		VVoucher string `json:"v_voucher"`
+		NumPages int    `json:"numPages"`
 		Result   []struct {
 			BVID      string `json:"bvid"`
 			AID       int64  `json:"aid"`
@@ -273,6 +395,14 @@ func parsePlaylistSearchCandidates(resp *playlistSearchResp, cat PlaylistCategor
 }
 
 func (c *Client) searchPlaylistCandidates(ctx context.Context, cat PlaylistCategory, spec playlistQuerySpec, page int) ([]playlistSearchCandidate, error) {
+	resp, err := c.rawSearchPlaylistResp(ctx, spec, page)
+	if err != nil {
+		return nil, err
+	}
+	return parsePlaylistSearchCandidates(resp, cat), nil
+}
+
+func (c *Client) rawSearchPlaylistResp(ctx context.Context, spec playlistQuerySpec, page int) (*playlistSearchResp, error) {
 	doSearch := func(endpoint string) (*playlistSearchResp, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
@@ -305,13 +435,25 @@ func (c *Client) searchPlaylistCandidates(ctx context.Context, cat PlaylistCateg
 		return &out, nil
 	}
 
+	tids := spec.tids
+	if tids == "" {
+		tids = playlistSearchRegionTID
+	}
+	dur := spec.duration
+	if dur == "" {
+		dur = "4"
+	}
 	params := map[string]string{
 		"search_type": "video",
 		"keyword":     spec.keyword,
-		"tids":        playlistSearchRegionTID,
-		"duration":    "4",
 		"page":        strconv.Itoa(page),
 		"page_size":   "24",
+	}
+	if tids != "all" {
+		params["tids"] = tids
+	}
+	if dur != "0" {
+		params["duration"] = dur
 	}
 	if spec.order != "" && spec.order != "totalrank" {
 		params["order"] = spec.order
@@ -339,7 +481,270 @@ func (c *Client) searchPlaylistCandidates(ctx context.Context, cat PlaylistCateg
 	if resp.Data.VVoucher != "" && len(resp.Data.Result) == 0 {
 		return nil, fmt.Errorf("%w: playlist search returned v_voucher", ErrRiskControl)
 	}
-	return parsePlaylistSearchCandidates(resp, cat), nil
+	return resp, nil
+}
+
+func parseUserSearchPlaylistCandidates(resp *playlistSearchResp, matchTokens []string, wantAccompaniment bool) []playlistSearchCandidate {
+	if resp == nil || len(resp.Data.Result) == 0 {
+		return nil
+	}
+	out := make([]playlistSearchCandidate, 0, len(resp.Data.Result))
+	seen := make(map[string]struct{}, len(resp.Data.Result))
+	for _, r := range resp.Data.Result {
+		bvid := strings.TrimSpace(r.BVID)
+		if bvid == "" {
+			continue
+		}
+		if _, dup := seen[bvid]; dup {
+			continue
+		}
+		title := CleanSearchTitle(r.Title)
+		if isRejectedSearchPlaylistTitle(title) {
+			continue
+		}
+		durStr := r.Duration
+		if durStr == "" {
+			durStr = r.Length
+		}
+		dur := parseColonDuration(durStr)
+		// 跳过明显为单曲的短视频（< 6 分钟），避免浪费 pagelist 请求。
+		if dur > 0 && dur < 6*60 {
+			continue
+		}
+		author := strings.TrimSpace(r.Author)
+		score := searchPlaylistMatchScore(matchTokens, title, author)
+		// 用户明确搜某个歌手/主题时，标题与 UP 主完全不包含核心词的跨主题爆款直接丢弃。
+		if len(matchTokens) > 0 && score == 0 {
+			continue
+		}
+		seen[bvid] = struct{}{}
+		acc := !wantAccompaniment && isAccompanimentTitle(title)
+		out = append(out, playlistSearchCandidate{
+			BVID:          bvid,
+			AID:           r.AID,
+			Title:         title,
+			Artist:        author,
+			ArtistMID:     r.MID,
+			CoverURL:      normalizeImageURL(r.Pic),
+			Duration:      dur,
+			Favorites:     r.Favorites,
+			PlayCount:     r.Play,
+			Relevant:      score >= 2,
+			MatchScore:    score,
+			Accompaniment: acc,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].MatchScore != out[j].MatchScore {
+			return out[i].MatchScore > out[j].MatchScore
+		}
+		if out[i].Accompaniment != out[j].Accompaniment {
+			return !out[i].Accompaniment
+		}
+		return out[i].Favorites > out[j].Favorites
+	})
+	return out
+}
+
+func filterAndRankSearchPlaylists(cands []playlistSearchCandidate, pageCounts map[string]int) []PlaylistItem {
+	type scoredItem struct {
+		item          PlaylistItem
+		matchScore    int
+		accompaniment bool
+	}
+	var fullMatch, partialMatch []scoredItem
+	seen := make(map[string]struct{}, len(cands))
+	for _, cand := range cands {
+		if cand.BVID == "" {
+			continue
+		}
+		if _, dup := seen[cand.BVID]; dup {
+			continue
+		}
+		pc := pageCounts[cand.BVID]
+		if pc < minSearchPlaylistPages {
+			continue
+		}
+		seen[cand.BVID] = struct{}{}
+		entry := scoredItem{
+			item: PlaylistItem{
+				BVID:      cand.BVID,
+				AID:       cand.AID,
+				Title:     cand.Title,
+				Artist:    cand.Artist,
+				ArtistMID: cand.ArtistMID,
+				CoverURL:  cand.CoverURL,
+				Duration:  cand.Duration,
+				PageCount: pc,
+				Favorites: cand.Favorites,
+				PlayCount: cand.PlayCount,
+			},
+			matchScore:    cand.MatchScore,
+			accompaniment: cand.Accompaniment,
+		}
+		if cand.MatchScore >= 2 {
+			fullMatch = append(fullMatch, entry)
+		} else {
+			partialMatch = append(partialMatch, entry)
+		}
+	}
+
+	rankFn := func(list []scoredItem) {
+		sort.SliceStable(list, func(i, j int) bool {
+			if list[i].accompaniment != list[j].accompaniment {
+				return !list[i].accompaniment
+			}
+			if list[i].item.Favorites != list[j].item.Favorites {
+				return list[i].item.Favorites > list[j].item.Favorites
+			}
+			if list[i].item.PlayCount != list[j].item.PlayCount {
+				return list[i].item.PlayCount > list[j].item.PlayCount
+			}
+			return list[i].item.PageCount > list[j].item.PageCount
+		})
+	}
+	rankFn(fullMatch)
+	rankFn(partialMatch)
+
+	selected := fullMatch
+	if len(fullMatch) < 3 && len(partialMatch) > 0 {
+		selected = append(append([]scoredItem(nil), fullMatch...), partialMatch...)
+	}
+	out := make([]PlaylistItem, len(selected))
+	for i, s := range selected {
+		out[i] = s.item
+	}
+	return out
+}
+
+// SearchPlaylists 按用户关键词专门检索 B 站真实多 P 歌单视频（真实分 P 数 >= 3），
+// 自动补全歌单检索词、剥离冗余后缀并过滤与关键词无关的跨主题爆款及假歌单。
+func (c *Client) SearchPlaylists(ctx context.Context, keyword string, page int) ([]PlaylistItem, error) {
+	items, _, err := c.SearchPlaylistsPage(ctx, keyword, page)
+	return items, err
+}
+
+// SearchPlaylistsPage 按用户关键词分页检索 B 站真实多 P 歌单视频（单页全量校验全部 24 条候选），
+// 并严格依据 B 站返回的 numPages 判断是否还有下一页。
+func (c *Client) SearchPlaylistsPage(ctx context.Context, keyword string, page int) ([]PlaylistItem, bool, error) {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return nil, false, nil
+	}
+	if page < 1 {
+		page = 1
+	}
+	if c.Session().Buvid3 == "" {
+		_ = c.EnsureGuestIdentity(ctx)
+	}
+
+	coreQuery, matchTokens := extractPlaylistSearchCore(keyword)
+	wantAcc := isAccompanimentTitle(keyword)
+
+	specs := []playlistQuerySpec{
+		// 1) 不限时长，兼顾 30~60 分钟整张专辑合集与数小时百首歌单
+		{keyword: coreQuery + " 歌单 合集", tids: playlistSearchRegionTID, duration: "0", order: "totalrank"},
+		// 2) 长视频分 P 歌单补充（主词结果偏少或翻页时补足更多多 P 歌单）
+		{keyword: coreQuery + " 歌单 分P", tids: playlistSearchRegionTID, duration: "4", order: "totalrank"},
+		// 3) 跨分区兜底（覆盖动画/游戏 OST 等非音乐主分区的多 P 歌单）
+		{keyword: coreQuery + " 歌曲 合集", tids: "all", duration: "0", order: "totalrank"},
+	}
+
+	seenBV := make(map[string]struct{}, 48)
+	var allCands []playlistSearchCandidate
+	pageCounts := make(map[string]int, 48)
+	var firstErr error
+	hasMore := false
+
+	checkBatch := func(batch []playlistSearchCandidate) {
+		toCheck := make([]string, 0, len(batch))
+		for _, cand := range batch {
+			if _, ok := pageCounts[cand.BVID]; ok {
+				continue
+			}
+			toCheck = append(toCheck, cand.BVID)
+			if len(toCheck) >= maxSearchPlaylistCheckCount {
+				break
+			}
+		}
+		if len(toCheck) == 0 {
+			return
+		}
+		jobs := make(chan string, len(toCheck))
+		for _, bv := range toCheck {
+			jobs <- bv
+		}
+		close(jobs)
+
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		workers := searchPlaylistCheckWorkers
+		if len(toCheck) < workers {
+			workers = len(toCheck)
+		}
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for bv := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					n, err := c.PageCount(ctx, bv)
+					if err != nil {
+						continue
+					}
+					mu.Lock()
+					pageCounts[bv] = n
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	for qi, spec := range specs {
+		resp, err := c.rawSearchPlaylistResp(ctx, spec, page)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if resp.Data.NumPages > 0 && page < resp.Data.NumPages {
+			hasMore = true
+		}
+		cands := parseUserSearchPlaylistCandidates(resp, matchTokens, wantAcc)
+		var fresh []playlistSearchCandidate
+		for _, cand := range cands {
+			if _, dup := seenBV[cand.BVID]; dup {
+				continue
+			}
+			seenBV[cand.BVID] = struct{}{}
+			fresh = append(fresh, cand)
+		}
+		if len(fresh) > 0 {
+			allCands = append(allCands, fresh...)
+			checkBatch(fresh)
+		}
+
+		cur := filterAndRankSearchPlaylists(allCands, pageCounts)
+		if len(cur) >= minSearchPlaylistRichCount {
+			return cur, hasMore, nil
+		}
+		if qi >= 1 && len(cur) >= 4 {
+			return cur, hasMore, nil
+		}
+	}
+
+	items := filterAndRankSearchPlaylists(allCands, pageCounts)
+	if len(items) > 0 {
+		return items, hasMore, nil
+	}
+	if firstErr != nil {
+		return nil, false, firstErr
+	}
+	return nil, hasMore, nil
 }
 
 // filterAndRankPlaylists 将带分 P 校验结果的候选整理为最终多 P 歌单列表：

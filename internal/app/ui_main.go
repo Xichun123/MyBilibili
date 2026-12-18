@@ -1038,6 +1038,9 @@ func (a *App) renderSidebarPlaylistItem(pl library.Playlist) {
 			a.selectedPlaylist.Set(pl.ID)
 			a.page.Set(PagePlaylist)
 		})
+		row.ContextMenu(func(m *ui.Menu) {
+			a.buildSidebarPlaylistContextMenu(m, pl)
+		})
 
 		ui.Column().Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Right(5), style.Justify(style.Center)).PassThrough(true).Children(func() {
 			edit := ui.ButtonBase().Key("pl-rename-"+pl.ID).Style(style.Width(editSlot), style.Height(editSlot)).
@@ -2036,6 +2039,14 @@ func (a *App) renderQueueDrawer() {
 				})
 				row.OnClick(func() {
 					a.player.PlayAt(it.Index)
+				})
+				row.ContextMenu(func(m *ui.Menu) {
+					a.buildTrackContextMenu(m, tr, trackMenuOptions{
+						onPlay: func() {
+							a.player.PlayAt(it.Index)
+						},
+						queueIndex: it.Index,
+					})
 				})
 			}).RowHeight(54)
 			qList.Key("desk-queue-scroll").Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Width(style.Fill))

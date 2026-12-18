@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -708,6 +709,9 @@ func (a *App) renderMobileMainContent() {
 
 		renderScroll := func(blockOuterPress bool) {
 			scroll := ui.ScrollView().Key(key).Style(style.Width(style.Fill), style.Height(style.Fill))
+			if page == PageSearch {
+				scroll = scroll.TrackScroll(a.scrollStateFor(key))
+			}
 			if blockOuterPress {
 				// 防止触摸停顿超过 pressDelay 后落到外层 PullToRefresh 容器的 OnPointer，
 				// 导致向上滚动或非顶部拖动被外层 DragAxis 截获。
@@ -729,7 +733,7 @@ func (a *App) renderMobileMainContent() {
 					case PageDiscover:
 						a.renderMobileDiscoverPage(padH)
 					case PageSearch:
-						a.renderMobileSearchPage()
+						a.renderMobileSearchPage(a.scrollStateFor(key))
 					case PageVideoDetail:
 						a.renderMobileVideoDetailPage()
 					case PageSettings:
@@ -1089,7 +1093,8 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 				style.Gap(10),
 			).Children(func() {
 				for _, item := range pst.items {
-					a.renderMobilePlaylistCard(mp, item, dims.coverH)
+					coverH := dims.coverH
+					a.renderMobilePlaylistCard(item, func() float32 { return coverH })
 				}
 			})
 			return
@@ -1127,13 +1132,7 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 	})
 }
 
-func (a *App) renderMobilePlaylistCard(mp mobilePalette, item bilibili.PlaylistItem, coverH float32) {
-	getBmp := func() *ui.Bitmap {
-		a.coverVer.Get()
-		bmp, _ := a.getCover(item.CoverURL)
-		return bmp
-	}
-
+func (a *App) renderMobilePlaylistCard(item bilibili.PlaylistItem, getCoverH func() float32) {
 	// 严格遵循移动端滚动性能红线：不给整卡或封面外层叠加 Overflow(Clip)+Radius，
 	// 封面圆角直接透传至图片原生着色器，信息区单独绘制下圆角 Surface 底色。
 	attrs := []style.Attr{
@@ -1165,13 +1164,13 @@ func (a *App) renderMobilePlaylistCard(mp mobilePalette, item bilibili.PlaylistI
 	card.Children(func() {
 		ui.Box().Key("mplcard-cov-"+item.BVID).Style(
 			style.Width(style.Fill),
-			style.Height(coverH),
+			style.Height(getCoverH),
 		).Children(func() {
-			renderFadeCoverWithPlaceholder(
-				getBmp,
+			a.renderFixedCover(
+				item.CoverURL,
 				26,
-				func() style.Color { return mp.TextMuted },
-				func() style.Color { return mp.SurfaceRaised },
+				func() style.Color { return a.mobilePalette().TextMuted },
+				func() style.Color { return a.mobilePalette().SurfaceRaised },
 				style.Radius(12, 12, 0, 0),
 			)
 			ui.Row().Style(
@@ -1180,7 +1179,7 @@ func (a *App) renderMobilePlaylistCard(mp mobilePalette, item bilibili.PlaylistI
 				style.Bottom(6),
 				style.Padding(2.5, 7),
 				style.Radius(6),
-				style.Background(mp.Accent),
+				style.Background(func() style.Color { return a.mobilePalette().Accent }),
 				style.Align(style.Center),
 				style.Gap(3),
 			).Children(func() {
@@ -1194,16 +1193,16 @@ func (a *App) renderMobilePlaylistCard(mp mobilePalette, item bilibili.PlaylistI
 			style.Grow(1),
 			style.Padding(8, 10, 10, 10),
 			style.Gap(4),
-			style.Background(mp.Surface),
+			style.Background(func() style.Color { return a.mobilePalette().Surface }),
 			style.Radius(0, 0, 12, 12),
 		).Children(func() {
 			ui.Text(item.Title).Style(
 				style.FontSize(13),
 				style.FontWeight(600),
-				style.TextColor(mp.Text),
+				style.TextColor(func() style.Color { return a.mobilePalette().Text }),
 				style.MaxLines(2),
 			)
-			ui.Text(subText).Style(style.FontSize(11.5), style.TextColor(mp.TextSub), style.SingleLine(true))
+			ui.Text(subText).Style(style.FontSize(11.5), style.TextColor(func() style.Color { return a.mobilePalette().TextSub }), style.SingleLine(true))
 		})
 	})
 	card.OnClick(func() {
@@ -1223,11 +1222,6 @@ func (a *App) renderMobileTrackCard(mp mobilePalette, tr bilibili.Track, list []
 		}
 		return 1
 	})
-	getBmp := func() *ui.Bitmap {
-		a.coverVer.Get()
-		bmp, _ := a.getCover(tr.CoverURL)
-		return bmp
-	}
 
 	// 深/浅主题统一由下部信息区绘制 Surface 底色，封面区由图片直接绘制原生圆角，
 	// 避免整卡底色与封面高斯阴影在滚动/越界拉伸时触发大量重复过绘与阴影拆分。
@@ -1251,8 +1245,8 @@ func (a *App) renderMobileTrackCard(mp mobilePalette, tr bilibili.Track, list []
 			style.Width(style.Fill),
 			style.Height(coverH),
 		).Children(func() {
-			renderFadeCoverWithPlaceholder(
-				getBmp,
+			a.renderFixedCover(
+				tr.CoverURL,
 				26,
 				func() style.Color { return mp.TextMuted },
 				func() style.Color { return mp.SurfaceRaised },
@@ -1340,7 +1334,100 @@ func (a *App) renderMobileTrackCard(mp mobilePalette, tr bilibili.Track, list []
 // 搜索页（一体化搜索胶囊 + 出结果自动收起热词 + 宽标题单曲行）
 // ---------------------------------------------------------------------------
 
-func (a *App) renderMobileSearchPage() {
+func (a *App) renderMobilePlaylistSkeletonCard(idx int, getCoverH func() float32) {
+	ui.Column().Key(fmt.Sprintf("mplskel-%d", idx)).Style(
+		style.Width(style.Fill),
+		style.MinWidth(0),
+	).Children(func() {
+		ui.Box().Style(
+			style.Width(style.Fill),
+			style.Height(getCoverH),
+			style.Radius(12, 12, 0, 0),
+			style.Background(func() style.Color { return a.mobilePalette().SurfaceRaised }),
+		)
+		ui.Column().Style(
+			style.Width(style.Fill),
+			style.Padding(10, 10, 12, 10),
+			style.Gap(7),
+			style.Background(func() style.Color { return a.mobilePalette().Surface }),
+			style.Radius(0, 0, 12, 12),
+		).Children(func() {
+			ui.Box().Style(
+				style.Width(style.Fill),
+				style.Height(13),
+				style.Radius(6),
+				style.Background(func() style.Color { return a.mobilePalette().SurfaceRaised }),
+			)
+			ui.Box().Style(
+				style.Width(92),
+				style.Height(11),
+				style.Radius(5),
+				style.Background(func() style.Color { return a.mobilePalette().SurfaceRaised.Alpha(0.72) }),
+			)
+		})
+	})
+}
+
+func (a *App) renderMobileTrackSkeletonRow(idx int) {
+	ui.Row().Key(fmt.Sprintf("mtrskel-%d", idx)).Style(
+		style.Width(style.Fill),
+		style.Padding(8, 6),
+		style.Align(style.Center),
+		style.Gap(10),
+	).Children(func() {
+		ui.Box().Style(
+			style.Width(58),
+			style.Height(42),
+			style.Radius(8),
+			style.Background(func() style.Color { return a.mobilePalette().SurfaceRaised }),
+		)
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(7)).Children(func() {
+			ui.Box().Style(
+				style.Width(170),
+				style.Height(13),
+				style.Radius(6),
+				style.Background(func() style.Color { return a.mobilePalette().SurfaceRaised }),
+			)
+			ui.Box().Style(
+				style.Width(108),
+				style.Height(11),
+				style.Radius(5),
+				style.Background(func() style.Color { return a.mobilePalette().SurfaceRaised.Alpha(0.72) }),
+			)
+		})
+	})
+}
+
+func (a *App) renderMobileSearchPage(scrollState *ui.ScrollState) {
+	c := ui.Current()
+	const padH float32 = 14
+
+	// 临近底部约两行时自动预取下一页，避免用户顶到底部边界再手动等待加载；
+	// 仅在主动向下滚动（y > 0）时触发，不干扰初始渲染与无头单测。
+	if scrollState != nil {
+		ui.Effect(func() {
+			y := scrollState.Y()
+			maxY := scrollState.MaxY()
+			if y <= 0 || maxY <= 0 || maxY-y > 460 {
+				return
+			}
+			mode := a.searchMode.Peek()
+			a.dataMu.RLock()
+			var canLoad bool
+			if mode == SearchModePlaylists {
+				canLoad = len(a.searchPlaylists) > 0 && a.searchPlaylistHasMore && !a.searchPlaylistLoading && !a.searchPlaylistLoadingMore && a.searchPlaylistQuery != ""
+			} else {
+				canLoad = len(a.searchResults) > 0 && a.searchHasMore && !a.searchLoading && !a.searchLoadingMore && a.searchTracksQuery != ""
+			}
+			a.dataMu.RUnlock()
+			if canLoad {
+				a.postMain(func() {
+					a.LoadMoreSearch()
+				})
+			}
+		})
+	}
+
 	ui.Text("搜索").Style(
 		style.FontSize(24),
 		style.FontWeight(800),
@@ -1368,7 +1455,7 @@ func (a *App) renderMobileSearchPage() {
 		}),
 	).Children(func() {
 		ui.Icon(iconSearch).Style(style.Width(16), style.Height(16), style.TextColor(func() style.Color { return a.mobilePalette().TextMuted }))
-		inp := a.bindTextInput(ui.TextInputBase(a.searchInput).Placeholder("搜歌名、歌手、Live 或粘贴 BV 号…").OnSubmit(func() {
+		inp := a.bindTextInput(ui.TextInputBase(a.searchInput).Placeholder("搜歌名、歌手、歌单或粘贴 BV 号…").OnSubmit(func() {
 			a.RunSearch(a.searchInput.Peek())
 		}))
 		inp.Key("mob-search").FocusRing(false).Style(
@@ -1381,12 +1468,7 @@ func (a *App) renderMobileSearchPage() {
 			ui.Dynamic(func() {
 				mp := a.mobilePalette()
 				mobCircleIconBtn(iconClose, 12, 26, mp.Text, mp.TextMuted.Alpha(0.24), "清空搜索").Key("mob-search-clear").OnClick(func() {
-					a.searchInput.Set("")
-					a.dataMu.Lock()
-					a.searchResults = nil
-					a.searchErr = ""
-					a.dataMu.Unlock()
-					bumpSig(a.searchVer)
+					a.ClearSearch()
 				})
 			})
 		})
@@ -1398,88 +1480,343 @@ func (a *App) renderMobileSearchPage() {
 		})
 	})
 
-	// 搜索历史与结果区
-	ui.Dynamic(func() {
+	// 单曲 / 歌单分段切换
+	mobSegmentedControl("mob-search-mode", searchModeLabels, func() int {
+		return int(a.searchMode.Get())
+	}, a.mobilePalette, func(idx int) {
+		a.SelectSearchMode(SearchMode(idx))
+	})
+
+	gridDims := ui.NewMemo(func() struct {
+		cols   int
+		coverH float32
+	} {
+		w := c.Size().Get().Width
+		if w <= 0 {
+			w = 360
+		}
+		cols := 2
+		if w >= 620 {
+			cols = 3
+		}
+		gap := float32(10)
+		cardW := (w - padH*2 - gap*float32(cols-1)) / float32(cols)
+		coverH := max(float32(94), min(float32(150), cardW*0.62))
+		return struct {
+			cols   int
+			coverH float32
+		}{cols: cols, coverH: coverH}
+	})
+
+	searchPlaylistItems := ui.NewMemoFunc(func() []bilibili.PlaylistItem {
 		a.searchVer.Get()
-		a.libraryVer.Get()
-		mp := a.mobilePalette()
-
+		if a.searchMode.Get() != SearchModePlaylists {
+			return nil
+		}
 		a.dataMu.RLock()
-		results := append([]bilibili.Track(nil), a.searchResults...)
-		loading := a.searchLoading
-		errMsg := a.searchErr
+		res := append([]bilibili.PlaylistItem(nil), a.searchPlaylists...)
 		a.dataMu.RUnlock()
+		return res
+	}, slices.Equal)
 
-		if len(results) == 0 && !loading {
-			if searchHist := a.store.SearchHistory(); len(searchHist) > 0 {
-				ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
-					ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
-						mobSectionHeader("最近搜索", mp)
-						clrHist := ui.ButtonBase().Key("mob-shist-clear").Style(
-							style.Height(26),
-							style.Padding(0, 8),
-							style.Radius(13),
-							style.Align(style.Center),
-							style.Justify(style.Center),
-							style.Cursor(style.CursorPointer),
-						).FocusRing(false).Label("清空搜索历史")
-						clrHist.Children(func() {
-							ui.Text("清空").Style(style.FontSize(12), style.FontWeight(500), style.TextColor(mp.TextMuted), style.NoWrap(true))
-						})
-						clrHist.OnClick(func() {
-							_ = a.store.ClearSearchHistory()
-							bumpSig(a.libraryVer)
-						})
+	searchTrackItems := indexedTracksMemo(func() []bilibili.Track {
+		a.searchVer.Get()
+		if a.searchMode.Get() != SearchModeTracks {
+			return nil
+		}
+		a.dataMu.RLock()
+		res := append([]bilibili.Track(nil), a.searchResults...)
+		a.dataMu.RUnlock()
+		return res
+	})
+
+	searchStatus := ui.NewMemo(func() string {
+		a.searchVer.Get()
+		mode := a.searchMode.Get()
+		a.dataMu.RLock()
+		defer a.dataMu.RUnlock()
+		if mode == SearchModePlaylists {
+			if a.searchPlaylistLoading {
+				return "loading_playlists"
+			}
+			if a.searchPlaylistErr != "" {
+				return "err_playlists:" + a.searchPlaylistErr
+			}
+			if a.searchPlaylistLoaded && len(a.searchPlaylists) == 0 {
+				return "empty_playlists_searched:" + a.searchPlaylistQuery
+			}
+			if len(a.searchPlaylists) == 0 {
+				return "empty_playlists"
+			}
+			return "ready_playlists"
+		}
+		if a.searchLoading {
+			return "loading"
+		}
+		if a.searchErr != "" {
+			return "err:" + a.searchErr
+		}
+		if a.searchTracksLoaded && len(a.searchResults) == 0 {
+			return "empty_searched:" + a.searchTracksQuery
+		}
+		if len(a.searchResults) == 0 {
+			return "empty"
+		}
+		return "ready"
+	})
+
+	showRecentHistory := ui.NewMemo(func() bool {
+		st := searchStatus.Get()
+		return st == "empty" || st == "empty_playlists" ||
+			strings.HasPrefix(st, "empty_searched:") || strings.HasPrefix(st, "empty_playlists_searched:") ||
+			strings.HasPrefix(st, "err:") || strings.HasPrefix(st, "err_playlists:")
+	})
+
+	// 最近搜索仅在空态/出错态展示，独立订阅 libraryVer，绝不触发结果网格整树重建。
+	ui.Show(showRecentHistory.Get, func() {
+		ui.Dynamic(func() {
+			a.libraryVer.Get()
+			mp := a.mobilePalette()
+			searchHist := a.store.SearchHistory()
+			if len(searchHist) == 0 {
+				return
+			}
+			ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
+					mobSectionHeader("最近搜索", mp)
+					clrHist := ui.ButtonBase().Key("mob-shist-clear").Style(
+						style.Height(26),
+						style.Padding(0, 8),
+						style.Radius(13),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+					).FocusRing(false).Label("清空搜索历史")
+					clrHist.Children(func() {
+						ui.Text("清空").Style(style.FontSize(12), style.FontWeight(500), style.TextColor(mp.TextMuted), style.NoWrap(true))
 					})
-					ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8)).Children(func() {
-						for i, kw := range searchHist {
-							q := kw
-							mobChip(q, false, mp).Key(fmt.Sprintf("mob-shist-%d", i)).OnClick(func() {
-								a.RunSearch(q)
-							})
-						}
+					clrHist.OnClick(func() {
+						_ = a.store.ClearSearchHistory()
+						bumpSig(a.libraryVer)
 					})
 				})
-			}
-		}
-
-		if loading {
-			mobEmptyState(iconSearch, "正在搜索 B 站曲库", "为你匹配高清音频与原视频…", "", "", nil, mp)
-			return
-		}
-		if errMsg != "" {
-			mobEmptyState(iconSearch, "搜索出错", errMsg, "", "", nil, mp)
-			return
-		}
-		if len(results) == 0 {
-			mobEmptyState(iconSearch, "发现想听的音乐", "输入歌名、歌手，或粘贴 B 站视频链接", "", "", nil, mp)
-			return
-		}
-
-		ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Padding(0, 2)).Children(func() {
-			ui.Textf("搜索结果 · %d 首", len(results)).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(mp.TextSub))
-			clr := ui.ButtonBase().Key("mob-search-reset").Style(
-				style.Height(28),
-				style.Padding(0, 8),
-				style.Radius(14),
-				style.Align(style.Center),
-				style.Justify(style.Center),
-				style.Cursor(style.CursorPointer),
-			).FocusRing(false).Label("清除结果")
-			clr.Children(func() {
-				ui.Text("清除结果").Style(style.FontSize(12), style.FontWeight(500), style.TextColor(mp.TextSub), style.NoWrap(true))
-			})
-			clr.OnClick(func() {
-				a.searchInput.Set("")
-				a.dataMu.Lock()
-				a.searchResults = nil
-				a.searchErr = ""
-				a.dataMu.Unlock()
-				bumpSig(a.searchVer)
+				ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8)).Children(func() {
+					for i, kw := range searchHist {
+						q := kw
+						mobChip(q, false, mp).Key(fmt.Sprintf("mob-shist-%d", i)).OnClick(func() {
+							a.RunSearch(q)
+						})
+					}
+				})
 			})
 		})
+	})
 
-		a.renderMobileTrackList(mp, results, "")
+	type loadMoreFooter struct {
+		hasMore     bool
+		loadingMore bool
+		page        int
+	}
+	plFooter := ui.NewMemo(func() loadMoreFooter {
+		a.searchVer.Get()
+		a.dataMu.RLock()
+		st := loadMoreFooter{
+			hasMore:     a.searchPlaylistHasMore,
+			loadingMore: a.searchPlaylistLoadingMore,
+			page:        a.searchPlaylistPage,
+		}
+		a.dataMu.RUnlock()
+		return st
+	})
+	trFooter := ui.NewMemo(func() loadMoreFooter {
+		a.searchVer.Get()
+		a.dataMu.RLock()
+		st := loadMoreFooter{
+			hasMore:     a.searchHasMore,
+			loadingMore: a.searchLoadingMore,
+			page:        a.searchPage,
+		}
+		a.dataMu.RUnlock()
+		return st
+	})
+
+	// 结果区使用 DynamicOn(searchStatus) + ui.For 增量挂载：
+	// 点击「加载更多」或新页到达时只增量追加新卡片/行并刷新底部按钮，绝不销毁重建已有几十张卡片。
+	ui.DynamicOn(searchStatus.Get, func(st string) {
+		switch {
+		case st == "loading_playlists":
+			ui.Dynamic(func() {
+				mobEmptyState(iconPlaylist, "正在筛选多 P 歌单", "为你匹配高口碑分 P 歌单…", "", "", nil, a.mobilePalette())
+			})
+		case strings.HasPrefix(st, "err_playlists:"):
+			msg := strings.TrimPrefix(st, "err_playlists:")
+			ui.Dynamic(func() {
+				mobEmptyState(iconPlaylist, "搜索出错", msg, "重试", "mob-search-pl-retry", func() {
+					a.RunSearch(a.searchInput.Peek())
+				}, a.mobilePalette())
+			})
+		case strings.HasPrefix(st, "empty_playlists_searched:"):
+			kw := strings.TrimPrefix(st, "empty_playlists_searched:")
+			ui.Dynamic(func() {
+				mobEmptyState(iconPlaylist, "暂未找到相关歌单", fmt.Sprintf("未筛到与「%s」相关的多 P 歌单，可切到单曲查看全部视频", kw), "切到单曲", "mob-search-to-tracks", func() {
+					a.SelectSearchMode(SearchModeTracks)
+				}, a.mobilePalette())
+			})
+		case st == "empty_playlists":
+			ui.Dynamic(func() {
+				mobEmptyState(iconPlaylist, "单独搜索 B 站歌单", "输入歌手、曲风或场景，只看真实多 P 歌单", "", "", nil, a.mobilePalette())
+			})
+		case st == "ready_playlists":
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Padding(0, 2)).Children(func() {
+				ui.Text(func() string {
+					return fmt.Sprintf("歌单结果 · %d 个", len(searchPlaylistItems.Get()))
+				}).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(func() style.Color { return a.mobilePalette().TextSub }))
+				clr := ui.ButtonBase().Key("mob-search-pl-reset").Style(
+					style.Height(28),
+					style.Padding(0, 8),
+					style.Radius(14),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Cursor(style.CursorPointer),
+				).FocusRing(false).Label("清除结果")
+				clr.Children(func() {
+					ui.Text("清除结果").Style(style.FontSize(12), style.FontWeight(500), style.TextColor(func() style.Color { return a.mobilePalette().TextSub }), style.NoWrap(true))
+				})
+				clr.OnClick(func() {
+					a.ClearSearch()
+				})
+			})
+			ui.Box().Style(
+				style.Width(style.Fill),
+				style.Dynamic(func() style.Attr {
+					return style.Columns(style.Repeat(gridDims.Get().cols, style.Fr(1)))
+				}),
+				style.Gap(10),
+			).Children(func() {
+				ui.For(searchPlaylistItems.Get, func(it bilibili.PlaylistItem) string {
+					return it.BVID
+				}, func(it bilibili.PlaylistItem) {
+					a.renderMobilePlaylistCard(it, func() float32 { return gridDims.Get().coverH })
+				})
+			})
+			ui.DynamicOn(plFooter.Get, func(ft loadMoreFooter) {
+				if ft.hasMore {
+					if ft.loadingMore {
+						// 加载下一页时立刻展开 4 张轻量骨架卡片提供可继续下滑的缓冲空间，
+						// 避免用户在底端继续下滑撞入 Android overscrollStretch 弹性锁死区；
+						// 新页返回后原位平滑替换为真实歌单卡片。
+						ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.Padding(2, 0, 4, 0)).Children(func() {
+							ui.Box().Style(
+								style.Width(style.Fill),
+								style.Dynamic(func() style.Attr {
+									return style.Columns(style.Repeat(gridDims.Get().cols, style.Fr(1)))
+								}),
+								style.Gap(10),
+							).Children(func() {
+								for i := range 4 {
+									a.renderMobilePlaylistSkeletonCard(i, func() float32 { return gridDims.Get().coverH })
+								}
+							})
+							ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(4, 0)).Children(func() {
+								ui.Text("正在筛选更多歌单…").Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(func() style.Color { return a.mobilePalette().TextMuted }))
+							})
+						})
+						return
+					}
+					ui.Dynamic(func() {
+						mp := a.mobilePalette()
+						ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(8, 0, 4, 0)).Children(func() {
+							mobActionPill(nil, "加载更多歌单", mp.SurfaceRaised, mp.Text, 36).Key("mob-search-pl-more").OnClick(func() {
+								a.LoadMoreSearch()
+							})
+						})
+					})
+				} else if ft.page > 1 {
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(8, 0, 4, 0)).Children(func() {
+						ui.Text("已加载全部相关歌单").Style(style.FontSize(12), style.TextColor(func() style.Color { return a.mobilePalette().TextMuted }))
+					})
+				}
+			})
+		case st == "loading":
+			ui.Dynamic(func() {
+				mobEmptyState(iconSearch, "正在搜索 B 站曲库", "为你匹配高清音频与原视频…", "", "", nil, a.mobilePalette())
+			})
+		case strings.HasPrefix(st, "err:"):
+			msg := strings.TrimPrefix(st, "err:")
+			ui.Dynamic(func() {
+				mobEmptyState(iconSearch, "搜索出错", msg, "", "", nil, a.mobilePalette())
+			})
+		case strings.HasPrefix(st, "empty_searched:"):
+			kw := strings.TrimPrefix(st, "empty_searched:")
+			ui.Dynamic(func() {
+				mobEmptyState(iconSearch, "未找到相关歌曲", fmt.Sprintf("没有找到与「%s」相关的视频，换个关键词试试", kw), "", "", nil, a.mobilePalette())
+			})
+		case st == "empty":
+			ui.Dynamic(func() {
+				mobEmptyState(iconSearch, "发现想听的音乐", "输入歌名、歌手，或粘贴 B 站视频链接", "", "", nil, a.mobilePalette())
+			})
+		default:
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Padding(0, 2)).Children(func() {
+				ui.Text(func() string {
+					return fmt.Sprintf("搜索结果 · %d 首", len(searchTrackItems.Get()))
+				}).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(func() style.Color { return a.mobilePalette().TextSub }))
+				clr := ui.ButtonBase().Key("mob-search-reset").Style(
+					style.Height(28),
+					style.Padding(0, 8),
+					style.Radius(14),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Cursor(style.CursorPointer),
+				).FocusRing(false).Label("清除结果")
+				clr.Children(func() {
+					ui.Text("清除结果").Style(style.FontSize(12), style.FontWeight(500), style.TextColor(func() style.Color { return a.mobilePalette().TextSub }), style.NoWrap(true))
+				})
+				clr.OnClick(func() {
+					a.ClearSearch()
+				})
+			})
+
+			getSearchTracks := func() []bilibili.Track {
+				a.dataMu.RLock()
+				res := append([]bilibili.Track(nil), a.searchResults...)
+				a.dataMu.RUnlock()
+				return res
+			}
+			ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+				ui.For(searchTrackItems.Get, func(it indexedTrack) string {
+					return fmt.Sprintf("%d:%s", it.Index, it.Track.Key())
+				}, func(it indexedTrack) {
+					a.renderMobileTrackRow(getSearchTracks, it.Index, it.Track, "", false)
+				})
+			})
+			ui.DynamicOn(trFooter.Get, func(ft loadMoreFooter) {
+				if ft.hasMore {
+					if ft.loadingMore {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(2), style.Padding(2, 0, 4, 0)).Children(func() {
+							for i := range 4 {
+								a.renderMobileTrackSkeletonRow(i)
+							}
+							ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(6, 0, 4, 0)).Children(func() {
+								ui.Text("正在加载…").Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(func() style.Color { return a.mobilePalette().TextMuted }))
+							})
+						})
+						return
+					}
+					ui.Dynamic(func() {
+						mp := a.mobilePalette()
+						ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(8, 0, 4, 0)).Children(func() {
+							mobActionPill(nil, "加载更多", mp.SurfaceRaised, mp.Text, 36).Key("mob-search-tr-more").OnClick(func() {
+								a.LoadMoreSearch()
+							})
+						})
+					})
+				} else if ft.page > 1 {
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(8, 0, 4, 0)).Children(func() {
+						ui.Text("已显示全部结果").Style(style.FontSize(12), style.TextColor(func() style.Color { return a.mobilePalette().TextMuted }))
+					})
+				}
+			})
+		}
 	})
 }
 
@@ -2002,157 +2339,188 @@ func (a *App) renderMobileVideoDetailPage() {
 // 移动端曲目列表（16:10 缩略图 + 角标分 P + 超宽歌名空间）
 // ---------------------------------------------------------------------------
 
-func (a *App) renderMobileTrackList(mp mobilePalette, tracks []bilibili.Track, localPlaylistID string) {
+func (a *App) renderMobileTrackList(_ mobilePalette, tracks []bilibili.Track, localPlaylistID string) {
 	isDetailPage := a.page.Peek() == PageVideoDetail
+	getTracks := func() []bilibili.Track { return tracks }
 	ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 		for i, item := range tracks {
-			idx := i
-			tr := item
-			hasMultiP := ui.NewMemo(func() bool {
-				if isDetailPage {
-					return false
-				}
-				p := a.trackTotalPages(tr)
-				return p > 1 || (p == 0 && tr.Duration >= 10*60)
-			})
+			a.renderMobileTrackRow(getTracks, i, item, localPlaylistID, isDetailPage)
+		}
+	})
+}
 
-			isCurrent := ui.NewMemo(func() bool {
-				a.playerVer.Get()
-				return isCurrentTrack(a.player.Snapshot().Track, tr)
-			})
-			isPlaying := ui.NewMemo(func() bool {
-				a.playerVer.Get()
-				return a.player.Snapshot().Playing
-			})
-			getBmp := func() *ui.Bitmap {
-				a.coverVer.Get()
-				bmp, _ := a.getCover(tr.CoverURL)
-				return bmp
+func (a *App) renderMobileTrackRow(getTracks func() []bilibili.Track, idx int, tr bilibili.Track, localPlaylistID string, isDetailPage bool) {
+	hasMultiP := ui.NewMemo(func() bool {
+		if isDetailPage {
+			return false
+		}
+		p := a.trackTotalPages(tr)
+		return p > 1 || (p == 0 && tr.Duration >= 10*60)
+	})
+
+	isCurrent := ui.NewMemo(func() bool {
+		a.playerVer.Get()
+		return isCurrentTrack(a.player.Snapshot().Track, tr)
+	})
+	isPlaying := ui.NewMemo(func() bool {
+		a.playerVer.Get()
+		return a.player.Snapshot().Playing
+	})
+
+	row := ui.Row().Key(fmt.Sprintf("mtr-%d-%s", idx, tr.Key())).Style(
+		style.Width(style.Fill),
+		style.Padding(8, 6),
+		style.Radius(12),
+		style.Background(func() style.Color {
+			if isCurrent.Get() {
+				return a.mobilePalette().AccentSoft
 			}
-
-			row := ui.Row().Key(fmt.Sprintf("mtr-%d-%s", idx, tr.Key())).Style(
-				style.Width(style.Fill),
-				style.Padding(8, 6),
-				style.Radius(12),
-				style.Background(func() style.Color {
-					if isCurrent.Get() {
-						return mp.AccentSoft
-					}
-					return style.Transparent
-				}),
-				style.Align(style.Center),
-				style.Gap(10),
-				style.Cursor(style.CursorPointer),
+			return style.Transparent
+		}),
+		style.Align(style.Center),
+		style.Gap(10),
+		style.Cursor(style.CursorPointer),
+	)
+	row.Children(func() {
+		thumb := ui.ButtonBase().Key(fmt.Sprintf("mtr-th-%d-%s", idx, tr.Key())).Style(
+			style.Width(58),
+			style.Height(42),
+			style.Cursor(style.CursorPointer),
+		).FocusRing(false).Label(func() string {
+			if hasMultiP.Get() {
+				return "展开视频分 P"
+			}
+			return "播放 " + tr.DisplayTitle()
+		})
+		thumb.Children(func() {
+			a.renderFixedCover(
+				tr.CoverURL,
+				16,
+				func() style.Color { return a.mobilePalette().TextMuted },
+				func() style.Color { return a.mobilePalette().SurfaceRaised },
+				style.Radius(8),
 			)
-			row.Children(func() {
-				thumb := ui.ButtonBase().Key(fmt.Sprintf("mtr-th-%d-%s", idx, tr.Key())).Style(
-					style.Width(58),
-					style.Height(42),
-					style.Cursor(style.CursorPointer),
-				).FocusRing(false).Label(func() string {
-					if hasMultiP.Get() {
-						return "展开视频分 P"
-					}
-					return "播放 " + tr.DisplayTitle()
-				})
-				thumb.Children(func() {
-					renderFadeCoverWithPlaceholder(getBmp, 16, func() style.Color { return mp.TextMuted }, func() style.Color { return mp.SurfaceRaised }, style.Radius(8))
-					ui.Show(hasMultiP.Get, func() {
-						ui.Box().Style(
-							style.Position(style.Absolute),
-							style.Right(3),
-							style.Bottom(3),
-							style.Padding(1, 4),
-							style.Radius(4),
-							style.Background(style.RGBA(0, 0, 0, 0.72)),
-						).PassThrough(true).Children(func() {
-							ui.Text(func() string {
-								if p := a.trackTotalPages(tr); p > 1 {
-									return fmt.Sprintf("%dP", p)
-								}
-								return "分P"
-							}).Style(style.FontSize(9), style.FontWeight(700), style.FontFeatures("tnum"), style.TextColor(colorWhite), style.NoWrap(true))
-						})
-					})
-				})
-				thumb.OnClick(func() {
-					p := a.peekTrackTotalPages(tr)
-					if !isDetailPage && (p > 1 || (p == 0 && tr.Duration >= 10*60)) {
-						a.OpenVideoDetail(tr.BVID)
-					} else {
-						a.player.PlayQueue(tracks, idx)
-					}
-				})
-
-				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(5)).Children(func() {
-						ui.Show(isCurrent.Get, func() {
-							ui.Box().Style(style.NoShrink(true)).Label(func() string {
-								if isPlaying.Get() {
-									return "正在播放"
-								}
-								return "当前已暂停"
-							}).Children(func() {
-								ui.Icon(iconEqualizer).Style(style.Width(12), style.Height(12), style.TextColor(func() style.Color {
-									if isPlaying.Get() {
-										return mp.Accent
-									}
-									return mp.Accent.Alpha(0.55)
-								}))
-							})
-						})
-						ui.Text(tr.DisplayTitle()).Style(
-							style.FontSize(14),
-							style.FontWeight(600),
-							style.TextColor(func() style.Color {
-								if isCurrent.Get() {
-									return mp.Accent
-								}
-								return mp.Text
-							}),
-							style.SingleLine(true),
-							style.Grow(1),
-							style.MinWidth(0),
-						)
-					})
-					sub := tr.Subtitle()
-					if tr.Duration > 0 {
-						sub = fmt.Sprintf("%s · %s", sub, formatSeconds(tr.Duration))
-					}
-					ui.Text(sub).Style(style.FontSize(12), style.TextColor(mp.TextSub), style.SingleLine(true))
-				})
-
-				ui.Row().Style(style.Align(style.Center), style.Gap(2)).Children(func() {
-					ui.Dynamic(func() {
-						a.cacheVer.Get()
-						if pct, busy := a.downloadPct(tr.Key()); busy {
-							ui.Textf("%d%%", pct).Style(style.FontSize(11), style.FontWeight(700), style.FontFeatures("tnum"), style.TextColor(mp.Accent), style.Padding(0, 6), style.NoWrap(true))
-						} else if a.cacheMgr != nil && a.cacheMgr.IsPinned(tr.Key()) {
-							ui.Box().Style(style.Width(32), style.Height(32), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-								ui.Icon(iconCheck).Style(style.Width(15), style.Height(15), style.TextColor(mp.Accent))
-							})
-						} else {
-							mobCircleIconBtn(iconDownload, 16, 32, mp.TextMuted, style.Transparent, "离线下载").Key(fmt.Sprintf("mtr-dl-%d-%s", idx, tr.Key())).OnClick(func() {
-								a.DownloadTrack(tr)
-							})
+			ui.Show(hasMultiP.Get, func() {
+				ui.Box().Style(
+					style.Position(style.Absolute),
+					style.Right(3),
+					style.Bottom(3),
+					style.Padding(1, 4),
+					style.Radius(4),
+					style.Background(style.RGBA(0, 0, 0, 0.72)),
+				).PassThrough(true).Children(func() {
+					ui.Text(func() string {
+						if p := a.trackTotalPages(tr); p > 1 {
+							return fmt.Sprintf("%dP", p)
 						}
-					})
-
-					mobCircleIconBtn(iconPlus, 16, 32, mp.TextMuted, style.Transparent, "添加到歌单").Key(fmt.Sprintf("mtr-add-%d-%s", idx, tr.Key())).OnClick(func() {
-						a.openAddToPlaylistModal(tr)
-					})
-					if localPlaylistID != "" {
-						plID := localPlaylistID
-						mobCircleIconBtn(iconTrash, 15, 32, mp.TextMuted, style.Transparent, "移除").Key(fmt.Sprintf("mtr-rm-%d-%s", idx, tr.Key())).OnClick(func() {
-							_ = a.store.RemoveTrackFromPlaylist(plID, tr.Key())
-							bumpSig(a.libraryVer)
-						})
-					}
+						return "分P"
+					}).Style(style.FontSize(9), style.FontWeight(700), style.FontFeatures("tnum"), style.TextColor(colorWhite), style.NoWrap(true))
 				})
 			})
-			row.OnClick(func() {
-				a.player.PlayQueue(tracks, idx)
+		})
+		thumb.OnClick(func() {
+			p := a.peekTrackTotalPages(tr)
+			if !isDetailPage && (p > 1 || (p == 0 && tr.Duration >= 10*60)) {
+				a.OpenVideoDetail(tr.BVID)
+			} else if list := getTracks(); idx >= 0 && idx < len(list) {
+				a.player.PlayQueue(list, idx)
+			}
+		})
+
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(5)).Children(func() {
+				ui.Show(isCurrent.Get, func() {
+					ui.Box().Style(style.NoShrink(true)).Label(func() string {
+						if isPlaying.Get() {
+							return "正在播放"
+						}
+						return "当前已暂停"
+					}).Children(func() {
+						ui.Icon(iconEqualizer).Style(style.Width(12), style.Height(12), style.TextColor(func() style.Color {
+							accent := a.mobilePalette().Accent
+							if isPlaying.Get() {
+								return accent
+							}
+							return accent.Alpha(0.55)
+						}))
+					})
+				})
+				ui.Text(tr.DisplayTitle()).Style(
+					style.FontSize(14),
+					style.FontWeight(600),
+					style.TextColor(func() style.Color {
+						mp := a.mobilePalette()
+						if isCurrent.Get() {
+							return mp.Accent
+						}
+						return mp.Text
+					}),
+					style.SingleLine(true),
+					style.Grow(1),
+					style.MinWidth(0),
+				)
 			})
+			sub := tr.Subtitle()
+			if tr.Duration > 0 {
+				sub = fmt.Sprintf("%s · %s", sub, formatSeconds(tr.Duration))
+			}
+			ui.Text(sub).Style(style.FontSize(12), style.TextColor(func() style.Color { return a.mobilePalette().TextSub }), style.SingleLine(true))
+		})
+
+		ui.Row().Style(style.Align(style.Center), style.Gap(2)).Children(func() {
+			ui.Dynamic(func() {
+				a.cacheVer.Get()
+				mp := a.mobilePalette()
+				if pct, busy := a.downloadPct(tr.Key()); busy {
+					ui.Textf("%d%%", pct).Style(style.FontSize(11), style.FontWeight(700), style.FontFeatures("tnum"), style.TextColor(mp.Accent), style.Padding(0, 6), style.NoWrap(true))
+				} else if a.cacheMgr != nil && a.cacheMgr.IsPinned(tr.Key()) {
+					ui.Box().Style(style.Width(32), style.Height(32), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						ui.Icon(iconCheck).Style(style.Width(15), style.Height(15), style.TextColor(mp.Accent))
+					})
+				} else {
+					mobCircleIconBtn(iconDownload, 16, 32, mp.TextMuted, style.Transparent, "离线下载").Key(fmt.Sprintf("mtr-dl-%d-%s", idx, tr.Key())).OnClick(func() {
+						a.DownloadTrack(tr)
+					})
+				}
+			})
+
+			addBtn := ui.ButtonBase().Key(fmt.Sprintf("mtr-add-%d-%s", idx, tr.Key())).Style(
+				style.Width(32),
+				style.Height(32),
+				style.Radius(16),
+				style.Align(style.Center),
+				style.Justify(style.Center),
+				style.Cursor(style.CursorPointer),
+			).FocusRing(false).Label("添加到歌单")
+			addBtn.Children(func() {
+				ui.Icon(iconPlus).Style(style.Width(16), style.Height(16), style.TextColor(func() style.Color { return a.mobilePalette().TextMuted }))
+			})
+			addBtn.OnClick(func() {
+				a.openAddToPlaylistModal(tr)
+			})
+			if localPlaylistID != "" {
+				plID := localPlaylistID
+				rmBtn := ui.ButtonBase().Key(fmt.Sprintf("mtr-rm-%d-%s", idx, tr.Key())).Style(
+					style.Width(32),
+					style.Height(32),
+					style.Radius(16),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Cursor(style.CursorPointer),
+				).FocusRing(false).Label("移除")
+				rmBtn.Children(func() {
+					ui.Icon(iconTrash).Style(style.Width(15), style.Height(15), style.TextColor(func() style.Color { return a.mobilePalette().TextMuted }))
+				})
+				rmBtn.OnClick(func() {
+					_ = a.store.RemoveTrackFromPlaylist(plID, tr.Key())
+					bumpSig(a.libraryVer)
+				})
+			}
+		})
+	})
+	row.OnClick(func() {
+		if list := getTracks(); idx >= 0 && idx < len(list) {
+			a.player.PlayQueue(list, idx)
 		}
 	})
 }
@@ -3272,7 +3640,7 @@ func (a *App) renderMobileBottomNav() {
 func (a *App) mobileNowPlayingTopBg(snap player.Snapshot) style.Color {
 	coverAccent := style.Hex("#3A2540")
 	if snap.Track != nil {
-		_, _, coverAccent = a.getCoverFull(snap.Track.CoverURL)
+		_, coverAccent = a.getCover(snap.Track.CoverURL)
 	}
 	topBg, _ := backdropGradientColors(coverAccent)
 	return topBg
