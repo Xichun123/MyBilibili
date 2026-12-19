@@ -133,65 +133,100 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 					a.renderDesktopRoomButton(true)
-					ui.Dynamic(func() {
+					type npTopTrackState struct {
+						key        string
+						bvid       string
+						totalPages int
+						dlPct      int
+						dlBusy     bool
+						pinned     bool
+					}
+					topTrackState := ui.NewMemo(func() npTopTrackState {
 						a.playerVer.Get()
 						a.cacheVer.Get()
 						snap := a.player.Snapshot()
 						if snap.Track == nil {
-							return
+							return npTopTrackState{}
 						}
 						tr := *snap.Track
-
-						if pct, busy := a.downloadPct(tr.Key()); busy {
+						pct, busy := a.downloadPct(tr.Key())
+						pinned := a.cacheMgr != nil && a.cacheMgr.IsPinned(tr.Key())
+						return npTopTrackState{
+							key:        tr.Key(),
+							bvid:       tr.BVID,
+							totalPages: tr.TotalPages,
+							dlPct:      pct,
+							dlBusy:     busy,
+							pinned:     pinned,
+						}
+					})
+					ui.DynamicOn(topTrackState.Get, func(st npTopTrackState) {
+						if st.key == "" {
+							return
+						}
+						if st.dlBusy {
 							ui.Box().Style(s.Padding(3, 8), s.Radius(6), s.Background(colorWhite.Alpha(0.16))).Children(func() {
-								ui.Textf("下载 %d%%", pct).Style(s.FontSize(11), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(textMain), s.NoWrap(true))
+								ui.Textf("下载 %d%%", st.dlPct).Style(s.FontSize(11), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(textMain), s.NoWrap(true))
 							})
-						} else if a.cacheMgr != nil && a.cacheMgr.IsPinned(tr.Key()) {
+						} else if st.pinned {
 							iconButton(iconCheck, 16, npPal.Accent, "已离线下载").Key("np-dl-done").OnClick(func() {
 								a.showToast("已离线下载，无网也可播放")
 							})
 						} else {
 							iconButton(iconDownload, 16, textSub, "离线下载当前曲目").Key("np-dl-btn").OnClick(func() {
-								a.DownloadTrack(tr)
+								if cur := a.player.Snapshot().Track; cur != nil {
+									a.DownloadTrack(*cur)
+								}
 							})
 						}
-
-						if deskSupported {
-							iconButtonDyn(
-								func() *ui.SVG { return iconDesk },
-								16,
-								func() s.Color {
-									if a.deskCfg.Get().Enabled {
-										return npPal.Accent
-									}
-									return textSub
-								},
-								func() string { return "桌面悬浮歌词" },
-							).Key("np-desk").OnClick(func() {
-								a.SetDeskEnabled(!a.deskCfg.Peek().Enabled)
-							})
-						}
-
-						if tr.TotalPages > 1 {
-							glassPill(fmt.Sprintf("%dP 分集", tr.TotalPages), "查看全部视频分 P", false, func() {
+						if st.totalPages > 1 {
+							bvid := st.bvid
+							glassPill(fmt.Sprintf("%dP 分集", st.totalPages), "查看全部视频分 P", false, func() {
 								a.nowPlayingOpen.Set(false)
-								a.OpenVideoDetail(tr.BVID)
+								a.OpenVideoDetail(bvid)
 							}).Key("np-pages")
 						}
+					})
 
-						isCoverVid := snap.VideoMode == player.VideoCover
+					if deskSupported {
+						iconButtonDyn(
+							func() *ui.SVG { return iconDesk },
+							16,
+							func() s.Color {
+								if a.deskCfg.Get().Enabled {
+									return npPal.Accent
+								}
+								return textSub
+							},
+							func() string { return "桌面悬浮歌词" },
+						).Key("np-desk").OnClick(func() {
+							a.SetDeskEnabled(!a.deskCfg.Peek().Enabled)
+						})
+					}
+
+					isCoverVidMemo := ui.NewMemo(func() bool {
+						a.playerVer.Get()
+						return a.player.Snapshot().VideoMode == player.VideoCover
+					})
+					ui.DynamicOn(isCoverVidMemo.Get, func(isCoverVid bool) {
 						glassPill("封面小窗", "在封面位置播放原视频", isCoverVid, func() {
+							if a.player.Snapshot().Track == nil {
+								return
+							}
 							if a.player.Snapshot().VideoMode == player.VideoCover {
 								a.setVideoModeWithWindow(player.VideoOff)
 							} else {
 								a.setVideoModeWithWindow(player.VideoCover)
 							}
 						}).Key("np-cover-mv")
-
-						glassPill("原视频 MV", "剧场模式看原视频 (M)", false, func() {
-							a.setVideoModeWithWindow(player.VideoTheater)
-						}).Key("np-theater-mv")
 					})
+
+					glassPill("原视频 MV", "剧场模式看原视频 (M)", false, func() {
+						if a.player.Snapshot().Track == nil {
+							return
+						}
+						a.setVideoModeWithWindow(player.VideoTheater)
+					}).Key("np-theater-mv")
 				})
 			})
 

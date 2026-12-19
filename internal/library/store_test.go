@@ -259,3 +259,50 @@ func TestStoreBackupRecoveryOnCorruptPrimary(t *testing.T) {
 		}
 	}
 }
+
+func TestStoreBatchAddTracksAndNetEaseBindings(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t1 := bilibili.Track{BVID: "BV1a", CID: 1, Title: "晴天"}
+	t2 := bilibili.Track{BVID: "BV1b", CID: 2, Title: "稻香"}
+	t3 := bilibili.Track{BVID: "BV1c", CID: 3, Title: "夜曲"}
+
+	pl, err := st.CreatePlaylist("导入测试", []bilibili.Track{t1})
+	if err != nil {
+		t.Fatalf("CreatePlaylist: %v", err)
+	}
+	added, skipped, err := st.AddTracksToPlaylist(pl.ID, []bilibili.Track{t1, t2, t2, t3})
+	if err != nil {
+		t.Fatalf("AddTracksToPlaylist: %v", err)
+	}
+	if added != 2 || skipped != 2 {
+		t.Fatalf("expected added=2 skipped=2, got added=%d skipped=%d", added, skipped)
+	}
+	got := st.Playlists()[0]
+	if len(got.Tracks) != 3 || got.Tracks[0].BVID != "BV1a" || got.Tracks[1].BVID != "BV1b" || got.Tracks[2].BVID != "BV1c" {
+		t.Fatalf("expected preserved order [BV1a,BV1b,BV1c], got %+v", got.Tracks)
+	}
+
+	// 手动绑定 t1 后批量写入（overwriteExisting=false 应保留手动绑定，写入 t2/t3）
+	if err := st.SetNetEaseBinding(t1.Key(), NetEaseBinding{SongID: "manual_1", Title: "手动晴天"}); err != nil {
+		t.Fatalf("SetNetEaseBinding: %v", err)
+	}
+	if err := st.SetNetEaseBindings(map[string]NetEaseBinding{
+		t1.Key(): {SongID: "auto_1", Title: "自动晴天"},
+		t2.Key(): {SongID: "auto_2", Title: "稻香", Artist: "周杰伦"},
+		t3.Key(): {SongID: "auto_3", Title: "夜曲", Artist: "周杰伦"},
+	}, false); err != nil {
+		t.Fatalf("SetNetEaseBindings: %v", err)
+	}
+	b1, ok := st.NetEaseBinding(t1.Key())
+	if !ok || b1.SongID != "manual_1" {
+		t.Fatalf("expected manual binding preserved, got %+v ok=%v", b1, ok)
+	}
+	b2, ok := st.NetEaseBinding(t2.Key())
+	if !ok || b2.SongID != "auto_2" {
+		t.Fatalf("expected auto_2 persisted, got %+v ok=%v", b2, ok)
+	}
+}

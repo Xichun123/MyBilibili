@@ -202,6 +202,25 @@ func (c *Client) cookieHeader() string {
 	return strings.Join(parts, "; ")
 }
 
+// guestCookieHeader 仅拼接设备风控 Cookie（不含登录态 SESSDATA），避免千人千面个性化污染跨平台歌单搜歌排序。
+func (c *Client) guestCookieHeader() string {
+	c.mu.RLock()
+	s := c.session
+	c.mu.RUnlock()
+
+	var parts []string
+	add := func(k, v string) {
+		if v != "" {
+			parts = append(parts, k+"="+v)
+		}
+	}
+	add("buvid3", s.Buvid3)
+	add("buvid4", s.Buvid4)
+	add("b_nut", s.BNut)
+	add("bili_ticket", s.BiliTicket)
+	return strings.Join(parts, "; ")
+}
+
 func (c *Client) doRequest(ctx context.Context, method, endpoint string, body io.Reader, contentType string) ([]byte, []*http.Cookie, error) {
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
@@ -601,6 +620,169 @@ func (c *Client) SearchVideosPage(ctx context.Context, keyword string, page int)
 	}
 	hasMore := resp.Data.NumPages > 0 && page < resp.Data.NumPages
 	return tracks, hasMore, nil
+}
+
+// SearchMatchCandidates 面向跨平台歌单导入搜索 B 站候选视频：
+// 优先不携带用户登录 Cookie 规避个性化排序干扰，并保留分区 ID/名称、标签与播放/收藏量用于精细打分。
+// 命中风控或限流（HTTP 412/429、-412/-799/-352、v_voucher）时返回包装后的 ErrRiskControl。
+func (c *Client) SearchMatchCandidates(ctx context.Context, keyword string, page int) ([]SearchMatchVideo, bool, error) {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return nil, false, nil
+	}
+	if page <= 0 {
+		page = 1
+	}
+
+	_ = c.EnsureGuestIdentity(ctx)
+
+	type matchSearchResp struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Data    struct {
+			VVoucher string `json:"v_voucher"`
+			NumPages int    `json:"numPages"`
+			Result   []struct {
+				BVID      string          `json:"bvid"`
+				AID       int64           `json:"aid"`
+				Title     string          `json:"title"`
+				Author    string          `json:"author"`
+				MID       int64           `json:"mid"`
+				Pic       string          `json:"pic"`
+				Duration  string          `json:"duration"`
+				Length    string          `json:"length"`
+				TypeID    json.RawMessage `json:"typeid"`
+				TypeName  string          `json:"typename"`
+				Tag       string          `json:"tag"`
+				Play      int             `json:"play"`
+				Favorites int             `json:"favorites"`
+			} `json:"result"`
+		} `json:"data"`
+	}
+
+	doSearch := func(endpoint, cookie string) (*matchSearchResp, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", DefaultUserAgent)
+		req.Header.Set("Origin", "https://search.bilibili.com")
+		req.Header.Set("Referer", "https://search.bilibili.com/video")
+		req.Header.Set("Accept", "application/json, text/plain, */*")
+		req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+		if cookie != "" {
+			req.Header.Set("Cookie", cookie)
+		}
+		httpResp, err := c.httpClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer httpResp.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(httpResp.Body, 4<<20))
+		if err != nil {
+			return nil, err
+		}
+		if httpResp.StatusCode == http.StatusPreconditionFailed || httpResp.StatusCode == http.StatusTooManyRequests {
+			return nil, fmt.Errorf("%w: search http %d", ErrRiskControl, httpResp.StatusCode)
+		}
+		if httpResp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("bilibili: search http %d", httpResp.StatusCode)
+		}
+		var out matchSearchResp
+		if err := json.Unmarshal(body, &out); err != nil {
+			return nil, err
+		}
+		return &out, nil
+	}
+
+	q := url.Values{}
+	q.Set("search_type", "video")
+	q.Set("keyword", keyword)
+	q.Set("page", strconv.Itoa(page))
+	q.Set("page_size", "20")
+
+	guestCK := c.guestCookieHeader()
+	resp, err := doSearch("https://api.bilibili.com/x/web-interface/search/type?"+q.Encode(), guestCK)
+	if err != nil || resp.Code != 0 || resp.Data.VVoucher != "" || len(resp.Data.Result) == 0 {
+		wbiQ, signErr := c.signWBI(ctx, map[string]string{
+			"search_type": "video",
+			"keyword":     keyword,
+			"page":        strconv.Itoa(page),
+			"page_size":   "20",
+		}, false)
+		if signErr == nil {
+			ck := guestCK
+			if ck == "" {
+				ck = c.cookieHeader()
+			}
+			if resp2, err2 := doSearch("https://api.bilibili.com/x/web-interface/wbi/search/type?"+wbiQ, ck); err2 == nil && resp2.Code == 0 && len(resp2.Data.Result) > 0 {
+				resp = resp2
+				err = nil
+			} else if fullCK := c.cookieHeader(); fullCK != "" && fullCK != ck {
+				// 仅在游客通道触发风控且用户已登录时借用登录态兜底一次
+				if resp3, err3 := doSearch("https://api.bilibili.com/x/web-interface/wbi/search/type?"+wbiQ, fullCK); err3 == nil && resp3.Code == 0 && len(resp3.Data.Result) > 0 {
+					resp = resp3
+					err = nil
+				}
+			}
+		}
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if resp.Code == -412 || resp.Code == -799 || resp.Code == -352 {
+		return nil, false, fmt.Errorf("%w: search code=%d %s", ErrRiskControl, resp.Code, resp.Message)
+	}
+	if resp.Code != 0 {
+		return nil, false, fmt.Errorf("bilibili: search failed (code=%d %s)", resp.Code, resp.Message)
+	}
+	if resp.Data.VVoucher != "" && len(resp.Data.Result) == 0 {
+		return nil, false, fmt.Errorf("%w: search returned v_voucher", ErrRiskControl)
+	}
+
+	out := make([]SearchMatchVideo, 0, len(resp.Data.Result))
+	for _, r := range resp.Data.Result {
+		bvid := strings.TrimSpace(r.BVID)
+		if bvid == "" {
+			continue
+		}
+		durStr := r.Duration
+		if durStr == "" {
+			durStr = r.Length
+		}
+		tid := parseFlexibleInt(r.TypeID)
+		out = append(out, SearchMatchVideo{
+			Track: Track{
+				BVID:       bvid,
+				AID:        r.AID,
+				Title:      CleanSearchTitle(r.Title),
+				Artist:     strings.TrimSpace(r.Author),
+				ArtistMID:  r.MID,
+				CoverURL:   normalizeImageURL(r.Pic),
+				Duration:   parseColonDuration(durStr),
+				Page:       1,
+				TotalPages: 0,
+				Source:     "歌单导入",
+			},
+			TypeID:    tid,
+			TypeName:  strings.TrimSpace(r.TypeName),
+			Tag:       strings.TrimSpace(r.Tag),
+			PlayCount: r.Play,
+			Favorites: r.Favorites,
+		})
+	}
+	hasMore := resp.Data.NumPages > 0 && page < resp.Data.NumPages
+	return out, hasMore, nil
+}
+
+func parseFlexibleInt(raw json.RawMessage) int {
+	s := strings.TrimSpace(string(raw))
+	s = strings.Trim(s, `"`)
+	if s == "" || s == "null" {
+		return 0
+	}
+	v, _ := strconv.Atoi(s)
+	return v
 }
 
 // PageCount 轻量查询指定 BV 号的分 P 数量（走公开 pagelist 接口并按 BV 内存缓存）。

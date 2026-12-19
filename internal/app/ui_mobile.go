@@ -168,7 +168,8 @@ func (a *App) hasMobileSheetOpen() bool {
 		(a.dedupModalOpen.Get() && a.dedupPending.Get() != nil) ||
 		a.mobileLoopSheetOpen.Get() ||
 		a.mobileNewPlSheetOpen.Get() ||
-		a.renamePlModalOpen.Get()
+		a.renamePlModalOpen.Get() ||
+		a.importSwapModalOpen.Get()
 }
 
 // ---------------------------------------------------------------------------
@@ -736,6 +737,8 @@ func (a *App) renderMobileMainContent() {
 						a.renderMobileSearchPage(a.scrollStateFor(key))
 					case PageVideoDetail:
 						a.renderMobileVideoDetailPage()
+					case PageImport:
+						a.renderMobileImportPage()
 					case PageSettings:
 						a.renderMobileSettingsPage()
 					default:
@@ -2061,16 +2064,33 @@ func (a *App) renderMobilePlaylists() {
 
 	pls := a.store.Playlists()
 	if len(pls) == 0 {
-		mobEmptyState(iconPlaylist, "还没有自建歌单", "创建专属歌单，或通过 WebDAV 同步桌面端", "新建歌单", "mob-pl-empty-new", func() {
-			a.mobileNewPlSheetOpen.Set(true)
-		}, mp)
+		ui.Column().Style(style.Width(style.Fill), style.Padding(44, 24, 32, 24), style.Align(style.Center), style.Gap(10)).Children(func() {
+			ui.Box().Style(style.Width(56), style.Height(56), style.Radius(28), style.Background(mp.SurfaceRaised), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Icon(iconPlaylist).Style(style.Width(24), style.Height(24), style.TextColor(mp.TextSub))
+			})
+			ui.Text("还没有自建歌单").Style(style.FontSize(15.5), style.FontWeight(700), style.TextColor(mp.Text), style.TextAlign(style.Center))
+			ui.Text("创建专属歌单，或从网易云 / QQ 音乐等平台直接导入").Style(style.FontSize(12.5), style.TextColor(mp.TextSub), style.TextAlign(style.Center), style.MaxWidth(292))
+			ui.Row().Style(style.Padding(6, 0, 0, 0), style.Gap(10), style.Align(style.Center)).Children(func() {
+				mobActionPill(iconImport, "导入歌单", mp.Accent, colorWhite, 38).Key("mob-pl-empty-import").OnClick(func() {
+					a.OpenImportPage()
+				})
+				mobActionPill(iconPlus, "新建歌单", mp.SurfaceRaised, mp.Text, 38).Key("mob-pl-empty-new").OnClick(func() {
+					a.mobileNewPlSheetOpen.Set(true)
+				})
+			})
+		})
 		return
 	}
 
-	ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(8)).Children(func() {
 		ui.Textf("自建歌单 (%d)", len(pls)).Style(style.FontSize(17), style.FontWeight(700), style.TextColor(mp.Text))
-		mobActionPill(iconPlus, "新建歌单", mp.SurfaceRaised, mp.Text, 32).Key("mob-pl-new").OnClick(func() {
-			a.mobileNewPlSheetOpen.Set(true)
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			mobActionPill(iconImport, "导入歌单", mp.AccentSoft, mp.Accent, 32).Key("mob-pl-import").OnClick(func() {
+				a.OpenImportPage()
+			})
+			mobActionPill(iconPlus, "新建歌单", mp.SurfaceRaised, mp.Text, 32).Key("mob-pl-new").OnClick(func() {
+				a.mobileNewPlSheetOpen.Set(true)
+			})
 		})
 	})
 

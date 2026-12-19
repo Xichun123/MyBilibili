@@ -27,6 +27,7 @@ import (
 	"mybilibili/internal/library"
 	"mybilibili/internal/lyrics"
 	"mybilibili/internal/player"
+	"mybilibili/internal/plimport"
 	"mybilibili/internal/room"
 	"mybilibili/internal/roomproto"
 	"mybilibili/internal/updater"
@@ -60,6 +61,7 @@ const (
 	PageBiliFolders PageID = "bili_folders"
 	PageDownloads   PageID = "downloads"
 	PagePlaylist    PageID = "playlist"
+	PageImport      PageID = "import"
 	PageHistory     PageID = "history"
 	PageVideoDetail PageID = "video_detail"
 	PageSettings    PageID = "settings"
@@ -88,6 +90,9 @@ type App struct {
 	trayPlayer  trayPlayer
 	discoverSvc discoverProvider
 	searchSvc   searchProvider
+	importParser       *plimport.Parser
+	importMatcher      *plimport.Matcher
+	importSwapSearcher plimport.BiliSearcher
 
 	winMu      sync.RWMutex
 	win        *mygo.Window
@@ -183,6 +188,20 @@ type App struct {
 	updateVer   *ui.Signal[int]
 	webdavVer   *ui.Signal[int]
 	roomVer     *ui.Signal[int]
+	importVer   *ui.Signal[int]
+	importSwapVer *ui.Signal[int]
+
+	// 跨平台歌单导入界面状态信号
+	importInput           *ui.Signal[string]
+	importNumericPlat     *ui.Signal[plimport.Platform]
+	importSwapArtist      *ui.Signal[bool]
+	importClipDetected    *ui.Signal[string]
+	importTargetMode      *ui.Signal[int] // 0 新建歌单, 1 添加到已有歌单
+	importTargetPlID      *ui.Signal[string]
+	importPlaylistName    *ui.Signal[string]
+	importFilter          *ui.Signal[int]
+	importSwapModalOpen   *ui.Signal[bool]
+	importSwapSearchInput *ui.Signal[string]
 
 	// 一起听房间界面状态信号
 	roomModalOpen      *ui.Signal[bool]
@@ -235,6 +254,27 @@ type App struct {
 	activeFolderLoad bool
 	toViewTracks     []bilibili.Track
 	downloading      map[string]int // trackKey -> 进度 0..100
+
+	// 跨平台歌单导入异步任务状态（由 dataMu 保护）
+	importParseSeq          uint64
+	importParsing           bool
+	importParseErr          string
+	importSource            *plimport.SourcePlaylist
+	importItems             []importRowState
+	importMatching          bool
+	importPausedByRateLimit bool
+	importPauseNote         string
+	importMatchCancel       context.CancelFunc
+	importMatchStartedAt    time.Time
+	importMatchDoneInRun    int
+	importSwapIndex         int
+	importSwapSeq           uint64
+	importSwapSearching     bool
+	importSwapErr           string
+	importSwapCandidates    []plimport.MatchCandidate
+	importSwapPartBVID      string
+	importSwapParts         []bilibili.Track
+	importSwapPartsLoading  bool
 
 	// 登录弹窗状态（支持扫码登录与移动端粘贴 Cookie 快捷登录）
 	loginModalOpen *ui.Signal[bool]
@@ -383,6 +423,9 @@ func New(opts Options) (*App, error) {
 		trayPlayer:            ctrl,
 		discoverSvc:           bili,
 		searchSvc:             bili,
+		importParser:          plimport.NewParser(),
+		importMatcher:         plimport.NewMatcher(bili, nil),
+		importSwapIndex:       -1,
 		store:                 store,
 		lyrics:                lyrics.NewFetcher(bili),
 		commentsSvc:           comments.NewService(bili),
@@ -461,6 +504,18 @@ func New(opts Options) (*App, error) {
 		updateVer:             ui.NewSignal(0),
 		webdavVer:             ui.NewSignal(0),
 		roomVer:               ui.NewSignal(0),
+		importVer:             ui.NewSignal(0),
+		importSwapVer:         ui.NewSignal(0),
+		importInput:           ui.NewSignal(""),
+		importNumericPlat:     ui.NewSignal(plimport.PlatformNetEase),
+		importSwapArtist:      ui.NewSignal(false),
+		importClipDetected:    ui.NewSignal(""),
+		importTargetMode:      ui.NewSignal(0),
+		importTargetPlID:      ui.NewSignal(""),
+		importPlaylistName:    ui.NewSignal(""),
+		importFilter:          ui.NewSignal(importFilterAll),
+		importSwapModalOpen:   ui.NewSignal(false),
+		importSwapSearchInput: ui.NewSignal(""),
 		roomModalOpen:         ui.NewSignal(false),
 		roomCodeInput:         ui.NewSignal(""),
 		roomNickInput:         ui.NewSignal(roomCfg.Nickname),
@@ -613,6 +668,23 @@ func (a *App) resetScrollState(key string) {
 
 // bindTextInput 为所有文本输入框统一挂载焦点追踪，避免输入框聚焦时全局单键快捷键拦截输入法与字符录入。
 func (a *App) bindTextInput(el *ui.TextInputElement) *ui.TextInputElement {
+	if el == nil {
+		return nil
+	}
+	c := ui.Current()
+	el.OnFocus(func(focused bool) {
+		a.textInputFocused.Set(focused || (c != nil && c.FocusTakesText()))
+	})
+	ui.OnCleanup(func() {
+		if a.textInputFocused.Peek() && (c == nil || !c.FocusTakesText()) {
+			a.textInputFocused.Set(false)
+		}
+	})
+	return el
+}
+
+// bindTextArea 为多行文本输入框统一挂载焦点追踪，避免打字时被全局单键快捷键拦截。
+func (a *App) bindTextArea(el *ui.TextAreaElement) *ui.TextAreaElement {
 	if el == nil {
 		return nil
 	}
@@ -974,6 +1046,8 @@ func (a *App) Close() {
 		a.updateEventCloser = nil
 		loginCancel := a.loginCancel
 		a.loginCancel = nil
+		importCancel := a.importMatchCancel
+		a.importMatchCancel = nil
 		a.dataMu.Unlock()
 		if updCancel != nil {
 			updCancel()
@@ -983,6 +1057,9 @@ func (a *App) Close() {
 		}
 		if loginCancel != nil {
 			loginCancel()
+		}
+		if importCancel != nil {
+			importCancel()
 		}
 		if a.desk != nil {
 			a.desk.Close()
@@ -1541,6 +1618,10 @@ func (a *App) RunSearch(keyword string) {
 			a.JoinRoomByCode(code, true)
 			return
 		}
+	}
+	if plimport.IsExternalPlaylistURL(keyword) {
+		a.OpenImportWithInput(keyword, true)
+		return
 	}
 
 	a.searchInput.Set(keyword)

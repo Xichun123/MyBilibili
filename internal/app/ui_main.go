@@ -277,6 +277,7 @@ func (a *App) View() {
 			a.renderAddToPlaylistModal()
 			a.renderDesktopDedupModal()
 			a.renderRenamePlaylistModal()
+			a.renderDesktopImportSwapModal()
 			a.renderDesktopRoomModal()
 			a.renderDesktopUpdateModal()
 		})
@@ -295,6 +296,7 @@ func (a *App) View() {
 			ui.Show(a.mobileLoopSheetOpen, a.renderMobileLoopModeSheet)
 			ui.Show(a.mobileNewPlSheetOpen, a.renderMobileNewPlaylistSheet)
 			ui.Show(a.renamePlModalOpen, a.renderMobileRenamePlaylistSheet)
+			ui.Show(a.importSwapModalOpen, a.renderMobileImportSwapSheet)
 			ui.Show(a.roomModalOpen, a.renderMobileRoomSheet)
 			// 更新提示与桌面端一致采用原生 DialogBase 居中弹窗，自行管理挂载与退场动效
 			a.renderMobileUpdateModal()
@@ -309,43 +311,47 @@ func (a *App) View() {
 func (a *App) registerShortcuts(c *ui.Context) {
 	// 页面切换或任意弹窗关闭后兜底同步输入框焦点态，防止快捷键被意外长期挂起。
 	ui.Watch(func() struct {
-		page   PageID
-		login  bool
-		lyric  bool
-		rename bool
-		addPl  bool
-		dedup  bool
-		newPl  bool
-		room   bool
+		page       PageID
+		login      bool
+		lyric      bool
+		rename     bool
+		addPl      bool
+		dedup      bool
+		newPl      bool
+		room       bool
+		importSwap bool
 	} {
 		return struct {
-			page   PageID
-			login  bool
-			lyric  bool
-			rename bool
-			addPl  bool
-			dedup  bool
-			newPl  bool
-			room   bool
+			page       PageID
+			login      bool
+			lyric      bool
+			rename     bool
+			addPl      bool
+			dedup      bool
+			newPl      bool
+			room       bool
+			importSwap bool
 		}{
-			page:   a.page.Get(),
-			login:  a.loginModalOpen.Get(),
-			lyric:  a.lyricModalOpen.Get(),
-			rename: a.renamePlModalOpen.Get(),
-			addPl:  a.addToPlModalOpen.Get(),
-			dedup:  a.dedupModalOpen.Get(),
-			newPl:  a.mobileNewPlSheetOpen.Get(),
-			room:   a.roomModalOpen.Get(),
+			page:       a.page.Get(),
+			login:      a.loginModalOpen.Get(),
+			lyric:      a.lyricModalOpen.Get(),
+			rename:     a.renamePlModalOpen.Get(),
+			addPl:      a.addToPlModalOpen.Get(),
+			dedup:      a.dedupModalOpen.Get(),
+			newPl:      a.mobileNewPlSheetOpen.Get(),
+			room:       a.roomModalOpen.Get(),
+			importSwap: a.importSwapModalOpen.Get(),
 		}
 	}, func(_, _ struct {
-		page   PageID
-		login  bool
-		lyric  bool
-		rename bool
-		addPl  bool
-		dedup  bool
-		newPl  bool
-		room   bool
+		page       PageID
+		login      bool
+		lyric      bool
+		rename     bool
+		addPl      bool
+		dedup      bool
+		newPl      bool
+		room       bool
+		importSwap bool
 	}) {
 		if a.textInputFocused.Peek() && !c.FocusTakesText() {
 			a.textInputFocused.Set(false)
@@ -440,6 +446,7 @@ func (a *App) canHandleEscapeOrBack(c *ui.Context) bool {
 		a.npLoopMenuOpen.Get() ||
 		a.mobileNewPlSheetOpen.Get() ||
 		a.renamePlModalOpen.Get() ||
+		a.importSwapModalOpen.Get() ||
 		a.updateModalOpen.Get() ||
 		a.lyricModalOpen.Get() ||
 		a.commentSheetOpen.Get() ||
@@ -456,7 +463,7 @@ func (a *App) canHandleEscapeOrBack(c *ui.Context) bool {
 		return true
 	}
 	page := a.page.Get()
-	if page == PageVideoDetail {
+	if page == PageVideoDetail || page == PageImport {
 		return true
 	}
 	if isMobileLayout(c) {
@@ -504,6 +511,10 @@ func (a *App) handleEscapeOrBack(c *ui.Context) {
 	}
 	if a.renamePlModalOpen.Peek() {
 		a.closeRenamePlaylist()
+		return
+	}
+	if a.importSwapModalOpen.Peek() {
+		a.CloseImportSwapModal()
 		return
 	}
 	if a.updateModalOpen.Peek() {
@@ -567,6 +578,10 @@ func (a *App) handleEscapeOrBack(c *ui.Context) {
 		} else {
 			a.page.Set(PageDiscover)
 		}
+		return
+	}
+	if a.page.Peek() == PageImport {
+		a.CloseImportPage()
 		return
 	}
 	if peekMobileLayout(c) && a.page.Peek() == PageSettings && a.mobileSettingsSub.Peek() != "" {
@@ -688,12 +703,46 @@ func (a *App) renderSidebar() {
 				)
 
 				// 我的歌单
-				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Padding(2, 10, 6, 10)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Padding(2, 6, 6, 10)).Children(func() {
 					ui.Text("我的歌单").Style(
 						style.FontSize(11),
 						style.FontWeight(700),
 						style.TextColor(func() style.Color { return a.palette().TextMuted }),
 					)
+					impBtn := ui.ButtonBase().Key("sidebar-import-pl").FocusRing(false).Label("导入歌单").Tooltip("导入其他平台歌单").Style(
+						style.Padding(3, 8),
+						style.Radius(999),
+						style.Cursor(style.CursorPointer),
+						style.Dynamic(func() style.Attr {
+							pal := a.palette()
+							active := a.page.Get() == PageImport || a.importProgressBadgeText() != ""
+							if active {
+								return style.Of(
+									style.Background(pal.AccentSoft),
+									style.TextColor(pal.Accent),
+								)
+							}
+							return style.Of(
+								style.Background(style.Transparent),
+								style.TextColor(pal.TextSecondary),
+								style.Hover(style.Background(pal.Hover), style.TextColor(pal.Text)),
+							)
+						}),
+					)
+					impBtn.Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(4)).Children(func() {
+							ui.Icon(iconImport).Style(style.Width(12), style.Height(12))
+							ui.Text(func() string {
+								if prog := a.importProgressBadgeText(); prog != "" {
+									return "导入 " + prog
+								}
+								return "导入"
+							}).Style(style.FontSize(11), style.FontWeight(600), style.FontFeatures("tnum"), style.NoWrap(true))
+						})
+					})
+					impBtn.OnClick(func() {
+						a.OpenImportPage()
+					})
 				})
 
 				ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Padding(0, 4, 6, 4), style.Align(style.Center)).Children(func() {
@@ -745,7 +794,7 @@ func (a *App) renderSidebar() {
 			)
 			card.Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
-					ui.Box().Style(style.Width(28), style.Height(28), 
+					ui.Box().Style(style.Width(28), style.Height(28),
 						style.Radius(14),
 						style.Overflow(style.Clip),
 						style.Background(func() style.Color { return a.palette().Hover }),
@@ -970,7 +1019,7 @@ func (a *App) navItem(target PageID, icon *ui.SVG, label string, getCount func()
 					a.updateVer.Get()
 					return a.hasVisibleUpdateBadge()
 				}, func() {
-					ui.Box().Style(style.Width(7), style.Height(7), 
+					ui.Box().Style(style.Width(7), style.Height(7),
 						style.Radius(3.5),
 						style.Background(func() style.Color { return a.palette().Accent }),
 					)
@@ -1044,7 +1093,7 @@ func (a *App) renderSidebarPlaylistItem(pl library.Playlist) {
 
 		ui.Column().Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Right(5), style.Justify(style.Center)).PassThrough(true).Children(func() {
 			edit := ui.ButtonBase().Key("pl-rename-"+pl.ID).Style(style.Width(editSlot), style.Height(editSlot)).
-				FocusRing(false).Label("重命名歌单：" + pl.Name).Tooltip("重命名").
+				FocusRing(false).Label("重命名歌单："+pl.Name).Tooltip("重命名").
 				Style(
 					style.Radius(6),
 					style.Align(style.Center),
@@ -1135,7 +1184,7 @@ func (a *App) renderPlayerBar() {
 				ui.DynamicOn(trackKey.Get, func(string) {
 					snap := a.player.Snapshot()
 					if snap.Track == nil {
-						ui.Box().Style(style.Width(52), style.Height(52), 
+						ui.Box().Style(style.Width(52), style.Height(52),
 							style.Radius(8),
 							style.Background(func() style.Color { return a.palette().Card }),
 							style.Align(style.Center),
@@ -1482,7 +1531,7 @@ func (a *App) renderAudioQualityButton(darkTopDown bool) {
 				style.TextColor(func() style.Color { _, _, fg := getBtnColors(); return fg }),
 				style.NoWrap(true),
 			)
-			ui.Icon(iconDown).Style(style.Width(11), style.Height(11), 
+			ui.Icon(iconDown).Style(style.Width(11), style.Height(11),
 				style.TextColor(func() style.Color { _, _, fg := getBtnColors(); return fg.Alpha(0.75) }),
 			)
 		})
@@ -1740,10 +1789,20 @@ func (a *App) renderLoopModeButton(darkOverlay bool) {
 			}),
 		)
 
-		ui.Dynamic(func() {
+		type loopPopState struct {
+			mode player.LoopMode
+			dark bool
+		}
+		loopState := ui.NewMemo(func() loopPopState {
 			a.playerVer.Get()
-			popPal := getPopPal()
-			curMode := a.player.Snapshot().LoopMode
+			return loopPopState{
+				mode: a.player.Snapshot().LoopMode,
+				dark: getPopPal().Dark,
+			}
+		})
+		ui.DynamicOn(loopState.Get, func(ls loopPopState) {
+			popPal := paletteFor(ls.dark)
+			curMode := ls.mode
 
 			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Padding(2, 6, 4, 6)).Children(func() {
 				ui.Text("播放模式").Style(style.FontSize(12), style.FontWeight(700), style.TextColor(popPal.Text), style.NoWrap(true))
@@ -2750,7 +2809,7 @@ func (a *App) renderToast() {
 				if !a.isHeadless {
 					pillAttrs = append(pillAttrs, style.Enter(style.Y(enterY), style.Scale(0.94), style.Opacity(0)), ui.Animate(&ui.Transition{Animation: ui.Snappy}))
 				}
-				ui.Row().Key("app-toast-"+msg).Style(pillAttrs...).Children(func() {
+				ui.Row().Key("app-toast-" + msg).Style(pillAttrs...).Children(func() {
 					ui.Box().Style(
 						style.Width(22),
 						style.Height(22),

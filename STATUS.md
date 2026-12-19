@@ -2,11 +2,11 @@
 
 ## 当前任务
 
-桌面端（macOS / Windows / Linux）与 Android 端（arm64）核心听歌、原视频 MV 与「一起听」跨端同步听歌功能均已稳定上线并完成双端真机验收。
+已完成「导入其他平台歌单」核心能力与双端界面实现、macOS 设置页右侧留白修复与播放/轮播按钮稳定性优化，并通过全量单测、7 大平台及 B 站实网联调、四端构建、macOS 真窗 E2E 与 Android 物理真机 E2E 验收。
 
 ## 下一步与阻塞
 
-1. **当前状态**：无阻塞项；「一起听」客户端双端与公网房间服务（`https://comusic.ixichun.com`）已随最新正式版发布。
+1. **当前状态**：跨平台歌单导入与 macOS 设置页宽屏排版优化已全部通过双端真机 E2E 与实拍视觉复核；等待用户确认验收、是否安装至本机正式应用或安排下一阶段任务。
 2. **后续候选（未批准，不自动开工）**：
    - Android 横屏全屏手势快进与日常听歌细节打磨。
    - 桌面端与手机端 WebDAV 双向合并同步的实机联动复测。
@@ -22,6 +22,7 @@
 - **桌面端右键菜单**：桌面端曲目列表行（我喜欢的音乐、搜索、本地歌单、B 站收藏、视频分 P 详情、最近播放）、离线下载行、发现/搜索卡片、待播队列抽屉行与侧边栏本地歌单均挂载 MyGo 原生 `ContextMenu`（按需动态构建、零常驻信号订阅），覆盖立即播放、下一首播放、看原视频/MV、喜欢/取消喜欢、一级子菜单直加歌单、移除、离线下载/删缓存、查看全部分集、复制链接与浏览器打开。
 - **默认体验与隐私**：原视频（MV）剧场与全屏模式默认隐藏叠加歌词（按 `L` 或按钮可临时开启）；WebDAV 同步绝不上传 B 站登录态与密码，「一起听」本机昵称配置亦仅存本机。
 - **「一起听」服务与加入体验**：固定直连官方房间中继（`https://comusic.ixichun.com`），不提供自定义房间服务器配置；支持 `mybilibili://room/<CODE>` 协议唤醒、官网邀请直达页（`https://mybilibili.ixichun.com/join/<CODE>`）、搜索框粘贴邀请链接/口令直达、打开弹窗时单次剪贴板识别一键加入与「粘贴并加入」。
+- **跨平台歌单导入**：单智能输入框自动识别 7 大平台公开歌单链接/短链/分享文案（网易云、QQ 音乐、汽水音乐、酷狗及酷狗码、酷我、Spotify、Apple Music）与纯文本/CSV/M3U 文件；仅在纯数字 ID 存在平台歧义时渐进显露来源选择。B 站匹配采用游客态无个性化搜索 + 温控串行限速（遇连续风控自动暂停），按歌名/歌手/时长/版本词一致性/B 站分区打分并缓存 Top 8 候选供零请求秒换源与选分 P；导入网易云歌单时自动批量绑定网易云歌曲 ID（歌词与评论即刻精准生效）。
 
 ### 线上基础设施与发版链路
 - **产品官网与邀请落地页**：源码在 `site/`（纯静态 HTML/CSS/JS），部署于 DMIT Caddy（`/var/www/mybilibili.ixichun.com`），绑定 `https://mybilibili.ixichun.com`（Cloudflare 双栈直连）；Caddy 同源反代 `/api/latest.json` 至 R2 镜像实现自动更新下载列表，并重写 `/join/*` 为「一起听」邀请落地页。
@@ -43,6 +44,17 @@
   - 「一起听」播控经 `player.RoomInterceptor` 与 `ApplyRemoteState` 隔离防回环，服务端以递增版本号串行裁决并按 `FromRev` 去重多人播完切歌；客户端采用时钟偏移估算 + 2 秒宽松漂移容忍区间 + 3 秒起播保护期，Android 恢复前台（`HandleResume`）自动唤醒重连。
 
 ## 进展与验证
+
+### 活跃工作线：跨平台外部歌单导入与双端体验优化（已实现并通过双端真机 E2E 与实拍视觉验收）
+- **实现模块**：
+  - 解析与匹配内核：`internal/plimport/`（`detect.go`、`text.go`、`parser.go`、`netease.go`、`qq.go`、`qishui.go`、`kugou.go`、`kuwo.go`、`spotify.go`、`apple.go`、`matcher.go`），扩展 `internal/bilibili/client.go`（`SearchMatchCandidates` 游客态候选项搜索）与 `internal/library/store.go`（`AddTracksToPlaylist`、`SetNetEaseBindings` 原子批写）。
+  - 双端界面与入口：`internal/app/ui_import.go`、`app.go`、`ui_main.go`、`ui_pages.go`、`ui_mobile.go`（桌面侧边栏与移动端曲库歌单入口、搜索框粘贴外部链接直达、剪贴板自动识别横幅、桌面文件选择、后台匹配进度/暂停/继续/仅重试失败/复制未匹配、试听与换源/选分 P 弹窗与抽屉）。
+  - 同步顺手修复：放宽桌面「外观与设置」页内容最大宽度至 `1200` 并居中（消除 macOS 宽屏右侧大块留白，同步微调三张主题预览卡高度比例）；将全屏播放页顶栏按钮与播放模式弹出选项由无条件 `ui.Dynamic` 收敛为细粒度 `ui.DynamicOn` / 静态控件，避免音质切换或缓冲刷新瞬间销毁节点导致点击丢失。
+  - 自动化测试：`internal/plimport/parser_test.go`、`matcher_test.go`、`live_test.go`、`internal/app/ui_import_test.go` 与 `e2e/tests/{app,android}.e2e.ts`。
+- **已完成验证**：
+  - 静态、竞态与原生检查：`go tool mygo vet .`、`go vet ./...`、`go tool mygo native check internal/androidmedia`、`go test -race -count=1 ./...` 全部通过。
+  - 7 平台与 B 站实网联调：`MYBILI_LIVE=1 go test -v ./internal/plimport` 8/8 通过（网易云 1278 首、QQ 音乐 35 首、汽水音乐 824 首、酷狗码 253 首、酷我 50 首、Spotify 50 首、Apple Music 102 首，B 站实搜 3/3 高置信命中且缓存 8 候选）。
+  - 四端构建与双端真机 E2E：macOS、Android arm64 APK、Windows（`-tags=mygo_nowebview`）与 Linux 均构建通过；macOS 真窗 E2E（`npm run test:mac`，2/2，30.45s，覆盖导入实时 B 站匹配、换源弹窗、深浅设置页宽屏排版、切音质与 MV 剧场来回切换、一起听实网建退房）与 Redmi K20 Pro 物理真机 E2E（`npm run test:android`，1/1，102.44s，覆盖移动端歌单导入输入、实时匹配、换源底部抽屉、MV 全屏与一起听）全部通过，双端无头及真机实拍截图均经独立只读视觉复核通过。
 
 ### 已发布工作线：搜索页单独搜歌单、分页续载优化与桌面端原生右键菜单
 - **实现模块**：
@@ -80,6 +92,6 @@
 
 - 项目规范、B 站接口纪律与常用验收命令：`AGENTS.md`
 - 发版用户向更新日志：`CHANGELOG.md`
-- 响应式性能预算与一起听无头测试：`internal/app/ui_perf_budget_test.go`、`internal/app/ui_room_test.go`
+- 响应式性能预算与关键无头测试：`internal/app/ui_perf_budget_test.go`、`internal/app/ui_room_test.go`、`internal/app/ui_import_test.go`
 - 桌面端与 Android 端真机 E2E 脚本：`e2e/tests/app.e2e.ts`、`e2e/tests/android.e2e.ts`
 - 重写前完整历史开发日志：`git show HEAD:STATUS.md`

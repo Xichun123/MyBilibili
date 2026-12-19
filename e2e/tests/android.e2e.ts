@@ -92,7 +92,25 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
 
     await screen.getByRole('button', '歌单').tap();
     await expect(screen.getByRole('button', '新建歌单').first()).toBeVisible({ timeout: 5_000 });
+    await expect(screen.getByRole('button', '导入歌单').first()).toBeVisible({ timeout: 5_000 });
     await snap(app, '06-library-playlists');
+
+    await screen.getByRole('button', '导入歌单').first().tap();
+    await expect(screen.getByText('导入外部歌单')).toBeVisible({ timeout: 5_000 });
+    const mobImportBox = screen.getByRole('textbox').first();
+    await expect(mobImportBox).toBeVisible({ timeout: 5_000 });
+    await snap(app, '06b-import-playlist-empty-mobile');
+    await mobImportBox.pressSequentially('Faded - Alan Walker');
+    await screen.getByRole('button', '解析并匹配').tap();
+    const mobSwapBtn = screen.getByRole('button', '换源').first();
+    await expect(mobSwapBtn).toBeVisible({ timeout: 25_000 });
+    await snap(app, '06c-import-playlist-matched-mobile');
+    await mobSwapBtn.tap();
+    await expect(screen.getByText(/换源 ·/)).toBeVisible({ timeout: 5_000 });
+    await snap(app, '06d-import-swap-sheet-mobile');
+    await screen.getByRole('button', '关闭').tap();
+    await expect(screen.getByText(/换源 ·/)).toBeHidden({ timeout: 5_000 });
+    await screen.getByRole('button', '← 返回').tap();
 
     await screen.getByRole('button', '离线').tap();
     await snap(app, '07-library-offline');

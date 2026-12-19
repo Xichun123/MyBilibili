@@ -352,3 +352,13 @@ type SubtitleCue struct {
 	To      float64 `json:"to"`
 	Content string  `json:"content"`
 }
+
+// SearchMatchVideo 表示用于跨平台歌单导入匹配的 B 站候选视频（附带分区与互动热度元信息）。
+type SearchMatchVideo struct {
+	Track     Track
+	TypeID    int
+	TypeName  string
+	Tag       string
+	PlayCount int
+	Favorites int
+}

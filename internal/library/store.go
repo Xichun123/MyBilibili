@@ -685,6 +685,60 @@ func (s *Store) AddTrackToPlaylist(playlistID string, track bilibili.Track) erro
 	return err
 }
 
+// AddTracksToPlaylist 批量向指定本地歌单追加曲目（按原顺序写入、自动跳过同视频重复项、单次原子落盘并触发同步通知）。
+func (s *Store) AddTracksToPlaylist(playlistID string, tracks []bilibili.Track) (added int, skipped int, err error) {
+	if len(tracks) == 0 {
+		return 0, 0, nil
+	}
+	s.mu.Lock()
+	s.ensureMapsLocked()
+	idx := -1
+	for i := range s.state.Playlists {
+		if s.state.Playlists[i].ID == playlistID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		s.mu.Unlock()
+		return 0, 0, fmt.Errorf("未找到歌单")
+	}
+	now := time.Now().UTC()
+	pl := &s.state.Playlists[idx]
+	for _, track := range tracks {
+		key := track.Key()
+		if key == "" {
+			skipped++
+			continue
+		}
+		dup := false
+		for _, existing := range pl.Tracks {
+			if SameTrack(existing, track) {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			skipped++
+			continue
+		}
+		pl.Tracks = append(pl.Tracks, track)
+		pl.TrackAdded[key] = now
+		delete(pl.TrackRemoved, key)
+		added++
+	}
+	if added > 0 {
+		pl.UpdatedAt = now
+		s.state.LibraryUpdatedAt = now
+		err = s.saveLocked()
+	}
+	s.mu.Unlock()
+	if added > 0 && err == nil {
+		s.notifyLibraryChanged()
+	}
+	return added, skipped, err
+}
+
 func (s *Store) RemoveTrackFromPlaylist(playlistID, trackKey string) error {
 	s.mu.Lock()
 	s.ensureMapsLocked()
@@ -1026,6 +1080,45 @@ func (s *Store) SetNetEaseBinding(trackKey string, binding NetEaseBinding) error
 	err := s.saveLocked()
 	s.mu.Unlock()
 	if err == nil {
+		s.notifyLibraryChanged()
+	}
+	return err
+}
+
+// SetNetEaseBindings 批量写入多首单曲的网易云歌曲绑定（如导入网易云歌单时一次性自动绑定歌词与评论）。
+// 当 overwriteExisting 为 false 时，保留用户已手动绑定的条目不予覆盖。
+func (s *Store) SetNetEaseBindings(bindings map[string]NetEaseBinding, overwriteExisting bool) error {
+	if len(bindings) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	s.ensureMapsLocked()
+	now := time.Now().UTC()
+	changed := false
+	for trackKey, binding := range bindings {
+		trackKey = strings.TrimSpace(trackKey)
+		binding.SongID = strings.TrimSpace(binding.SongID)
+		binding.Title = strings.TrimSpace(binding.Title)
+		binding.Artist = strings.TrimSpace(binding.Artist)
+		if trackKey == "" || binding.SongID == "" {
+			continue
+		}
+		if !overwriteExisting {
+			if prev, ok := s.state.NetEaseBindings[trackKey]; ok && strings.TrimSpace(prev.SongID) != "" {
+				continue
+			}
+		}
+		s.state.NetEaseBindings[trackKey] = binding
+		s.state.NetEaseBindingUpdated[trackKey] = now
+		changed = true
+	}
+	var err error
+	if changed {
+		s.state.LibraryUpdatedAt = now
+		err = s.saveLocked()
+	}
+	s.mu.Unlock()
+	if changed && err == nil {
 		s.notifyLibraryChanged()
 	}
 	return err
