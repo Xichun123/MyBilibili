@@ -289,6 +289,30 @@ func TestParseDisplayTitleRealWorldBilibili(t *testing.T) {
 			wantArtist:    "",
 			wantConfident: false,
 		},
+		{
+			name:          "real bilibili 4-digit zero-padded leading index stripped",
+			raw:           "0006. 但愿人长久 - 王菲",
+			uploader:      "爱听歌的帅妈",
+			wantTitle:     "但愿人长久 - 王菲",
+			wantArtist:    "",
+			wantConfident: true,
+		},
+		{
+			name:          "real bilibili 4-digit zero-padded bracket index stripped",
+			raw:           "[0004] 传奇 - 王菲",
+			uploader:      "爱听歌的帅妈",
+			wantTitle:     "传奇 - 王菲",
+			wantArtist:    "",
+			wantConfident: true,
+		},
+		{
+			name:          "4-digit year date prefix never stripped",
+			raw:           "2026.12.05 广州嘉年华现场",
+			uploader:      "音乐现场",
+			wantTitle:     "2026.12.05 广州嘉年华现场",
+			wantArtist:    "",
+			wantConfident: false,
+		},
 	}
 
 	for _, tc := range cases {

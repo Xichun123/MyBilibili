@@ -3240,7 +3240,7 @@ func (a *App) renderMobileWebDAVSubPage() {
 				a.ToggleWebDAVAutoSync()
 			}).Key("mob-wd-auto")
 		})
-		ui.Text("支持坚果云、Alist、Nextcloud、NAS；仅同步歌单、收藏与设置，不上传 B 站登录态。").Style(
+		ui.Text("支持坚果云、Alist、Nextcloud、NAS；仅同步歌单、收藏、自定义歌名与歌词偏移，不上传 B 站登录态。").Style(
 			style.FontSize(12),
 			style.TextColor(func() style.Color { return a.mobilePalette().TextMuted }),
 			style.Padding(0, 12),

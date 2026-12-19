@@ -27,18 +27,19 @@ var errPreconditionFailed = errors.New("云端备份在同步期间被其他设�
 
 // SyncResult 汇总单次 WebDAV 同步/上传/恢复的结果，用于界面清晰反馈。
 type SyncResult struct {
-	Playlists    int
-	Favorites    int
-	History      int
-	LyricOffsets int
-	RemoteFound  bool
-	SyncedAt     time.Time
+	Playlists          int
+	Favorites          int
+	History            int
+	TrackMetaOverrides int
+	LyricOffsets       int
+	RemoteFound        bool
+	SyncedAt           time.Time
 }
 
 // Summary 生成适合直接展示给用户的简短中文摘要。
 func (r SyncResult) Summary(action string) string {
-	return fmt.Sprintf("%s完成：歌单 %d 个 · 喜欢 %d 首 · 歌词偏移 %d 条",
-		action, r.Playlists, r.Favorites, r.LyricOffsets)
+	return fmt.Sprintf("%s完成：歌单 %d 个 · 喜欢 %d 首 · 自定义歌名 %d 条 · 歌词偏移 %d 条",
+		action, r.Playlists, r.Favorites, r.TrackMetaOverrides, r.LyricOffsets)
 }
 
 // Client 是基于标准 HTTP 的轻量级 WebDAV 客户端，兼容坚果云、Alist/OpenList、Nextcloud、群晖 NAS 与 Caddy WebDAV。
@@ -397,12 +398,13 @@ func (c *Client) Sync(ctx context.Context, store *library.Store) (SyncResult, er
 			"favorites", len(merged.Favorites),
 		)
 		return SyncResult{
-			Playlists:    len(merged.Playlists),
-			Favorites:    len(merged.Favorites),
-			History:      len(merged.History),
-			LyricOffsets: len(merged.LyricOffsets),
-			RemoteFound:  found,
-			SyncedAt:     now,
+			Playlists:          len(merged.Playlists),
+			Favorites:          len(merged.Favorites),
+			History:            len(merged.History),
+			TrackMetaOverrides: len(merged.TrackMetaOverrides),
+			LyricOffsets:       len(merged.LyricOffsets),
+			RemoteFound:        found,
+			SyncedAt:           now,
 		}, nil
 	}
 	dlog.Warn("sync_conflict_exhausted", "max_attempts", maxSyncAttempts, "endpoint", c.cfg.Endpoint)
@@ -418,12 +420,13 @@ func (c *Client) Push(ctx context.Context, store *library.Store) (SyncResult, er
 	now := time.Now().UTC()
 	_ = store.MarkWebDAVSynced(now)
 	return SyncResult{
-		Playlists:    len(payload.Playlists),
-		Favorites:    len(payload.Favorites),
-		History:      len(payload.History),
-		LyricOffsets: len(payload.LyricOffsets),
-		RemoteFound:  true,
-		SyncedAt:     now,
+		Playlists:          len(payload.Playlists),
+		Favorites:          len(payload.Favorites),
+		History:            len(payload.History),
+		TrackMetaOverrides: len(payload.TrackMetaOverrides),
+		LyricOffsets:       len(payload.LyricOffsets),
+		RemoteFound:        true,
+		SyncedAt:           now,
 	}, nil
 }
 
@@ -442,11 +445,12 @@ func (c *Client) Pull(ctx context.Context, store *library.Store) (SyncResult, er
 	now := time.Now().UTC()
 	_ = store.MarkWebDAVSynced(now)
 	return SyncResult{
-		Playlists:    len(remote.Playlists),
-		Favorites:    len(remote.Favorites),
-		History:      len(remote.History),
-		LyricOffsets: len(remote.LyricOffsets),
-		RemoteFound:  true,
-		SyncedAt:     now,
+		Playlists:          len(remote.Playlists),
+		Favorites:          len(remote.Favorites),
+		History:            len(remote.History),
+		TrackMetaOverrides: len(remote.TrackMetaOverrides),
+		LyricOffsets:       len(remote.LyricOffsets),
+		RemoteFound:        true,
+		SyncedAt:           now,
 	}, nil
 }

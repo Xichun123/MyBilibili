@@ -205,13 +205,18 @@ func TestWebDAVTwoDeviceSyncAndAuth(t *testing.T) {
 	}
 	_, _ = storeMac.ToggleFavorite(trackA)
 	_ = storeMac.SetLyricOffset(trackA.Key(), 1.5)
+	_ = storeMac.SetTrackMetaOverride(trackA, library.TrackMetaOverride{
+		Title:  "夜曲",
+		Artist: "周杰伦",
+		Source: "manual",
+	})
 
 	// Mac 首次同步（自动逐级 MKCOL /dav/apps 与 /dav/apps/MyBilibili 并上传）
 	res1, err := client.Sync(context.Background(), storeMac)
 	if err != nil {
 		t.Fatalf("Mac first sync: %v", err)
 	}
-	if res1.RemoteFound || res1.Playlists != 1 || res1.Favorites != 1 {
+	if res1.RemoteFound || res1.Playlists != 1 || res1.Favorites != 1 || res1.TrackMetaOverrides != 1 {
 		t.Fatalf("unexpected res1: %+v", res1)
 	}
 
@@ -230,14 +235,20 @@ func TestWebDAVTwoDeviceSyncAndAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Android sync: %v", err)
 	}
-	if !res2.RemoteFound || res2.Playlists != 1 || res2.Favorites != 2 || res2.LyricOffsets != 1 {
+	if !res2.RemoteFound || res2.Playlists != 1 || res2.Favorites != 2 || res2.TrackMetaOverrides != 1 || res2.LyricOffsets != 1 {
 		t.Fatalf("unexpected res2: %+v", res2)
+	}
+	if !strings.Contains(res2.Summary("双向同步"), "自定义歌名 1 条") {
+		t.Fatalf("expected summary to report custom track meta count, got %q", res2.Summary("双向同步"))
 	}
 	if !storeAndroid.IsFavorite(trackA.Key()) || !storeAndroid.IsFavorite(trackB.Key()) {
 		t.Fatalf("Android missing merged favorites")
 	}
 	if storeAndroid.LyricOffset(trackA.Key()) != 1.5 {
 		t.Fatalf("Android missing synced lyric offset, got %v", storeAndroid.LyricOffset(trackA.Key()))
+	}
+	if gotMeta, ok := storeAndroid.TrackMetaOverrideForTrack(trackA); !ok || gotMeta.Title != "夜曲" || gotMeta.Artist != "周杰伦" {
+		t.Fatalf("Android missing synced track meta override, got ok=%v meta=%+v", ok, gotMeta)
 	}
 
 	// Android 给同步过来的歌单加歌，Mac 再同步 -> Mac 应拿到新歌和喜欢歌曲 B

@@ -2141,7 +2141,7 @@ func (a *App) renderWebDAVSettingsCard() {
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(16)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 					ui.Text("开启自动同步").Style(s.FontSize(14), s.FontWeight(600), s.TextColor(func() s.Color { return a.palette().Text }))
-					ui.Text("同步自建歌单、我喜欢的音乐、最近播放与歌词偏移（兼容坚果云、Alist、Nextcloud、NAS；绝不上传 B 站登录态）").Style(
+					ui.Text("同步自建歌单、我喜欢的音乐、最近播放、自定义歌名与歌词偏移（兼容坚果云、Alist、Nextcloud、NAS；绝不上传 B 站登录态）").Style(
 						s.FontSize(12),
 						s.TextColor(func() s.Color { return a.palette().TextMuted }),
 					)
