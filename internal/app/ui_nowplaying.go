@@ -320,15 +320,27 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 					})
 					curTitle := ui.NewMemo(func() string {
 						a.playerVer.Get()
+						a.titleMetaVer.Get()
 						if tr := a.player.Snapshot().Track; tr != nil {
-							return tr.DisplayTitle()
+							return a.resolveTrackDisplayRaw(*tr).Title
 						}
 						return ""
 					})
 					curSubtitle := ui.NewMemo(func() string {
 						a.playerVer.Get()
+						a.titleMetaVer.Get()
 						if tr := a.player.Snapshot().Track; tr != nil {
-							return tr.Subtitle()
+							return a.resolveTrackDisplayRaw(*tr).Subtitle
+						}
+						return ""
+					})
+					curOrigCaption := ui.NewMemo(func() string {
+						a.playerVer.Get()
+						a.titleMetaVer.Get()
+						if tr := a.player.Snapshot().Track; tr != nil {
+							if m := a.resolveTrackDisplayRaw(*tr); m.IsSimplified && m.OriginalTitle != "" {
+								return "原视频：" + m.OriginalTitle
+							}
 						}
 						return ""
 					})
@@ -346,42 +358,71 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 					})
 
 					ui.Show(hasTrack.Get, func() {
-						ui.Row().Style(s.Width(s.Fill), s.MaxWidth(360), s.Align(s.Center), s.Gap(10)).Children(func() {
-							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-								titleEl := ui.Text(curTitle.Get).Style(s.FontSize(20), s.FontWeight(800), s.TextColor(textMain), s.MaxLines(2))
-								subEl := ui.Text(curSubtitle.Get).Style(s.FontSize(13), s.TextColor(textSub), s.SingleLine(true))
-								if !a.isHeadless {
-									titleEl.ContentTransition(ui.ContentTransition{})
-									subEl.ContentTransition(ui.ContentTransition{})
-								}
-								ui.Show(func() bool { return curStatus.Get() != "" }, func() {
-									ui.Text(curStatus.Get).Style(s.FontSize(12), s.TextColor(npPal.Accent), s.SingleLine(true))
+						ui.Column().Style(s.Width(s.Fill), s.MaxWidth(360), s.Gap(5)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+									titleEl := ui.Text(curTitle.Get).Style(s.FontSize(20), s.FontWeight(800), s.TextColor(textMain), s.MaxLines(2))
+									subEl := ui.Text(curSubtitle.Get).Style(s.FontSize(13), s.TextColor(textSub), s.SingleLine(true))
+									if !a.isHeadless {
+										titleEl.ContentTransition(ui.ContentTransition{})
+										subEl.ContentTransition(ui.ContentTransition{})
+									}
+									ui.Show(func() bool { return curStatus.Get() != "" }, func() {
+										ui.Text(curStatus.Get).Style(s.FontSize(12), s.TextColor(npPal.Accent), s.SingleLine(true))
+									})
+								})
+								ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+									iconButton(iconEdit, 16, textSub, "编辑歌名与歌手").Key("np-edit-meta").OnClick(func() {
+										if tr := a.player.Snapshot().Track; tr != nil {
+											a.OpenEditTrackMeta(*tr)
+										}
+									})
+									iconButtonDyn(
+										func() *ui.SVG {
+											if curFav.Get() {
+												return iconHeartFill
+											}
+											return iconHeart
+										},
+										18,
+										func() s.Color {
+											if curFav.Get() {
+												return npPal.Accent
+											}
+											return textSub
+										},
+										func() string {
+											if curFav.Get() {
+												return "取消喜欢"
+											}
+											return "喜欢"
+										},
+									).Key("np-like").OnClick(func() {
+										if tr := a.player.Snapshot().Track; tr != nil {
+											a.RequestToggleFavorite(*tr)
+										}
+									})
 								})
 							})
-							iconButtonDyn(
-								func() *ui.SVG {
-									if curFav.Get() {
-										return iconHeartFill
+							ui.Show(func() bool { return curOrigCaption.Get() != "" }, func() {
+								origBtn := ui.ButtonBase().Key("np-orig-title").FocusRing(false).
+									Label(curOrigCaption.Get).
+									Tooltip(curOrigCaption.Get).
+									Style(s.Width(s.Fill), s.Cursor(s.CursorPointer), s.Justify(s.Start), s.Align(s.Start))
+								origBtn.Children(func() {
+									ui.Text(curOrigCaption.Get).Style(
+										s.Width(s.Fill),
+										s.TextAlign(s.Start),
+										s.FontSize(11.5),
+										s.TextColor(s.RGBA(230, 236, 248, 0.72)),
+										s.MaxLines(2),
+									)
+								})
+								origBtn.OnClick(func() {
+									if tr := a.player.Snapshot().Track; tr != nil {
+										a.OpenEditTrackMeta(*tr)
 									}
-									return iconHeart
-								},
-								18,
-								func() s.Color {
-									if curFav.Get() {
-										return npPal.Accent
-									}
-									return textSub
-								},
-								func() string {
-									if curFav.Get() {
-										return "取消喜欢"
-									}
-									return "喜欢"
-								},
-							).Key("np-like").OnClick(func() {
-								if tr := a.player.Snapshot().Track; tr != nil {
-									a.RequestToggleFavorite(*tr)
-								}
+								})
 							})
 						})
 					})
@@ -723,8 +764,8 @@ func (a *App) renderNowPlayingQueue(pal Palette, textMain, textMuted s.Color) {
 			}),
 		)
 		row.Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text(tr.DisplayTitle()).Style(
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Tooltip(func() string { return a.trackTooltip(tr) }).Children(func() {
+				ui.Text(func() string { return a.trackTitle(tr) }).Style(
 					s.FontSize(14),
 					s.FontWeight(600),
 					s.TextColor(func() s.Color {
@@ -735,7 +776,7 @@ func (a *App) renderNowPlayingQueue(pal Palette, textMain, textMuted s.Color) {
 					}),
 					s.SingleLine(true),
 				)
-				ui.Text(roomQueueSubtitle(tr.Subtitle(), it.AddedBy)).Style(s.FontSize(12), s.TextColor(textMuted), s.SingleLine(true))
+				ui.Text(func() string { return roomQueueSubtitle(a.trackSubtitle(tr), it.AddedBy) }).Style(s.FontSize(12), s.TextColor(textMuted), s.SingleLine(true))
 			})
 			ui.Text(formatSeconds(tr.Duration)).Style(s.FontSize(12), s.FontFeatures("tnum"), s.TextColor(textMuted), s.NoWrap(true))
 		})
@@ -916,13 +957,15 @@ func (a *App) renderVideoStage(getVideo func() player.VideoInstance) {
 				})
 				ui.Dynamic(func() {
 					a.playerVer.Get()
+					a.titleMetaVer.Get()
 					snap := a.player.Snapshot()
 					if snap.Track == nil {
 						return
 					}
+					meta := a.resolveTrackDisplayRaw(*snap.Track)
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						ui.Text(snap.Track.DisplayTitle()).Style(s.FontSize(15), s.FontWeight(700), s.TextColor(textMain), s.SingleLine(true))
-						sub := snap.Track.Subtitle()
+						ui.Text(meta.Title).Style(s.FontSize(15), s.FontWeight(700), s.TextColor(textMain), s.SingleLine(true))
+						sub := meta.Subtitle
 						if snap.VideoQuality != "" {
 							sub = fmt.Sprintf("%s · %s", sub, snap.VideoQuality)
 						}

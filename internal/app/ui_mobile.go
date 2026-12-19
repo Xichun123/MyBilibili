@@ -1242,7 +1242,7 @@ func (a *App) renderMobileTrackCard(mp mobilePalette, tr bilibili.Track, list []
 
 	card := ui.Column().Key(fmt.Sprintf("mcard-%d-%s", idx, tr.Key())).
 		Style(attrs...).
-		Role(ui.RoleButton).Label(tr.DisplayTitle())
+		Role(ui.RoleButton).Label(func() string { return a.trackTitle(tr) })
 	card.Children(func() {
 		ui.Box().Key(fmt.Sprintf("mcard-cov-%d-%s", idx, tr.Key())).Style(
 			style.Width(style.Fill),
@@ -1314,7 +1314,7 @@ func (a *App) renderMobileTrackCard(mp mobilePalette, tr bilibili.Track, list []
 			style.Background(mp.Surface),
 			style.Radius(0, 0, 12, 12),
 		).Children(func() {
-			ui.Text(tr.DisplayTitle()).Style(
+			ui.Text(func() string { return a.trackTitle(tr) }).Style(
 				style.FontSize(13),
 				style.FontWeight(600),
 				style.TextColor(func() style.Color {
@@ -1325,7 +1325,7 @@ func (a *App) renderMobileTrackCard(mp mobilePalette, tr bilibili.Track, list []
 				}),
 				style.MaxLines(2),
 			)
-			ui.Text(tr.Artist).Style(style.FontSize(11.5), style.TextColor(mp.TextSub), style.SingleLine(true))
+			ui.Text(func() string { return a.trackArtist(tr) }).Style(style.FontSize(11.5), style.TextColor(mp.TextSub), style.SingleLine(true))
 		})
 	})
 	card.OnClick(func() {
@@ -2226,7 +2226,7 @@ func (a *App) renderMobileDownloads() {
 								}))
 							})
 						})
-						ui.Text(tr.DisplayTitle()).Style(
+						ui.Text(func() string { return a.trackTitle(tr) }).Style(
 							style.FontSize(14),
 							style.FontWeight(600),
 							style.TextColor(func() style.Color {
@@ -2240,11 +2240,13 @@ func (a *App) renderMobileDownloads() {
 							style.MinWidth(0),
 						)
 					})
-					meta := fmt.Sprintf("%s · %s · %s", tr.Artist, formatBytes(it.SizeBytes), formatSeconds(tr.Duration))
-					if it.QualityLabel != "" {
-						meta = fmt.Sprintf("%s · %s", it.QualityLabel, meta)
-					}
-					ui.Text(meta).Style(style.FontSize(11.5), style.TextColor(mp.TextSub), style.SingleLine(true))
+					ui.Text(func() string {
+						meta := fmt.Sprintf("%s · %s · %s", a.trackArtist(tr), formatBytes(it.SizeBytes), formatSeconds(tr.Duration))
+						if it.QualityLabel != "" {
+							meta = fmt.Sprintf("%s · %s", it.QualityLabel, meta)
+						}
+						return meta
+					}).Style(style.FontSize(11.5), style.TextColor(mp.TextSub), style.SingleLine(true))
 				})
 				mobCircleIconBtn(iconTrash, 15, 32, mp.TextMuted, style.Transparent, "删除离线文件").Key(fmt.Sprintf("mob-dl-del-%d-%s", idx, tr.Key())).OnClick(func() {
 					_ = a.cacheMgr.DeletePinned(tr.Key())
@@ -2410,7 +2412,7 @@ func (a *App) renderMobileTrackRow(getTracks func() []bilibili.Track, idx int, t
 			if hasMultiP.Get() {
 				return "展开视频分 P"
 			}
-			return "播放 " + tr.DisplayTitle()
+			return "播放 " + a.trackTitle(tr)
 		})
 		thumb.Children(func() {
 			a.renderFixedCover(
@@ -2465,7 +2467,7 @@ func (a *App) renderMobileTrackRow(getTracks func() []bilibili.Track, idx int, t
 						}))
 					})
 				})
-				ui.Text(tr.DisplayTitle()).Style(
+				ui.Text(func() string { return a.trackTitle(tr) }).Style(
 					style.FontSize(14),
 					style.FontWeight(600),
 					style.TextColor(func() style.Color {
@@ -2480,11 +2482,13 @@ func (a *App) renderMobileTrackRow(getTracks func() []bilibili.Track, idx int, t
 					style.MinWidth(0),
 				)
 			})
-			sub := tr.Subtitle()
-			if tr.Duration > 0 {
-				sub = fmt.Sprintf("%s · %s", sub, formatSeconds(tr.Duration))
-			}
-			ui.Text(sub).Style(style.FontSize(12), style.TextColor(func() style.Color { return a.mobilePalette().TextSub }), style.SingleLine(true))
+			ui.Text(func() string {
+				sub := a.trackSubtitle(tr)
+				if tr.Duration > 0 {
+					sub = fmt.Sprintf("%s · %s", sub, formatSeconds(tr.Duration))
+				}
+				return sub
+			}).Style(style.FontSize(12), style.TextColor(func() style.Color { return a.mobilePalette().TextSub }), style.SingleLine(true))
 		})
 
 		ui.Row().Style(style.Align(style.Center), style.Gap(2)).Children(func() {
@@ -3078,6 +3082,24 @@ func (a *App) renderMobilePlaybackSubPage() {
 			})
 			mobSettingsFooter("点红心或加入歌单时，自动检测不同 BV 号的同名歌曲并弹窗确认，避免重复收藏。", mp)
 		})
+
+		ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
+			ui.Text("标题显示").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mp.TextMuted), style.Padding(2, 12, 0, 12))
+			ui.Row().Style(
+				style.Width(style.Fill),
+				style.Padding(13, 16),
+				style.Justify(style.SpaceBetween),
+				style.Align(style.Center),
+				style.Gap(12),
+				mobCardStyle(mp, 16),
+			).Children(func() {
+				ui.Text("自动精简 B 站视频标题").Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(mp.Text), style.Grow(1))
+				mobSwitch(a.smartTitleClean, "自动精简 B 站视频标题", func() {
+					a.SetSmartTitleCleanEnabled(!a.smartTitleClean.Peek())
+				}).Key("mob-set-smart-title")
+			})
+			mobSettingsFooter("自动去除画质标签与冗长文案，在列表、播放条、通知栏与车机中直接显示歌名与歌手；导入歌单与手动编辑的歌名始终保留，播放页可随时查看原视频标题。", mp)
+		})
 	})
 }
 
@@ -3431,7 +3453,7 @@ func (a *App) renderMobileMiniPlayer() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Text(func() string {
 						if tr := getSnap().Track; tr != nil {
-							return tr.DisplayTitle()
+							return a.trackTitle(*tr)
 						}
 						return ""
 					}).Style(
@@ -3449,9 +3471,10 @@ func (a *App) renderMobileMiniPlayer() {
 						if snap.StatusText != "" {
 							return snap.StatusText
 						}
-						sub := snap.Track.Artist
+						artist := a.trackArtist(*snap.Track)
+						sub := artist
 						if snap.AudioQuality != "" {
-							sub = fmt.Sprintf("%s · %s", snap.Track.Artist, snap.AudioQuality)
+							sub = fmt.Sprintf("%s · %s", artist, snap.AudioQuality)
 						}
 						if a.room != nil && a.room.Snapshot().Active() {
 							rs := a.room.Snapshot()
@@ -4177,37 +4200,76 @@ func (a *App) renderMobileNowPlayingCard(getVideo func() player.VideoInstance) {
 				// 曲目信息 + 音质 / 分 P 标签 + 喜欢 / 评论 / 下载 / 加歌单
 				ui.Show(func() bool { return getSnap().Track != nil }, func() {
 					ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
-							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-								ui.Text(func() string {
-									if tr := getSnap().Track; tr != nil {
-										return tr.DisplayTitle()
-									}
-									return ""
-								}).Style(style.FontSize(19.5), style.FontWeight(800), style.LetterSpacing(-0.2), style.TextColor(textMain), style.MaxLines(2))
-								ui.Text(func() string {
-									if tr := getSnap().Track; tr != nil {
-										return tr.Subtitle()
-									}
-									return ""
-								}).Style(style.FontSize(13.5), style.TextColor(textSub), style.SingleLine(true))
+						ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+									ui.Text(func() string {
+										if tr := getSnap().Track; tr != nil {
+											return a.trackTitle(*tr)
+										}
+										return ""
+									}).Style(style.FontSize(19.5), style.FontWeight(800), style.LetterSpacing(-0.2), style.TextColor(textMain), style.MaxLines(2))
+									ui.Text(func() string {
+										if tr := getSnap().Track; tr != nil {
+											return a.trackSubtitle(*tr)
+										}
+										return ""
+									}).Style(style.FontSize(13.5), style.TextColor(textSub), style.SingleLine(true))
+								})
+								ui.Row().Style(style.Align(style.Center), style.Gap(0), style.NoShrink(true)).Children(func() {
+									mobCircleIconBtn(iconEdit, 18, 34, textSub, style.Transparent, "编辑歌名与歌手").Key("mob-np-edit-meta").OnClick(func() {
+										if tr := a.player.Snapshot().Track; tr != nil {
+											a.OpenEditTrackMeta(*tr)
+										}
+									})
+									ui.Dynamic(func() {
+										a.libraryVer.Get()
+										tr := getSnap().Track
+										if tr == nil {
+											return
+										}
+										liked := a.store.IsFavoriteTrack(*tr)
+										hIcon := iconHeart
+										hColor := textSub
+										if liked {
+											hIcon = iconHeartFill
+											hColor = npMobPal.Accent
+										}
+										tCopy := *tr
+										mobCircleIconBtn(hIcon, 21, 38, hColor, style.Transparent, "喜欢").Key("mob-np-like").OnClick(func() {
+											a.RequestToggleFavorite(tCopy)
+										})
+									})
+								})
 							})
-							ui.Dynamic(func() {
-								a.libraryVer.Get()
-								tr := getSnap().Track
-								if tr == nil {
-									return
+							ui.Show(func() bool {
+								if tr := getSnap().Track; tr != nil {
+									m := a.trackDisplay(*tr)
+									return m.IsSimplified && m.OriginalTitle != ""
 								}
-								liked := a.store.IsFavoriteTrack(*tr)
-								hIcon := iconHeart
-								hColor := textSub
-								if liked {
-									hIcon = iconHeartFill
-									hColor = npMobPal.Accent
-								}
-								tCopy := *tr
-								mobCircleIconBtn(hIcon, 21, 38, hColor, style.Transparent, "喜欢").Key("mob-np-like").OnClick(func() {
-									a.RequestToggleFavorite(tCopy)
+								return false
+							}, func() {
+								origBtn := ui.ButtonBase().Key("mob-np-orig-title").FocusRing(false).
+									Label("查看 B 站原视频标题并编辑").
+									Style(style.Width(style.Fill), style.Cursor(style.CursorPointer), style.Justify(style.Start), style.Align(style.Start))
+								origBtn.Children(func() {
+									ui.Text(func() string {
+										if tr := getSnap().Track; tr != nil {
+											return "原视频：" + a.trackDisplay(*tr).OriginalTitle
+										}
+										return ""
+									}).Style(
+										style.Width(style.Fill),
+										style.TextAlign(style.Start),
+										style.FontSize(11.5),
+										style.TextColor(style.RGBA(230, 236, 248, 0.72)),
+										style.MaxLines(2),
+									)
+								})
+								origBtn.OnClick(func() {
+									if tr := a.player.Snapshot().Track; tr != nil {
+										a.OpenEditTrackMeta(*tr)
+									}
 								})
 							})
 						})
@@ -4586,7 +4648,7 @@ func (a *App) renderMobileVideoFullScreen(getVideo func() player.VideoInstance) 
 					})
 					ui.Text(func() string {
 						if tr := getSnap().Track; tr != nil {
-							return tr.DisplayTitle()
+							return a.trackTitle(*tr)
 						}
 						return ""
 					}).Style(style.FontSize(14.5), style.FontWeight(700), style.TextColor(textMain), style.SingleLine(true), style.Grow(1))
@@ -4943,12 +5005,12 @@ func (a *App) renderMobileQueueSheet(getMP func() mobilePalette) {
 									renderFadeCoverWithPlaceholder(getBmp, 14, func() style.Color { return mp.TextMuted }, func() style.Color { return mp.SurfaceRaised }, style.Radius(7))
 								})
 								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-									ui.Text(tr.DisplayTitle()).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(titleColor), style.SingleLine(true))
+									ui.Text(func() string { return a.trackTitle(tr) }).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(titleColor), style.SingleLine(true))
 									addedBy := ""
 									if rSnap.Active() {
 										addedBy = rSnap.AddedByAt(idx)
 									}
-									ui.Text(roomQueueSubtitle(tr.Subtitle(), addedBy)).Style(style.FontSize(11.5), style.TextColor(mp.TextSub), style.SingleLine(true))
+									ui.Text(func() string { return roomQueueSubtitle(a.trackSubtitle(tr), addedBy) }).Style(style.FontSize(11.5), style.TextColor(mp.TextSub), style.SingleLine(true))
 								})
 								mobCircleIconBtn(iconClose, 14, 30, mp.TextMuted, style.Transparent, "移除").Key(fmt.Sprintf("mob-q-rm-%d", idx)).OnClick(func() {
 									a.player.RemoveFromQueue(idx)
@@ -5106,7 +5168,13 @@ func (a *App) renderMobileAddToPlaylistSheet() {
 				dedupOn := a.favoriteDedup.Get()
 				noise := a.store.CustomNoiseWords()
 
-				ui.Text(track.DisplayTitle()).Style(style.FontSize(13), style.TextColor(mp.TextSub), style.SingleLine(true))
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(8)).Children(func() {
+					ui.Text(func() string { return a.trackTitle(track) }).Style(style.FontSize(13), style.TextColor(mp.TextSub), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+					mobCompactPill(iconEdit, "编辑歌名", mp.SurfaceRaised, mp.Text).Key("mob-addpl-edit-meta").OnClick(func() {
+						a.addToPlModalOpen.Set(false)
+						a.OpenEditTrackMeta(track)
+					})
+				})
 				if len(pls) == 0 {
 					mobEmptyState(iconPlaylist, "还没有自建歌单", "先新建一个歌单再添加歌曲吧", "新建歌单", "mob-addpl-new", func() {
 						a.addToPlModalOpen.Set(false)

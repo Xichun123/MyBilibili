@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"time"
 
@@ -107,6 +108,9 @@ type RemotePlaybackTarget struct {
 	DriftLimit time.Duration
 }
 
+// TrackDisplayFunc 将 B 站原始曲目解析为面向系统媒体控制（锁屏 / 通知栏 / 蓝牙车机）的展示标题、歌手与专辑信息。
+type TrackDisplayFunc func(track bilibili.Track) (title, artist, album string)
+
 // Controller 统筹曲目加载、队列切换、纯音频播放、原视频无缝接力与系统媒体键。
 type Controller struct {
 	client      *bilibili.Client
@@ -119,6 +123,7 @@ type Controller struct {
 	onTrackLoad func(track bilibili.Track)
 
 	mu                   sync.Mutex
+	trackDisplayResolver TrackDisplayFunc
 	roomInterceptor      RoomInterceptor
 	remoteTrackStartedAt time.Time
 	gen              uint64
@@ -1814,6 +1819,21 @@ func (c *Controller) Previous() {
 	c.startTrack(track, 0, true)
 }
 
+// SetTrackDisplayResolver 注册系统媒体控制展示信息解析器（用于将自定义歌名、导入原歌名或精简标题同步至锁屏/通知栏/车机）。
+func (c *Controller) SetTrackDisplayResolver(fn TrackDisplayFunc) {
+	c.mu.Lock()
+	c.trackDisplayResolver = fn
+	c.syncSystemMediaLocked()
+	c.mu.Unlock()
+}
+
+// RefreshSystemMedia 主动刷新系统媒体控制元数据（当用户切换标题精简开关或编辑当前歌曲名时调用）。
+func (c *Controller) RefreshSystemMedia() {
+	c.mu.Lock()
+	c.syncSystemMediaLocked()
+	c.mu.Unlock()
+}
+
 func (c *Controller) syncSystemMediaLocked() {
 	if c.current == nil {
 		return
@@ -1822,10 +1842,24 @@ func (c *Controller) syncSystemMediaLocked() {
 	if c.audioInst != nil && c.audioInst.Duration() > 0 {
 		dur = c.audioInst.Duration()
 	}
+	title := c.current.DisplayTitle()
+	artist := c.current.Artist
+	album := c.current.Title
+	if c.trackDisplayResolver != nil {
+		if t, ar, al := c.trackDisplayResolver(*c.current); strings.TrimSpace(t) != "" {
+			title = t
+			if strings.TrimSpace(ar) != "" {
+				artist = ar
+			}
+			if strings.TrimSpace(al) != "" {
+				album = al
+			}
+		}
+	}
 	c.sysMedia.Update(
-		c.current.DisplayTitle(),
-		c.current.Artist,
-		c.current.Title,
+		title,
+		artist,
+		album,
 		c.artworkBytes,
 		dur,
 		c.currentPositionLocked(),

@@ -127,6 +127,7 @@ type App struct {
 	mvLyricsVisible      *ui.Signal[bool]
 	mvControlsVisible    *ui.Signal[bool]
 	favoriteDedup        *ui.Signal[bool]
+	smartTitleClean      *ui.Signal[bool]
 	textInputFocused     *ui.Signal[bool]
 	searchInput          *ui.Signal[string]
 	searchMode           *ui.Signal[SearchMode]
@@ -140,6 +141,11 @@ type App struct {
 	renamePlID           *ui.Signal[string]
 	renamePlInput        *ui.Signal[string]
 	renamePlInputEl      *ui.TextInputElement
+	editTrackModalOpen    *ui.Signal[bool]
+	editTrackTarget       *ui.Signal[*bilibili.Track]
+	editTrackTitleInput   *ui.Signal[string]
+	editTrackArtistInput  *ui.Signal[string]
+	editTrackTitleInputEl *ui.TextInputElement
 	darkMode             *ui.Signal[bool]
 	themePref            *ui.Signal[string] // "dark" | "light" | "system"
 	deskCfg              *ui.Signal[library.DeskSettings]
@@ -174,8 +180,9 @@ type App struct {
 	// 细粒度数据版本信号（后台写入 dataMu 后通过 postMain 递增，精确驱动对应局部视图更新）
 	playerVer   *ui.Signal[int]
 	playTick    *ui.Signal[int]
-	libraryVer  *ui.Signal[int]
-	cacheVer    *ui.Signal[int]
+	libraryVer   *ui.Signal[int]
+	titleMetaVer *ui.Signal[int]
+	cacheVer     *ui.Signal[int]
 	coverVer    *ui.Signal[int]
 	avatarVer   *ui.Signal[int]
 	discoverVer    *ui.Signal[int]
@@ -459,6 +466,7 @@ func New(opts Options) (*App, error) {
 		mvLyricsVisible:       ui.NewSignal(store.MVLyricsVisible()),
 		mvControlsVisible:     ui.NewSignal(true),
 		favoriteDedup:         ui.NewSignal(store.FavoriteDedupEnabled()),
+		smartTitleClean:       ui.NewSignal(store.SmartTitleCleanEnabled()),
 		textInputFocused:      ui.NewSignal(false),
 		searchInput:           ui.NewSignal(""),
 		searchMode:            ui.NewSignal(SearchModeTracks),
@@ -471,6 +479,10 @@ func New(opts Options) (*App, error) {
 		renamePlModalOpen:     ui.NewSignal(false),
 		renamePlID:            ui.NewSignal(""),
 		renamePlInput:         ui.NewSignal(""),
+		editTrackModalOpen:    ui.NewSignal(false),
+		editTrackTarget:       ui.NewSignalFunc[*bilibili.Track](nil, nil),
+		editTrackTitleInput:   ui.NewSignal(""),
+		editTrackArtistInput:  ui.NewSignal(""),
 		darkMode:              ui.NewSignal(dark),
 		themePref:             ui.NewSignal(themePref),
 		deskCfg:               ui.NewSignal(store.DeskSettings()),
@@ -491,6 +503,7 @@ func New(opts Options) (*App, error) {
 		playerVer:             ui.NewSignal(0),
 		playTick:              ui.NewSignal(0),
 		libraryVer:            ui.NewSignal(0),
+		titleMetaVer:          ui.NewSignal(0),
 		cacheVer:              ui.NewSignal(0),
 		coverVer:              ui.NewSignal(0),
 		avatarVer:             ui.NewSignal(0),
@@ -550,6 +563,10 @@ func New(opts Options) (*App, error) {
 	}
 
 	store.SetOnLibraryChange(a.onStoreLibraryChanged)
+	ctrl.SetTrackDisplayResolver(func(tr bilibili.Track) (string, string, string) {
+		m := a.resolveTrackDisplayRaw(tr)
+		return m.Title, m.Artist, tr.Title
+	})
 	ctrl.SetCallbacks(a.onPlayerChanged, a.onTrackStarted)
 	roomMgr.SetCallbacks(a.onRoomChanged, a.onRoomNotice)
 	if a.updaterSvc != nil {
@@ -1362,6 +1379,8 @@ func (a *App) RunWebDAVSync(mode string, quiet bool) {
 		a.postMain(func() {
 			bumpSig(a.webdavVer)
 			bumpSig(a.libraryVer)
+			bumpSig(a.titleMetaVer)
+			a.player.RefreshSystemMedia()
 			a.syncTray()
 		})
 		if !quiet {
@@ -1446,7 +1465,7 @@ func (a *App) DownloadTrack(track bilibili.Track) {
 	a.downloading[key] = 1
 	a.dataMu.Unlock()
 	a.postBump(a.cacheVer)
-	a.showToast("开始离线下载：" + track.DisplayTitle())
+	a.showToast("开始离线下载：" + a.resolveTrackDisplayRaw(track).Title)
 
 	go func() {
 		defer func() {
@@ -1505,7 +1524,7 @@ func (a *App) DownloadTrack(track bilibili.Track) {
 			a.showToast("离线下载失败：" + err.Error())
 			return
 		}
-		a.showToast("离线下载完成：" + track.DisplayTitle())
+		a.showToast("离线下载完成：" + a.resolveTrackDisplayRaw(track).Title)
 	}()
 }
 
@@ -2446,6 +2465,9 @@ func (a *App) ApplyLyricCandidate(cand lyrics.Candidate) {
 			Title:  strings.TrimSpace(cand.Title),
 			Artist: strings.TrimSpace(cand.Artist),
 		})
+		bumpSig(a.titleMetaVer)
+		a.player.RefreshSystemMedia()
+		a.syncTray()
 		if a.commentsSvc != nil {
 			a.commentsSvc.InvalidateCache()
 		}

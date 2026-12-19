@@ -295,7 +295,7 @@ func (a *App) CopyRoomInviteAction() {
 	}
 	title := ""
 	if tr := a.player.Snapshot().Track; tr != nil {
-		title = tr.DisplayTitle()
+		title = a.resolveTrackDisplayRaw(*tr).Title
 	}
 	a.lastCopiedRoomCode = code
 	a.roomClipCode.Set("")

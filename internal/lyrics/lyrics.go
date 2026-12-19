@@ -69,6 +69,18 @@ func CleanTitle(rawTitle, uploader string, extraNoise []string) (song string, ar
 		return "", strings.TrimSpace(uploader)
 	}
 
+	// 优先采用面向展示的高置信结构解析（严格遵循《》/「」书名号与防倒置规则），
+	// 避免把 "《斑马，斑马》- 宋冬野 2018专场" 错拆成 song="宋冬野" 导致搜出错误歌曲歌词。
+	if parsed := ParseDisplayTitle(s, uploader, extraNoise); parsed.Confident && parsed.Title != "" {
+		pureSong := stripVersionSuffixForSearch(parsed.Title, parsed.VersionTag)
+		if pureSong != "" && parsed.Artist != "" {
+			return pureSong, parsed.Artist
+		}
+		if pureSong != "" && !strings.Contains(pureSong, " - ") {
+			return pureSong, strings.TrimSpace(uploader)
+		}
+	}
+
 	// 优先保留书名号里的核心歌名线索（如：周杰伦《夜曲》官方MV），但也保留前面的歌手名。
 	var bookSong string
 	if m := reBookTitle.FindStringSubmatch(s); len(m) == 2 {
@@ -121,6 +133,48 @@ func CleanTitle(rawTitle, uploader string, extraNoise []string) (song string, ar
 	}
 
 	return s, strings.TrimSpace(uploader)
+}
+
+func stripVersionSuffixForSearch(title, versionTag string) string {
+	t := strings.TrimSpace(title)
+	if versionTag != "" {
+		t = strings.TrimSpace(strings.TrimSuffix(t, "("+versionTag+")"))
+	}
+	return strings.TrimSpace(t)
+}
+
+// TitlesPlausiblyMatch 判断两个歌曲标题在规范化后是否存在有效字面交集，
+// 用于防止网易云自动搜词错配无关歌曲（如《斑马，斑马》误匹配《董小姐》）。
+func TitlesPlausiblyMatch(a, b string) bool {
+	na := normalizeMatchToken(a)
+	nb := normalizeMatchToken(b)
+	if na == "" || nb == "" {
+		return false
+	}
+	if na == nb {
+		return true
+	}
+	ra := []rune(na)
+	rb := []rune(nb)
+	if len(ra) >= 2 && strings.Contains(nb, na) {
+		return true
+	}
+	if len(rb) >= 2 && strings.Contains(na, nb) {
+		return true
+	}
+	// 检查是否存在 >=2 字连续子串交集（覆盖 "斑马斑马" vs "斑马斑马Live" 或轻度副标题差异）
+	if len(ra) >= 2 && len(rb) >= 2 {
+		short, long := ra, nb
+		if len(rb) < len(ra) {
+			short, long = rb, na
+		}
+		for i := 0; i+2 <= len(short); i++ {
+			if strings.Contains(long, string(short[i:i+2])) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ParseLRC 解析标准 LRC 文本，并按时间戳就近合并中文翻译。
@@ -503,9 +557,25 @@ func (f *Fetcher) fetchFromNetEase(ctx context.Context, query, songHint string, 
 	if err != nil || len(cands) == 0 {
 		return nil, err
 	}
+	best, ok := pickBestNetEaseLyricCandidate(cands, songHint, durationSec)
+	if !ok {
+		return nil, fmt.Errorf("lyrics: no matching netease lyric candidate")
+	}
+	return f.fetchNetEaseLyricByID(ctx, best.ID, best.Title, best.Artist)
+}
+
+func pickBestNetEaseLyricCandidate(cands []Candidate, songHint string, durationSec int) (Candidate, bool) {
+	if len(cands) == 0 {
+		return Candidate{}, false
+	}
+	normHint := normalizeMatchToken(songHint)
 	best := cands[0]
 	bestScore := math.MaxFloat64
+	bestMatched := false
+
 	for _, c := range cands {
+		normTitle := normalizeMatchToken(c.Title)
+		titleMatched := normHint == "" || TitlesPlausiblyMatch(songHint, c.Title)
 		score := 0.0
 		if durationSec > 0 && c.Duration > 0 {
 			diff := math.Abs(float64(c.Duration - durationSec))
@@ -515,19 +585,31 @@ func (f *Fetcher) fetchFromNetEase(ctx context.Context, query, songHint string, 
 				score += diff
 			}
 		}
-		if songHint != "" && strings.EqualFold(strings.TrimSpace(c.Title), strings.TrimSpace(songHint)) {
-			score -= 5
+		if normHint != "" {
+			switch {
+			case normTitle == normHint:
+				score -= 60
+			case titleMatched:
+				score -= 30
+			default:
+				score += 300
+			}
 		}
 		if score < bestScore {
 			bestScore = score
 			best = c
+			bestMatched = titleMatched
 		}
 	}
-	// 如果时长偏差过大且名称也不接近，避免强行塞入错歌歌词。
-	if durationSec > 0 && best.Duration > 0 && math.Abs(float64(best.Duration-durationSec)) > 30 && !strings.Contains(strings.ToLower(best.Title), strings.ToLower(songHint)) {
-		return nil, fmt.Errorf("lyrics: netease duration mismatch")
+	// 当已有明确歌名线索但最佳候选与歌名零交集时（如搜出同歌手的另一首歌），坚决拒绝错配。
+	if len([]rune(normHint)) >= 2 && !bestMatched {
+		return Candidate{}, false
 	}
-	return f.fetchNetEaseLyricByID(ctx, best.ID, best.Title, best.Artist)
+	// 如果时长偏差过大且名称也不接近，避免强行塞入错歌歌词。
+	if durationSec > 0 && best.Duration > 0 && math.Abs(float64(best.Duration-durationSec)) > 30 && !bestMatched {
+		return Candidate{}, false
+	}
+	return best, true
 }
 
 func (f *Fetcher) searchNetEase(ctx context.Context, keyword string, limit int) ([]Candidate, error) {

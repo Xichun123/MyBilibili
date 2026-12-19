@@ -277,6 +277,7 @@ func (a *App) View() {
 			a.renderAddToPlaylistModal()
 			a.renderDesktopDedupModal()
 			a.renderRenamePlaylistModal()
+			a.renderDesktopEditTrackMetaModal()
 			a.renderDesktopImportSwapModal()
 			a.renderDesktopRoomModal()
 			a.renderDesktopUpdateModal()
@@ -296,6 +297,7 @@ func (a *App) View() {
 			ui.Show(a.mobileLoopSheetOpen, a.renderMobileLoopModeSheet)
 			ui.Show(a.mobileNewPlSheetOpen, a.renderMobileNewPlaylistSheet)
 			ui.Show(a.renamePlModalOpen, a.renderMobileRenamePlaylistSheet)
+			ui.Show(a.editTrackModalOpen, a.renderMobileEditTrackMetaSheet)
 			ui.Show(a.importSwapModalOpen, a.renderMobileImportSwapSheet)
 			ui.Show(a.roomModalOpen, a.renderMobileRoomSheet)
 			// 更新提示与桌面端一致采用原生 DialogBase 居中弹窗，自行管理挂载与退场动效
@@ -315,6 +317,7 @@ func (a *App) registerShortcuts(c *ui.Context) {
 		login      bool
 		lyric      bool
 		rename     bool
+		editTrack  bool
 		addPl      bool
 		dedup      bool
 		newPl      bool
@@ -326,6 +329,7 @@ func (a *App) registerShortcuts(c *ui.Context) {
 			login      bool
 			lyric      bool
 			rename     bool
+			editTrack  bool
 			addPl      bool
 			dedup      bool
 			newPl      bool
@@ -336,6 +340,7 @@ func (a *App) registerShortcuts(c *ui.Context) {
 			login:      a.loginModalOpen.Get(),
 			lyric:      a.lyricModalOpen.Get(),
 			rename:     a.renamePlModalOpen.Get(),
+			editTrack:  a.editTrackModalOpen.Get(),
 			addPl:      a.addToPlModalOpen.Get(),
 			dedup:      a.dedupModalOpen.Get(),
 			newPl:      a.mobileNewPlSheetOpen.Get(),
@@ -347,6 +352,7 @@ func (a *App) registerShortcuts(c *ui.Context) {
 		login      bool
 		lyric      bool
 		rename     bool
+		editTrack  bool
 		addPl      bool
 		dedup      bool
 		newPl      bool
@@ -446,6 +452,7 @@ func (a *App) canHandleEscapeOrBack(c *ui.Context) bool {
 		a.npLoopMenuOpen.Get() ||
 		a.mobileNewPlSheetOpen.Get() ||
 		a.renamePlModalOpen.Get() ||
+		a.editTrackModalOpen.Get() ||
 		a.importSwapModalOpen.Get() ||
 		a.updateModalOpen.Get() ||
 		a.lyricModalOpen.Get() ||
@@ -511,6 +518,10 @@ func (a *App) handleEscapeOrBack(c *ui.Context) {
 	}
 	if a.renamePlModalOpen.Peek() {
 		a.closeRenamePlaylist()
+		return
+	}
+	if a.editTrackModalOpen.Peek() {
+		a.CloseEditTrackMeta()
 		return
 	}
 	if a.importSwapModalOpen.Peek() {
@@ -1166,14 +1177,49 @@ func (a *App) renderPlayerBar() {
 			return style.Background(pal.PlayerBar)
 		}),
 	).Children(func() {
+		c := ui.Current()
+		narrowBar := ui.NewMemo(func() bool {
+			w := c.Size().Get().Width
+			return w > 0 && w < 940
+		})
 		ui.Box().Style(
 			style.Width(style.Fill),
 			style.Height(1),
 			style.Background(func() style.Color { return a.palette().Border }),
 		)
-		ui.Row().Style(style.Grow(1), style.Width(style.Fill), style.Padding(4, 20, 6, 20), style.Align(style.Center), style.Gap(16)).Children(func() {
+		ui.Row().Style(
+			style.Grow(1),
+			style.Width(style.Fill),
+			style.Padding(func() style.Edges {
+				if narrowBar.Get() {
+					return style.Edges{Top: 4, Right: 12, Bottom: 6, Left: 12}
+				}
+				return style.Edges{Top: 4, Right: 20, Bottom: 6, Left: 20}
+			}),
+			style.Align(style.Center),
+			style.Gap(func() float32 {
+				if narrowBar.Get() {
+					return 10
+				}
+				return 16
+			}),
+		).Children(func() {
 			// 左区：封面（点击展开全屏正在播放页）+ 曲目信息 + 红心
-			ui.Row().Style(style.Width(252), style.Align(style.Center), style.Gap(12)).Children(func() {
+			ui.Row().Style(
+				style.Width(func() float32 {
+					if narrowBar.Get() {
+						return 184
+					}
+					return 252
+				}),
+				style.Align(style.Center),
+				style.Gap(func() float32 {
+					if narrowBar.Get() {
+						return 8
+					}
+					return 12
+				}),
+			).Children(func() {
 				trackKey := ui.NewMemo(func() string {
 					a.playerVer.Get()
 					if tr := a.player.Snapshot().Track; tr != nil {
@@ -1223,10 +1269,12 @@ func (a *App) renderPlayerBar() {
 						a.nowPlayingOpen.Set(true)
 					})
 
-					info := ui.ButtonBase().Key("bar-info").Style(style.Grow(1), style.MinWidth(0), style.Cursor(style.CursorPointer)).FocusRing(false).Label(tr.DisplayTitle())
+					info := ui.ButtonBase().Key("bar-info").Style(style.Grow(1), style.MinWidth(0), style.Cursor(style.CursorPointer)).FocusRing(false).
+						Label(func() string { return a.trackTitle(tr) }).
+						Tooltip(func() string { return a.trackTooltip(tr) })
 					info.Children(func() {
 						ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-							ui.Text(tr.DisplayTitle()).Style(
+							ui.Text(func() string { return a.trackTitle(tr) }).Style(
 								style.FontSize(13.5),
 								style.FontWeight(700),
 								style.TextColor(func() style.Color { return a.palette().Text }),
@@ -1237,7 +1285,7 @@ func (a *App) renderPlayerBar() {
 								if st := a.player.Snapshot().StatusText; st != "" {
 									return st
 								}
-								return tr.Subtitle()
+								return a.trackSubtitle(tr)
 							}).Style(
 								style.FontSize(11.5),
 								style.TextColor(func() style.Color { return a.palette().TextMuted }),
@@ -1280,8 +1328,16 @@ func (a *App) renderPlayerBar() {
 			})
 
 			// 中区：居中矢量播控（单按钮下拉三态播放模式 + 上一首/播放/下一首）+ 自绘丝滑进度条
-			ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(6)).Children(func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Justify(style.Center), style.Gap(6)).Children(func() {
+				ui.Row().Style(
+					style.Align(style.Center),
+					style.Gap(func() float32 {
+						if narrowBar.Get() {
+							return 6
+						}
+						return 10
+					}),
+				).Children(func() {
 					a.renderLoopModeButton(false)
 					iconButtonDyn(
 						func() *ui.SVG { return iconPrev },
@@ -1309,11 +1365,23 @@ func (a *App) renderPlayerBar() {
 					).Key("bar-next").OnClick(func() {
 						a.player.Next()
 					})
-					// 对称隐形占位，保证主播放按钮相对进度条严格水平居中
-					ui.Box().Style(style.Width(42), style.Height(30))
+					// 对称隐形占位（宽窗时保证主播放按钮相对进度条严格居中，窄窗时让出水平空间防右侧按钮裁切）
+					ui.Show(func() bool { return !narrowBar.Get() }, func() {
+						ui.Box().Style(style.Width(42), style.Height(30))
+					})
 				})
 
-				ui.Row().Style(style.Width(style.Fill), style.MaxWidth(540), style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Row().Style(
+					style.Width(style.Fill),
+					style.MaxWidth(540),
+					style.Align(style.Center),
+					style.Gap(func() float32 {
+						if narrowBar.Get() {
+							return 6
+						}
+						return 10
+					}),
+				).Children(func() {
 					ui.Text(func() string {
 						a.playerVer.Get()
 						a.playTick.Get()
@@ -1322,7 +1390,12 @@ func (a *App) renderPlayerBar() {
 						style.FontSize(11),
 						style.FontFeatures("tnum"),
 						style.TextColor(func() style.Color { return a.palette().TextMuted }),
-						style.Width(56),
+						style.Width(func() float32 {
+							if narrowBar.Get() {
+								return 40
+							}
+							return 56
+						}),
 						style.NoWrap(true),
 						style.TextAlign(style.End),
 					)
@@ -1352,7 +1425,7 @@ func (a *App) renderPlayerBar() {
 								a.player.Seek(target)
 							}
 						},
-					).Key("bar-scrub").Style(style.Grow(1))
+					).Key("bar-scrub").Style(style.Grow(1), style.MinWidth(48))
 					ui.Text(func() string {
 						a.playerVer.Get()
 						return formatDuration(a.player.Snapshot().Duration)
@@ -1360,14 +1433,35 @@ func (a *App) renderPlayerBar() {
 						style.FontSize(11),
 						style.FontFeatures("tnum"),
 						style.TextColor(func() style.Color { return a.palette().TextMuted }),
-						style.Width(56),
+						style.Width(func() float32 {
+							if narrowBar.Get() {
+								return 40
+							}
+							return 56
+						}),
 						style.NoWrap(true),
 					)
 				})
 			})
 
 			// 右区：MV 开关、桌面歌词开关、全屏歌词、音质标、倍速、竖直音量弹窗、待播队列
-			ui.Row().Style(style.MinWidth(252), style.Align(style.Center), style.Justify(style.End), style.Gap(6)).Children(func() {
+			ui.Row().Style(
+				style.MinWidth(func() float32 {
+					if narrowBar.Get() {
+						return 0
+					}
+					return 252
+				}),
+				style.NoShrink(true),
+				style.Align(style.Center),
+				style.Justify(style.End),
+				style.Gap(func() float32 {
+					if narrowBar.Get() {
+						return 2
+					}
+					return 6
+				}),
+			).Children(func() {
 				ui.Show(func() bool {
 					a.playerVer.Get()
 					return a.player.Snapshot().Track != nil
@@ -2074,8 +2168,8 @@ func (a *App) renderQueueDrawer() {
 							func() style.Color { return tokTextMuted },
 						)
 					})
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(tr.DisplayTitle()).Style(
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Tooltip(func() string { return a.trackTooltip(tr) }).Children(func() {
+						ui.Text(func() string { return a.trackTitle(tr) }).Style(
 							style.FontSize(13),
 							style.FontWeight(600),
 							style.TextColor(func() style.Color {
@@ -2086,7 +2180,7 @@ func (a *App) renderQueueDrawer() {
 							}),
 							style.SingleLine(true),
 						)
-						ui.Text(roomQueueSubtitle(tr.Subtitle(), it.AddedBy)).Style(
+						ui.Text(func() string { return roomQueueSubtitle(a.trackSubtitle(tr), it.AddedBy) }).Style(
 							style.FontSize(11),
 							style.TextColor(tokTextMuted),
 							style.SingleLine(true),
@@ -2437,7 +2531,7 @@ func (a *App) renderAddToPlaylistModal() {
 		})
 		ui.Text(func() string {
 			if tr := a.addToPlTrack.Get(); tr != nil {
-				return tr.DisplayTitle()
+				return a.trackTitle(*tr)
 			}
 			return ""
 		}).Style(

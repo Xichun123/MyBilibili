@@ -2,12 +2,13 @@
 
 ## 当前任务
 
-已完成「导入其他平台歌单」核心能力与双端界面实现、macOS 设置页右侧留白修复与播放/轮播按钮稳定性优化，并通过全量单测、7 大平台及 B 站实网联调、四端构建、macOS 真窗 E2E 与 Android 物理真机 E2E 验收。
+已完成「智能精简 B 站视频标题、跨平台导入原歌名保留与单曲手动编辑」全端能力及真实 B 站数据边界打磨（同步修复 768px 窄桌面窗底部播放条右侧按钮裁切、移动端编辑抽屉网易云长建议按钮防溢出与歌词跨歌错配问题），已通过全量竞态单测、四端构建、macOS 真窗口 E2E、Redmi K20 Pro 真机 E2E 及独立视觉复核。
 
 ## 下一步与阻塞
 
-1. **当前状态**：跨平台歌单导入与 macOS 设置页宽屏排版优化已全部通过双端真机 E2E 与实拍视觉复核；等待用户确认验收、是否安装至本机正式应用或安排下一阶段任务。
-2. **后续候选（未批准，不自动开工）**：
+1. **当前阻塞**：无。
+2. **下一步**：等待用户确认本轮验收结果，以及是否需要覆盖安装至本机应用程序目录、打包发版或开启下一阶段任务。
+3. **后续候选（未批准，不自动开工）**：
    - Android 横屏全屏手势快进与日常听歌细节打磨。
    - 桌面端与手机端 WebDAV 双向合并同步的实机联动复测。
    - 按需扩展 iOS 端。
@@ -22,7 +23,8 @@
 - **桌面端右键菜单**：桌面端曲目列表行（我喜欢的音乐、搜索、本地歌单、B 站收藏、视频分 P 详情、最近播放）、离线下载行、发现/搜索卡片、待播队列抽屉行与侧边栏本地歌单均挂载 MyGo 原生 `ContextMenu`（按需动态构建、零常驻信号订阅），覆盖立即播放、下一首播放、看原视频/MV、喜欢/取消喜欢、一级子菜单直加歌单、移除、离线下载/删缓存、查看全部分集、复制链接与浏览器打开。
 - **默认体验与隐私**：原视频（MV）剧场与全屏模式默认隐藏叠加歌词（按 `L` 或按钮可临时开启）；WebDAV 同步绝不上传 B 站登录态与密码，「一起听」本机昵称配置亦仅存本机。
 - **「一起听」服务与加入体验**：固定直连官方房间中继（`https://comusic.ixichun.com`），不提供自定义房间服务器配置；支持 `mybilibili://room/<CODE>` 协议唤醒、官网邀请直达页（`https://mybilibili.ixichun.com/join/<CODE>`）、搜索框粘贴邀请链接/口令直达、打开弹窗时单次剪贴板识别一键加入与「粘贴并加入」。
-- **跨平台歌单导入**：单智能输入框自动识别 7 大平台公开歌单链接/短链/分享文案（网易云、QQ 音乐、汽水音乐、酷狗及酷狗码、酷我、Spotify、Apple Music）与纯文本/CSV/M3U 文件；仅在纯数字 ID 存在平台歧义时渐进显露来源选择。B 站匹配采用游客态无个性化搜索 + 温控串行限速（遇连续风控自动暂停），按歌名/歌手/时长/版本词一致性/B 站分区打分并缓存 Top 8 候选供零请求秒换源与选分 P；导入网易云歌单时自动批量绑定网易云歌曲 ID（歌词与评论即刻精准生效）。
+- **跨平台歌单导入**：单智能输入框自动识别 7 大平台公开歌单链接/短链/分享文案（网易云、QQ 音乐、汽水音乐、酷狗及酷狗码、酷我、Spotify、Apple Music）与纯文本/CSV/M3U 文件；仅在纯数字 ID 存在平台歧义时渐进显露来源选择。B 站匹配采用游客态无个性化搜索 + 温控串行限速（遇连续风控自动暂停），按歌名/歌手/时长/版本词一致性/B 站分区打分并缓存 Top 8 候选供零请求秒换源与选分 P；保存歌单时自动保留原平台歌名与歌手，网易云来源同步批量绑定歌曲 ID（歌词与评论即刻生效）。
+- **智能精简标题与曲目信息编辑**：按「手动编辑 → 跨平台导入原歌名 → 网易云绑定 → 本地保守精简 → B 站原标题」四级优先级统一全端展示（列表、卡片、底栏/迷你条、全屏播放页、托盘、悬浮歌词兜底、系统锁屏/蓝牙车机与一起听邀请文案）；设置页提供默认开启的「自动精简 B 站视频标题」全端开关，本地解析保留高辨识度版本标记（`Live`/`翻唱`/`钢琴版`/`纯音乐` 等）并防中文 `歌名 - 歌手` 错位倒置，绝不改写原 B 站标题（桌面悬停、双端全屏播放页两行原视频溯源与编辑弹窗/抽屉随时可查，编辑记录按 LWW 随 WebDAV 多端同步）。
 
 ### 线上基础设施与发版链路
 - **产品官网与邀请落地页**：源码在 `site/`（纯静态 HTML/CSS/JS），部署于 DMIT Caddy（`/var/www/mybilibili.ixichun.com`），绑定 `https://mybilibili.ixichun.com`（Cloudflare 双栈直连）；Caddy 同源反代 `/api/latest.json` 至 R2 镜像实现自动更新下载列表，并重写 `/join/*` 为「一起听」邀请落地页。
@@ -45,7 +47,17 @@
 
 ## 进展与验证
 
-### 活跃工作线：跨平台外部歌单导入与双端体验优化（已实现并通过双端真机 E2E 与实拍视觉验收）
+### 活跃工作线：智能精简 B 站视频标题与单曲信息编辑（已实现并通过双端真机 E2E 与实拍视觉验收）
+- **实现模块**：
+  - 标题解析、歌词防错配与持久化：`internal/lyrics/display_title.go`（`ParseDisplayTitle`/`ParseTrackDisplayTitle` 保守提炼引擎，含版本标记保留、电影/专辑伪书名号排除、防中文 `A - B` 歌手歌名错位倒置，以及真实 B 站噪声清洗：画质前缀、`4K60帧`/分 P 括号、重复乐队名/演唱会短语、宣发尾缀、歌手后引号金句尾缀与去噪后孤立标点折叠）、`internal/lyrics/lyrics.go`（`CleanTitle` 复用高置信精简结果 + `TitlesPlausiblyMatch` 拦截跨歌名错配网易云歌词与改名建议）、`internal/library/store.go` 与 `sync.go`（`SmartTitleClean` 开关与 `TrackMetaOverrides` 单曲覆盖及 LWW WebDAV 同步，带单 P 裸 BVID/CID 双向 O(1) 索引）。
+  - 播放器与全端界面：`internal/player/controller.go`（`SetTrackDisplayResolver`/`RefreshSystemMedia` 系统锁屏与蓝牙车机同步）、`internal/app/title_display.go`（四级解析、专用 `titleMetaVer` 信号零额外唤醒、桌面编辑弹窗与移动编辑抽屉及两行换行网易云建议按钮）、`internal/app/ui_import.go`（导入歌单批量保留原歌名/歌手）、`ui_main.go`/`ui_pages.go`/`ui_mobile.go`/`ui_nowplaying.go`/`ui_context_menu.go`/`ui_tray.go`/`ui_desk.go`/`ui_room.go`（全端接入、双端设置开关、全屏播放页全宽左对齐两行原视频溯源与窄窗 768px 底栏防裁切适配）。
+  - 自动化测试：`internal/lyrics/display_title_test.go`、`internal/lyrics/lyrics_test.go`、`internal/library/track_meta_test.go`、`internal/app/ui_title_display_test.go`、`e2e/tests/{app,android}.e2e.ts`。
+- **已完成验证**：
+  - 静态、竞态与性能预算：`go tool mygo vet .`、`go vet ./...`、`go tool mygo native check internal/androidmedia`、`go test -race -count=1 ./...` 全部通过（`TestPerfBudgetTrackListQueueAndTheme` 验证音量/曲库/主题变更均为 0 节点重建）。
+  - 四端构建：macOS 打包、Windows（`-tags=mygo_nowebview`）与 Linux 交叉编译、Android arm64 APK/AAB 打包并同签名覆盖安装至 Redmi K20 Pro 全部成功。
+  - 双端真机 E2E 与独立视觉复核：9 张无头多视口双主题截图、macOS 最终真窗口 E2E（`npm run test:mac`，2/2，约 35 秒）与 Redmi K20 Pro 物理真机 E2E（`npm run test:android`，1/1，106.91 秒，`logcat` 零崩溃日志）全部通过；多轮真机实拍截图均经独立只读视觉复核确认零必改缺陷（实测暴露的 6 类真实 B 站脏标题/歌词错配与移动端长建议按钮溢出问题已全部闭环修复并复审通过）。
+
+### 已完成工作线：跨平台外部歌单导入与双端体验优化（已通过双端真机 E2E 与实拍视觉验收）
 - **实现模块**：
   - 解析与匹配内核：`internal/plimport/`（`detect.go`、`text.go`、`parser.go`、`netease.go`、`qq.go`、`qishui.go`、`kugou.go`、`kuwo.go`、`spotify.go`、`apple.go`、`matcher.go`），扩展 `internal/bilibili/client.go`（`SearchMatchCandidates` 游客态候选项搜索）与 `internal/library/store.go`（`AddTracksToPlaylist`、`SetNetEaseBindings` 原子批写）。
   - 双端界面与入口：`internal/app/ui_import.go`、`app.go`、`ui_main.go`、`ui_pages.go`、`ui_mobile.go`（桌面侧边栏与移动端曲库歌单入口、搜索框粘贴外部链接直达、剪贴板自动识别横幅、桌面文件选择、后台匹配进度/暂停/继续/仅重试失败/复制未匹配、试听与换源/选分 P 弹窗与抽屉）。
@@ -92,6 +104,6 @@
 
 - 项目规范、B 站接口纪律与常用验收命令：`AGENTS.md`
 - 发版用户向更新日志：`CHANGELOG.md`
-- 响应式性能预算与关键无头测试：`internal/app/ui_perf_budget_test.go`、`internal/app/ui_room_test.go`、`internal/app/ui_import_test.go`
+- 响应式性能预算与关键无头测试：`internal/app/ui_perf_budget_test.go`、`internal/app/ui_room_test.go`、`internal/app/ui_import_test.go`、`internal/app/ui_title_display_test.go`
 - 桌面端与 Android 端真机 E2E 脚本：`e2e/tests/app.e2e.ts`、`e2e/tests/android.e2e.ts`
 - 重写前完整历史开发日志：`git show HEAD:STATUS.md`

@@ -592,7 +592,7 @@ func (a *App) renderTrackCard(tr bilibili.Track, getList func() []bilibili.Track
 			})
 		})
 
-		ui.Text(tr.DisplayTitle()).Style(
+		ui.Text(func() string { return a.trackTitle(tr) }).Tooltip(func() string { return a.trackTooltip(tr) }).Style(
 			s.FontSize(13),
 			s.FontWeight(600),
 			s.TextColor(func() s.Color {
@@ -606,7 +606,7 @@ func (a *App) renderTrackCard(tr bilibili.Track, getList func() []bilibili.Track
 		)
 		// 统一底栏高度，保证含多 P 徽标与普通单曲卡片高度完全齐平
 		ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(6)).Children(func() {
-			ui.Text(tr.Artist).Style(
+			ui.Text(func() string { return a.trackArtist(tr) }).Style(
 				s.FontSize(11.5),
 				s.TextColor(tokTextMuted),
 				s.SingleLine(true),
@@ -991,8 +991,8 @@ func (a *App) renderDownloadsPage() {
 						)
 					})
 
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						ui.Text(tr.DisplayTitle()).Style(
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Tooltip(func() string { return a.trackTooltip(tr) }).Children(func() {
+						ui.Text(func() string { return a.trackTitle(tr) }).Style(
 							s.FontSize(13.5),
 							s.FontWeight(600),
 							s.TextColor(func() s.Color {
@@ -1003,7 +1003,7 @@ func (a *App) renderDownloadsPage() {
 							}),
 							s.SingleLine(true),
 						)
-						ui.Text(tr.Subtitle()).Style(trackSubStyle)
+						ui.Text(func() string { return a.trackSubtitle(tr) }).Style(trackSubStyle)
 					})
 
 					if it.Quality != "" {
@@ -1407,8 +1407,8 @@ func (a *App) renderTrackList(items *ui.Memo[[]indexedTrack], localPlaylistID st
 					)
 				})
 
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(tr.DisplayTitle()).Style(
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Tooltip(func() string { return a.trackTooltip(tr) }).Children(func() {
+					ui.Text(func() string { return a.trackTitle(tr) }).Style(
 						s.FontSize(13.5),
 						s.FontWeight(600),
 						s.TextColor(func() s.Color {
@@ -1419,7 +1419,7 @@ func (a *App) renderTrackList(items *ui.Memo[[]indexedTrack], localPlaylistID st
 						}),
 						s.SingleLine(true),
 					)
-					ui.Text(tr.Subtitle()).Style(trackSubStyle)
+					ui.Text(func() string { return a.trackSubtitle(tr) }).Style(trackSubStyle)
 				})
 
 				// 多 P 徽标置于时长列左侧，保证所有行右侧的时长与操作图标严格垂直对齐；
@@ -1818,6 +1818,21 @@ func (a *App) renderSettingsPage() {
 						deskSwitch(a.favoriteDedup.Get, "收藏单曲防重模式", a.palette, func() {
 							a.SetFavoriteDedupEnabled(!a.favoriteDedup.Peek())
 						}).Key("set-fav-dedup")
+					})
+
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(func() s.Color { return a.palette().Border }))
+
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(16)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text("自动精简 B 站视频标题").Style(s.FontSize(14), s.FontWeight(600), s.TextColor(func() s.Color { return a.palette().Text }))
+							ui.Text("去除画质标签与冗长文案，在列表、播放条、托盘与系统锁屏中直接展示歌名与歌手（悬停或右键可查看原视频标题并手动编辑）").Style(
+								s.FontSize(12),
+								s.TextColor(func() s.Color { return a.palette().TextMuted }),
+							)
+						})
+						deskSwitch(a.smartTitleClean.Get, "自动精简 B 站视频标题", a.palette, func() {
+							a.SetSmartTitleCleanEnabled(!a.smartTitleClean.Peek())
+						}).Key("set-smart-title")
 					})
 				})
 			})

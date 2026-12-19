@@ -713,6 +713,7 @@ func (a *App) SaveImportedPlaylist() {
 
 	tracks := make([]bilibili.Track, 0, len(items))
 	bindings := make(map[string]library.NetEaseBinding)
+	metaOverrides := make(map[string]library.TrackMetaOverride)
 	skippedUnmatched := 0
 	for _, item := range items {
 		if !item.Checked || item.Result.Selected == nil || item.Result.Selected.BVID == "" {
@@ -721,13 +722,22 @@ func (a *App) SaveImportedPlaylist() {
 		}
 		tr := *item.Result.Selected
 		tracks = append(tracks, tr)
-		if src.Platform == plimport.PlatformNetEase && item.Result.Source.ID != "" {
-			k := tr.Key()
-			if k != "" {
+		k := tr.Key()
+		if k != "" {
+			srcTitle := strings.TrimSpace(item.Result.Source.Title)
+			srcArtist := strings.TrimSpace(item.Result.Source.Artist)
+			if srcTitle != "" || srcArtist != "" {
+				metaOverrides[k] = library.TrackMetaOverride{
+					Title:  srcTitle,
+					Artist: srcArtist,
+					Source: "import",
+				}
+			}
+			if src.Platform == plimport.PlatformNetEase && item.Result.Source.ID != "" {
 				bindings[k] = library.NetEaseBinding{
 					SongID: item.Result.Source.ID,
-					Title:  item.Result.Source.Title,
-					Artist: item.Result.Source.Artist,
+					Title:  srcTitle,
+					Artist: srcArtist,
 				}
 			}
 		}
@@ -791,8 +801,14 @@ func (a *App) SaveImportedPlaylist() {
 	if len(bindings) > 0 {
 		_ = a.store.SetNetEaseBindings(bindings, false)
 	}
+	if len(metaOverrides) > 0 {
+		_ = a.store.SetTrackMetaOverrides(metaOverrides, false)
+	}
 
 	bumpSig(a.libraryVer)
+	bumpSig(a.titleMetaVer)
+	a.player.RefreshSystemMedia()
+	a.syncTray()
 	a.selectedPlaylist.Set(targetPlID)
 	a.mobileLibTab.Set(2)
 	a.page.Set(PagePlaylist)

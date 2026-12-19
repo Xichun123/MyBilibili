@@ -25,6 +25,28 @@ func TestCleanTitle(t *testing.T) {
 	if (song3 != "周杰伦" || artist3 != "夜曲") && (song3 != "夜曲" || artist3 != "周杰伦") {
 		t.Fatalf("expected 夜曲 & 周杰伦 without 001. prefix, got %q / %q", song3, artist3)
 	}
+
+	// 书名号在前 + 歌手与演出长尾在后：绝不可倒置成 song="宋冬野"
+	song4, artist4 := CleanTitle("《斑马，斑马》- 宋冬野 总有一首歌让你感动 2018澳大利亚专场演唱会", "民谣现场", nil)
+	if song4 != "斑马，斑马" || artist4 != "宋冬野" {
+		t.Fatalf("expected 斑马，斑马 / 宋冬野, got %q / %q", song4, artist4)
+	}
+}
+
+func TestPickBestNetEaseLyricCandidateRejectsUnrelatedSong(t *testing.T) {
+	cands := []Candidate{
+		{ID: "1", Title: "董小姐", Artist: "宋冬野", Duration: 312},
+		{ID: "2", Title: "安和桥", Artist: "宋冬野", Duration: 250},
+	}
+	if got, ok := pickBestNetEaseLyricCandidate(cands, "斑马，斑马", 310); ok {
+		t.Fatalf("expected unrelated song 董小姐 to be rejected for 斑马，斑马, got %+v", got)
+	}
+
+	candsWithMatch := append(cands, Candidate{ID: "3", Title: "斑马，斑马", Artist: "宋冬野", Duration: 253})
+	got, ok := pickBestNetEaseLyricCandidate(candsWithMatch, "斑马，斑马", 310)
+	if !ok || got.ID != "3" {
+		t.Fatalf("expected 斑马，斑马 to beat closer-duration 董小姐, got %+v ok=%v", got, ok)
+	}
 }
 
 func TestParseLRCAndActiveIndex(t *testing.T) {

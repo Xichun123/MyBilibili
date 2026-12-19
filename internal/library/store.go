@@ -70,6 +70,14 @@ type NetEaseBinding struct {
 	Artist string `json:"artist,omitempty"`
 }
 
+// TrackMetaOverride 记录单曲（bvid:cid 或单 P bvid）的自定义展示歌名与歌手（如手动编辑或跨平台导入保留），
+// 仅用于界面与系统媒体控制展示，不改写原始 B 站视频标题，并支持跨端同步。
+type TrackMetaOverride struct {
+	Title  string `json:"title,omitempty"`
+	Artist string `json:"artist,omitempty"`
+	Source string `json:"source,omitempty"` // "manual" | "import"
+}
+
 // RoomConfig 保存本机「一起听」昵称与稳定设备标识（不同步至 WebDAV）。
 type RoomConfig struct {
 	ClientID string `json:"client_id,omitempty"`
@@ -89,22 +97,25 @@ type State struct {
 	SearchHistory         []string                  `json:"search_history,omitempty"`
 	LyricOffsets          map[string]float64        `json:"lyric_offsets"`
 	LyricOffsetUpdated    map[string]time.Time      `json:"lyric_offset_updated,omitempty"`
-	NetEaseBindings       map[string]NetEaseBinding `json:"netease_bindings,omitempty"`
-	NetEaseBindingUpdated map[string]time.Time      `json:"netease_binding_updated,omitempty"`
-	CustomNoiseWords   []string             `json:"custom_noise_words,omitempty"`
-	LibraryUpdatedAt   time.Time            `json:"library_updated_at,omitempty"`
-	ThemeMode          string               `json:"theme_mode"` // "system" | "light" | "dark"
-	Volume             float64              `json:"volume"`
-	DeskLyrics         bool                 `json:"desk_lyrics"`
-	DeskLocked         bool                 `json:"desk_locked"`
-	DeskFontSize       float32              `json:"desk_font_size"`
-	DeskShowTrans      bool                 `json:"desk_show_trans"`
-	CacheMaxMB         int64                `json:"cache_max_mb"`
-	AudioQualityPref     int                  `json:"audio_quality_pref"` // 0 自动最高, 30280 192K, 30232 132K, 30216 64K
-	MVLyricsVisible      bool                 `json:"mv_lyrics_visible"`  // MV 界面默认关闭叠加歌词
-	LoopMode             int                  `json:"loop_mode,omitempty"`
-	FavoriteDedup        *bool                `json:"favorite_dedup,omitempty"`
-	AutoCheckUpdate      *bool                `json:"auto_check_update,omitempty"`
+	NetEaseBindings       map[string]NetEaseBinding    `json:"netease_bindings,omitempty"`
+	NetEaseBindingUpdated map[string]time.Time         `json:"netease_binding_updated,omitempty"`
+	TrackMetaOverrides    map[string]TrackMetaOverride `json:"track_meta_overrides,omitempty"`
+	TrackMetaUpdated      map[string]time.Time         `json:"track_meta_updated,omitempty"`
+	CustomNoiseWords      []string                     `json:"custom_noise_words,omitempty"`
+	LibraryUpdatedAt      time.Time                    `json:"library_updated_at,omitempty"`
+	ThemeMode             string                       `json:"theme_mode"` // "system" | "light" | "dark"
+	Volume                float64                      `json:"volume"`
+	DeskLyrics            bool                         `json:"desk_lyrics"`
+	DeskLocked            bool                         `json:"desk_locked"`
+	DeskFontSize          float32                      `json:"desk_font_size"`
+	DeskShowTrans         bool                         `json:"desk_show_trans"`
+	CacheMaxMB            int64                        `json:"cache_max_mb"`
+	AudioQualityPref      int                          `json:"audio_quality_pref"` // 0 自动最高, 30280 192K, 30232 132K, 30216 64K
+	MVLyricsVisible       bool                         `json:"mv_lyrics_visible"`  // MV 界面默认关闭叠加歌词
+	LoopMode              int                          `json:"loop_mode,omitempty"`
+	FavoriteDedup         *bool                        `json:"favorite_dedup,omitempty"`
+	SmartTitleClean       *bool                        `json:"smart_title_clean,omitempty"`
+	AutoCheckUpdate       *bool                        `json:"auto_check_update,omitempty"`
 	IgnoredUpdateVersion string               `json:"ignored_update_version,omitempty"`
 	WebDAV               WebDAVConfig         `json:"webdav"`
 	Room                 RoomConfig           `json:"room,omitempty"`
@@ -112,10 +123,14 @@ type State struct {
 
 // Store 负责线程安全地读写本地歌单、历史、偏好与登录凭据。
 type Store struct {
-	mu       sync.RWMutex
-	path     string
-	state    State
-	onChange func()
+	mu                sync.RWMutex
+	path              string
+	state             State
+	onChange          func()
+	metaByBVID        map[string]TrackMetaOverride // 仅在单一条目对应某 BV 时做 O(1) 无 CID 兜底索引
+	metaBVIDAmbiguous map[string]bool
+	neByBVID          map[string]NetEaseBinding
+	neBVIDAmbiguous   map[string]bool
 }
 
 // DefaultStatePath 返回系统用户配置目录下的默认持久化文件路径。
@@ -137,6 +152,8 @@ func defaultState() State {
 		LyricOffsetUpdated:    make(map[string]time.Time),
 		NetEaseBindings:       make(map[string]NetEaseBinding),
 		NetEaseBindingUpdated: make(map[string]time.Time),
+		TrackMetaOverrides:    make(map[string]TrackMetaOverride),
+		TrackMetaUpdated:      make(map[string]time.Time),
 		ThemeMode:             "dark",
 		Volume:                0.85,
 		DeskFontSize:          28,
@@ -241,6 +258,13 @@ func (s *Store) ensureMapsLocked() {
 	if s.state.NetEaseBindingUpdated == nil {
 		s.state.NetEaseBindingUpdated = make(map[string]time.Time)
 	}
+	if s.state.TrackMetaOverrides == nil {
+		s.state.TrackMetaOverrides = make(map[string]TrackMetaOverride)
+	}
+	if s.state.TrackMetaUpdated == nil {
+		s.state.TrackMetaUpdated = make(map[string]time.Time)
+	}
+	s.rebuildBVIDIndexesLocked()
 	for i := range s.state.Playlists {
 		if s.state.Playlists[i].TrackAdded == nil {
 			s.state.Playlists[i].TrackAdded = make(map[string]time.Time)
@@ -946,6 +970,25 @@ func (s *Store) SetFavoriteDedupEnabled(on bool) error {
 	return s.saveLocked()
 }
 
+// SmartTitleCleanEnabled 返回是否开启「自动精简 B 站视频标题」（默认开启，全端生效）。
+func (s *Store) SmartTitleCleanEnabled() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.state.SmartTitleClean == nil {
+		return true
+	}
+	return *s.state.SmartTitleClean
+}
+
+// SetSmartTitleCleanEnabled 保存「自动精简 B 站视频标题」开关。
+func (s *Store) SetSmartTitleCleanEnabled(on bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := on
+	s.state.SmartTitleClean = &v
+	return s.saveLocked()
+}
+
 // RoomConfig 返回当前本机「一起听」房间设置。
 func (s *Store) RoomConfig() RoomConfig {
 	s.mu.RLock()
@@ -1077,6 +1120,7 @@ func (s *Store) SetNetEaseBinding(trackKey string, binding NetEaseBinding) error
 	}
 	s.state.NetEaseBindingUpdated[trackKey] = now
 	s.state.LibraryUpdatedAt = now
+	s.rebuildBVIDIndexesLocked()
 	err := s.saveLocked()
 	s.mu.Unlock()
 	if err == nil {
@@ -1115,6 +1159,200 @@ func (s *Store) SetNetEaseBindings(bindings map[string]NetEaseBinding, overwrite
 	var err error
 	if changed {
 		s.state.LibraryUpdatedAt = now
+		s.rebuildBVIDIndexesLocked()
+		err = s.saveLocked()
+	}
+	s.mu.Unlock()
+	if changed && err == nil {
+		s.notifyLibraryChanged()
+	}
+	return err
+}
+
+func trackKeyBVID(trackKey string) string {
+	if idx := strings.IndexByte(trackKey, ':'); idx > 0 {
+		return trackKey[:idx]
+	}
+	return trackKey
+}
+
+func (s *Store) rebuildBVIDIndexesLocked() {
+	s.metaByBVID = make(map[string]TrackMetaOverride, len(s.state.TrackMetaOverrides))
+	s.metaBVIDAmbiguous = make(map[string]bool)
+	for k, v := range s.state.TrackMetaOverrides {
+		if strings.TrimSpace(v.Title) == "" && strings.TrimSpace(v.Artist) == "" {
+			continue
+		}
+		bvid := trackKeyBVID(k)
+		if bvid == "" {
+			continue
+		}
+		if _, exists := s.metaByBVID[bvid]; exists {
+			s.metaBVIDAmbiguous[bvid] = true
+			delete(s.metaByBVID, bvid)
+		} else if !s.metaBVIDAmbiguous[bvid] {
+			s.metaByBVID[bvid] = v
+		}
+	}
+
+	s.neByBVID = make(map[string]NetEaseBinding, len(s.state.NetEaseBindings))
+	s.neBVIDAmbiguous = make(map[string]bool)
+	for k, v := range s.state.NetEaseBindings {
+		if strings.TrimSpace(v.SongID) == "" {
+			continue
+		}
+		bvid := trackKeyBVID(k)
+		if bvid == "" {
+			continue
+		}
+		if _, exists := s.neByBVID[bvid]; exists {
+			s.neBVIDAmbiguous[bvid] = true
+			delete(s.neByBVID, bvid)
+		} else if !s.neBVIDAmbiguous[bvid] {
+			s.neByBVID[bvid] = v
+		}
+	}
+}
+
+// NetEaseBindingForTrack 查找某首 B 站曲目的网易云绑定，兼容单 P 列表项尚未填充 CID 的场景。
+func (s *Store) NetEaseBindingForTrack(tr bilibili.Track) (NetEaseBinding, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	key := tr.Key()
+	if key != "" {
+		if b, ok := s.state.NetEaseBindings[key]; ok && strings.TrimSpace(b.SongID) != "" {
+			return b, true
+		}
+	}
+	if tr.TotalPages <= 1 && tr.BVID != "" {
+		if b, ok := s.state.NetEaseBindings[tr.BVID]; ok && strings.TrimSpace(b.SongID) != "" {
+			return b, true
+		}
+		if tr.CID == 0 && !s.neBVIDAmbiguous[tr.BVID] {
+			if b, ok := s.neByBVID[tr.BVID]; ok && strings.TrimSpace(b.SongID) != "" {
+				return b, true
+			}
+		}
+	}
+	return NetEaseBinding{}, false
+}
+
+// TrackMetaOverride 返回指定 trackKey 的自定义歌名/歌手覆盖记录。
+func (s *Store) TrackMetaOverride(trackKey string) (TrackMetaOverride, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	m, ok := s.state.TrackMetaOverrides[trackKey]
+	if !ok || (strings.TrimSpace(m.Title) == "" && strings.TrimSpace(m.Artist) == "") {
+		return TrackMetaOverride{}, false
+	}
+	return m, true
+}
+
+// TrackMetaOverrideForTrack 查找某首 B 站曲目的自定义展示歌名与歌手，
+// 优先精确匹配 bvid:cid，对单 P 曲目额外兼容“保存时无 CID、播放时有 CID”及反向场景（均 O(1)）。
+func (s *Store) TrackMetaOverrideForTrack(tr bilibili.Track) (TrackMetaOverride, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	key := tr.Key()
+	if key != "" {
+		if m, ok := s.state.TrackMetaOverrides[key]; ok && (strings.TrimSpace(m.Title) != "" || strings.TrimSpace(m.Artist) != "") {
+			return m, true
+		}
+	}
+	if tr.TotalPages <= 1 && tr.BVID != "" {
+		if m, ok := s.state.TrackMetaOverrides[tr.BVID]; ok && (strings.TrimSpace(m.Title) != "" || strings.TrimSpace(m.Artist) != "") {
+			return m, true
+		}
+		if tr.CID == 0 && !s.metaBVIDAmbiguous[tr.BVID] {
+			if m, ok := s.metaByBVID[tr.BVID]; ok && (strings.TrimSpace(m.Title) != "" || strings.TrimSpace(m.Artist) != "") {
+				return m, true
+			}
+		}
+	}
+	return TrackMetaOverride{}, false
+}
+
+// SetTrackMetaOverride 保存或清除某首单曲的自定义展示歌名/歌手（传空标题且空歌手则清除并恢复默认）。
+// 若为单 P 曲目且曾以裸 BVID 保存过导入记录，会一并清理旧键避免残留冲突。
+func (s *Store) SetTrackMetaOverride(tr bilibili.Track, meta TrackMetaOverride) error {
+	trackKey := strings.TrimSpace(tr.Key())
+	if trackKey == "" {
+		return nil
+	}
+	meta.Title = strings.TrimSpace(meta.Title)
+	meta.Artist = strings.TrimSpace(meta.Artist)
+	meta.Source = strings.TrimSpace(meta.Source)
+	if meta.Source == "" && (meta.Title != "" || meta.Artist != "") {
+		meta.Source = "manual"
+	}
+
+	s.mu.Lock()
+	s.ensureMapsLocked()
+	now := time.Now().UTC()
+	if meta.Title == "" && meta.Artist == "" {
+		delete(s.state.TrackMetaOverrides, trackKey)
+		s.state.TrackMetaUpdated[trackKey] = now
+		// 单 P 曲目清空覆盖时，顺带清除可能以裸 BVID 保存的旧记录（如跨平台导入时未拿到 CID）
+		if tr.TotalPages <= 1 && tr.BVID != "" && tr.BVID != trackKey {
+			if _, exists := s.state.TrackMetaOverrides[tr.BVID]; exists {
+				delete(s.state.TrackMetaOverrides, tr.BVID)
+				s.state.TrackMetaUpdated[tr.BVID] = now
+			}
+		}
+	} else {
+		s.state.TrackMetaOverrides[trackKey] = meta
+		s.state.TrackMetaUpdated[trackKey] = now
+		if tr.TotalPages <= 1 && tr.BVID != "" && tr.BVID != trackKey {
+			if _, exists := s.state.TrackMetaOverrides[tr.BVID]; exists {
+				delete(s.state.TrackMetaOverrides, tr.BVID)
+				s.state.TrackMetaUpdated[tr.BVID] = now
+			}
+		}
+	}
+	s.state.LibraryUpdatedAt = now
+	s.rebuildBVIDIndexesLocked()
+	err := s.saveLocked()
+	s.mu.Unlock()
+	if err == nil {
+		s.notifyLibraryChanged()
+	}
+	return err
+}
+
+// SetTrackMetaOverrides 批量写入多首单曲的展示元数据（如跨平台导入歌单时一次性保留原歌名与歌手）。
+// 当 overwriteManual 为 false 时，绝不覆盖用户已经手动编辑过的曲目。
+func (s *Store) SetTrackMetaOverrides(overrides map[string]TrackMetaOverride, overwriteManual bool) error {
+	if len(overrides) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	s.ensureMapsLocked()
+	now := time.Now().UTC()
+	changed := false
+	for trackKey, meta := range overrides {
+		trackKey = strings.TrimSpace(trackKey)
+		meta.Title = strings.TrimSpace(meta.Title)
+		meta.Artist = strings.TrimSpace(meta.Artist)
+		meta.Source = strings.TrimSpace(meta.Source)
+		if trackKey == "" || (meta.Title == "" && meta.Artist == "") {
+			continue
+		}
+		if meta.Source == "" {
+			meta.Source = "import"
+		}
+		if !overwriteManual {
+			if prev, ok := s.state.TrackMetaOverrides[trackKey]; ok && prev.Source == "manual" && (strings.TrimSpace(prev.Title) != "" || strings.TrimSpace(prev.Artist) != "") {
+				continue
+			}
+		}
+		s.state.TrackMetaOverrides[trackKey] = meta
+		s.state.TrackMetaUpdated[trackKey] = now
+		changed = true
+	}
+	var err error
+	if changed {
+		s.state.LibraryUpdatedAt = now
+		s.rebuildBVIDIndexesLocked()
 		err = s.saveLocked()
 	}
 	s.mu.Unlock()

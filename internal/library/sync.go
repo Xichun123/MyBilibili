@@ -21,9 +21,11 @@ type SyncPayload struct {
 	HistoryUpdated     map[string]time.Time `json:"history_updated,omitempty"`
 	LyricOffsets          map[string]float64        `json:"lyric_offsets,omitempty"`
 	LyricOffsetUpdated    map[string]time.Time      `json:"lyric_offset_updated,omitempty"`
-	NetEaseBindings       map[string]NetEaseBinding `json:"netease_bindings,omitempty"`
-	NetEaseBindingUpdated map[string]time.Time      `json:"netease_binding_updated,omitempty"`
-	CustomNoiseWords      []string                  `json:"custom_noise_words,omitempty"`
+	NetEaseBindings       map[string]NetEaseBinding    `json:"netease_bindings,omitempty"`
+	NetEaseBindingUpdated map[string]time.Time         `json:"netease_binding_updated,omitempty"`
+	TrackMetaOverrides    map[string]TrackMetaOverride `json:"track_meta_overrides,omitempty"`
+	TrackMetaUpdated      map[string]time.Time         `json:"track_meta_updated,omitempty"`
+	CustomNoiseWords      []string                     `json:"custom_noise_words,omitempty"`
 }
 
 // ExportSyncPayload 导出当前本地曲库快照，准备上传或与云端合并。
@@ -55,6 +57,8 @@ func (s *Store) exportSyncLocked() SyncPayload {
 		LyricOffsetUpdated:    cloneTimeMap(s.state.LyricOffsetUpdated),
 		NetEaseBindings:       cloneBindingMap(s.state.NetEaseBindings),
 		NetEaseBindingUpdated: cloneTimeMap(s.state.NetEaseBindingUpdated),
+		TrackMetaOverrides:    cloneTrackMetaMap(s.state.TrackMetaOverrides),
+		TrackMetaUpdated:      cloneTimeMap(s.state.TrackMetaUpdated),
 		CustomNoiseWords:      append([]string(nil), s.state.CustomNoiseWords...),
 	}
 }
@@ -104,7 +108,10 @@ func (s *Store) applySyncLocked(p SyncPayload) {
 	s.state.LyricOffsetUpdated = cloneTimeMap(p.LyricOffsetUpdated)
 	s.state.NetEaseBindings = cloneBindingMap(p.NetEaseBindings)
 	s.state.NetEaseBindingUpdated = cloneTimeMap(p.NetEaseBindingUpdated)
+	s.state.TrackMetaOverrides = cloneTrackMetaMap(p.TrackMetaOverrides)
+	s.state.TrackMetaUpdated = cloneTimeMap(p.TrackMetaUpdated)
 	s.state.CustomNoiseWords = append([]string(nil), p.CustomNoiseWords...)
+	s.rebuildBVIDIndexesLocked()
 	if !p.UpdatedAt.IsZero() {
 		s.state.LibraryUpdatedAt = p.UpdatedAt.UTC()
 	} else {
@@ -129,6 +136,8 @@ func MergeSyncPayloads(local, remote SyncPayload) SyncPayload {
 		LyricOffsetUpdated:    make(map[string]time.Time),
 		NetEaseBindings:       make(map[string]NetEaseBinding),
 		NetEaseBindingUpdated: make(map[string]time.Time),
+		TrackMetaOverrides:    make(map[string]TrackMetaOverride),
+		TrackMetaUpdated:      make(map[string]time.Time),
 	}
 
 	// 1. 合并「我喜欢的音乐」
@@ -363,6 +372,48 @@ func MergeSyncPayloads(local, remote SyncPayload) SyncPayload {
 		}
 	}
 
+	// 4.6 合并单曲自定义展示歌名/歌手覆盖（LWW，含清空重置墓碑）
+	metaKeys := make(map[string]struct{})
+	for k := range local.TrackMetaOverrides {
+		metaKeys[k] = struct{}{}
+	}
+	for k := range local.TrackMetaUpdated {
+		metaKeys[k] = struct{}{}
+	}
+	for k := range remote.TrackMetaOverrides {
+		metaKeys[k] = struct{}{}
+	}
+	for k := range remote.TrackMetaUpdated {
+		metaKeys[k] = struct{}{}
+	}
+	for k := range metaKeys {
+		lt := local.TrackMetaUpdated[k]
+		if lt.IsZero() {
+			if _, ok := local.TrackMetaOverrides[k]; ok {
+				lt = local.UpdatedAt
+			}
+		}
+		rt := remote.TrackMetaUpdated[k]
+		if rt.IsZero() {
+			if _, ok := remote.TrackMetaOverrides[k]; ok {
+				rt = remote.UpdatedAt
+			}
+		}
+		if rt.After(lt) {
+			out.TrackMetaUpdated[k] = rt
+			if v, ok := remote.TrackMetaOverrides[k]; ok && (v.Title != "" || v.Artist != "") {
+				out.TrackMetaOverrides[k] = v
+			}
+		} else {
+			if !lt.IsZero() {
+				out.TrackMetaUpdated[k] = lt
+			}
+			if v, ok := local.TrackMetaOverrides[k]; ok && (v.Title != "" || v.Artist != "") {
+				out.TrackMetaOverrides[k] = v
+			}
+		}
+	}
+
 	// 5. 合并自定义清洗噪声词
 	seenWords := make(map[string]struct{})
 	for _, w := range append(append([]string(nil), local.CustomNoiseWords...), remote.CustomNoiseWords...) {
@@ -507,7 +558,8 @@ func SyncPayloadsEqual(a, b SyncPayload) bool {
 		len(a.History) != len(b.History) ||
 		len(a.CustomNoiseWords) != len(b.CustomNoiseWords) ||
 		len(a.LyricOffsets) != len(b.LyricOffsets) ||
-		len(a.NetEaseBindings) != len(b.NetEaseBindings) {
+		len(a.NetEaseBindings) != len(b.NetEaseBindings) ||
+		len(a.TrackMetaOverrides) != len(b.TrackMetaOverrides) {
 		return false
 	}
 	for i := range a.Favorites {
@@ -520,7 +572,8 @@ func SyncPayloadsEqual(a, b SyncPayload) bool {
 		!timeMapsEqual(a.DeletedPlaylists, b.DeletedPlaylists) ||
 		!timeMapsEqual(a.HistoryUpdated, b.HistoryUpdated) ||
 		!timeMapsEqual(a.LyricOffsetUpdated, b.LyricOffsetUpdated) ||
-		!timeMapsEqual(a.NetEaseBindingUpdated, b.NetEaseBindingUpdated) {
+		!timeMapsEqual(a.NetEaseBindingUpdated, b.NetEaseBindingUpdated) ||
+		!timeMapsEqual(a.TrackMetaUpdated, b.TrackMetaUpdated) {
 		return false
 	}
 	for k, v := range a.LyricOffsets {
@@ -530,6 +583,11 @@ func SyncPayloadsEqual(a, b SyncPayload) bool {
 	}
 	for k, v := range a.NetEaseBindings {
 		if bv, ok := b.NetEaseBindings[k]; !ok || bv != v {
+			return false
+		}
+	}
+	for k, v := range a.TrackMetaOverrides {
+		if bv, ok := b.TrackMetaOverrides[k]; !ok || bv != v {
 			return false
 		}
 	}
@@ -601,6 +659,12 @@ func cloneFloatMap(in map[string]float64) map[string]float64 {
 
 func cloneBindingMap(in map[string]NetEaseBinding) map[string]NetEaseBinding {
 	out := make(map[string]NetEaseBinding, len(in))
+	maps.Copy(out, in)
+	return out
+}
+
+func cloneTrackMetaMap(in map[string]TrackMetaOverride) map[string]TrackMetaOverride {
+	out := make(map[string]TrackMetaOverride, len(in))
 	maps.Copy(out, in)
 	return out
 }

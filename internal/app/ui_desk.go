@@ -222,6 +222,7 @@ func (d *deskLyrics) view() {
 	linesMemo := ui.NewMemo(func() deskLines {
 		_ = d.a.playerVer.Get()
 		_ = d.a.lyricsVer.Get()
+		_ = d.a.titleMetaVer.Get()
 		_ = tick.Get()
 		cfg := d.a.deskCfg.Get()
 		snap := d.a.player.Snapshot()
@@ -237,10 +238,11 @@ func (d *deskLyrics) view() {
 				sub:  "开始听歌后，滚动歌词将悬浮显示在这里",
 			}
 		}
+		meta := d.a.resolveTrackDisplayRaw(*snap.Track)
 		if doc != nil && len(doc.Lines) > 0 {
 			idx := lyrics.ActiveIndex(doc.Lines, snap.Position, offset)
 			if idx < 0 {
-				return deskLines{main: snap.Track.DisplayTitle(), sub: snap.Track.Artist}
+				return deskLines{main: meta.Title, sub: meta.Artist}
 			}
 			cur := doc.Lines[idx]
 			sub := ""
@@ -251,7 +253,7 @@ func (d *deskLyrics) view() {
 			}
 			return deskLines{main: cur.Text, sub: sub}
 		}
-		return deskLines{main: snap.Track.DisplayTitle(), sub: snap.Track.Artist}
+		return deskLines{main: meta.Title, sub: meta.Artist}
 	})
 
 	accentColor := func() s.Color {

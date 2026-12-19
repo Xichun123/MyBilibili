@@ -224,7 +224,7 @@ func (t *trayController) sync() {
 	if dead {
 		return
 	}
-	if tip := trayToolTip(t.a.trayPlayer.Snapshot()); tip != t.appliedTip {
+	if tip := t.a.trayToolTipFor(t.a.trayPlayer.Snapshot()); tip != t.appliedTip {
 		t.appliedTip = tip
 		t.tray.SetToolTip(tip)
 	}
@@ -421,6 +421,21 @@ func (a *App) applyTrayOpenTarget(target trayOpenTarget) {
 
 func (a *App) resetTrayPanelState() {
 	a.traySubPanel.Set(traySubNone)
+}
+
+func (a *App) trayToolTipFor(snap player.Snapshot) string {
+	if snap.Track == nil {
+		return "MyBilibili"
+	}
+	meta := a.resolveTrackDisplayRaw(*snap.Track)
+	tip := "MyBilibili — " + meta.Title
+	if meta.Artist != "" {
+		tip += " · " + meta.Artist
+	}
+	if !snap.Playing && !snap.Loading && !snap.Buffering {
+		tip += "（已暂停）"
+	}
+	return tip
 }
 
 // trayToolTip 返回托盘图标悬停提示：有曲目时显示歌名与 UP 主，空闲时只显示应用名。
@@ -652,7 +667,8 @@ func (a *App) trayHeader(getStyle func() (trayStyle, bool), onOpen func(trayOpen
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 						title, sub := "尚未播放", "从主窗口挑一首歌开始听吧"
 						if snap.Track != nil {
-							title, sub = snap.Track.DisplayTitle(), snap.Track.Subtitle()
+							meta := a.trackDisplay(*snap.Track)
+							title, sub = meta.Title, meta.Subtitle
 							if snap.StatusText != "" {
 								sub = snap.StatusText
 							} else if sub == "" {
@@ -1113,7 +1129,7 @@ func (a *App) trayQueueList(st trayStyle, snap player.Snapshot) {
 						style.Background(style.Transparent),
 						style.Hover(style.Background(st.hover)),
 						ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond}, Colors: true}),
-					).FocusRing(false).Label(tr.DisplayTitle())
+					).FocusRing(false).Label(func() string { return a.trackTitle(tr) })
 					row.Children(func() {
 						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
 							ui.Box().Key(fmt.Sprintf("tray-qc-%d", idx)).Style(style.Width(32), style.Height(32), 
@@ -1125,8 +1141,8 @@ func (a *App) trayQueueList(st trayStyle, snap player.Snapshot) {
 								renderFadeCover(func() *ui.Bitmap { return a.coverBitmap(covURL) }, 12, func() style.Color { return pal.TextMuted })
 							})
 							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-								ui.Text(tr.DisplayTitle()).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(pal.Text), style.SingleLine(true))
-								ui.Text(tr.Subtitle()).Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+								ui.Text(func() string { return a.trackTitle(tr) }).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(pal.Text), style.SingleLine(true))
+								ui.Text(func() string { return a.trackSubtitle(tr) }).Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
 							})
 							ui.Text(formatSeconds(tr.Duration)).Style(style.FontSize(10.5), style.FontFeatures("tnum"), style.TextColor(pal.TextMuted), style.NoWrap(true), style.NoShrink(true))
 						})

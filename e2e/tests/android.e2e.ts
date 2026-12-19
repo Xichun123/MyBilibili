@@ -126,6 +126,13 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
     await mobDedup.tap();
     await snap(app, '08b-playback-dedup');
     await mobDedup.tap();
+
+    await screen.scrollTo('bottom');
+    const mobSmartTitle = screen.getByRole('switch', '自动精简 B 站视频标题');
+    await expect(mobSmartTitle).toBeVisible({ timeout: 5_000 });
+    await mobSmartTitle.tap();
+    await snap(app, '08b2-playback-smart-title');
+    await mobSmartTitle.tap();
     await screen.getByRole('button', '返回设置').tap();
 
     await screen.getByRole('button', '软件更新').tap();
@@ -185,6 +192,13 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
     await openNP.tap();
     await expect(screen.getByRole('button', '收起播放页')).toBeVisible({ timeout: 8_000 });
     await snap(app, '14-nowplaying-cover');
+
+    // 验证移动端全屏播放页「编辑歌名与歌手」抽屉可展示完整 B 站原视频标题并正常关闭
+    await screen.getByRole('button', '编辑歌名与歌手').tap();
+    await expect(screen.getByText('B 站原视频标题')).toBeVisible({ timeout: 5_000 });
+    await snap(app, '14a-edit-track-meta-sheet');
+    await screen.getByRole('button', '关闭').tap();
+    await expect(screen.getByText('B 站原视频标题')).toBeHidden({ timeout: 5_000 });
 
     // 验证移动端单按钮播放模式底部选择抽屉（直接切换随机播放再切回列表循环）
     await screen.getByRole('button', /播放模式：/).tap();

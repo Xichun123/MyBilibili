@@ -122,6 +122,13 @@ func (a *App) buildTrackContextMenu(m *ui.Menu, tr bilibili.Track, opts trackMen
 
 	m.Separator()
 
+	m.Item("编辑歌名 / 歌手…").OnClick(func() {
+		if opts.queueIndex >= 0 {
+			a.queueDrawerOpen.Set(false)
+		}
+		a.OpenEditTrackMeta(tr)
+	})
+
 	if pct, busy := a.downloadPct(tr.Key()); busy {
 		m.Item(fmt.Sprintf("正在离线下载 (%d%%)", pct)).Disabled(true)
 	} else if a.cacheMgr != nil && a.cacheMgr.IsPinned(tr.Key()) {

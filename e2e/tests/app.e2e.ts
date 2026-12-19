@@ -146,12 +146,18 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
   await mvSwitch.tap();
   await mvSwitch.tap();
 
-  // 验证「收藏单曲防重模式」开关可切换并恢复
+  // 验证「收藏单曲防重模式」与「自动精简 B 站视频标题」开关可切换并恢复
   await screen.getByText('收藏单曲防重模式').first().scrollIntoView();
   const dedupSwitch = screen.getByRole('button', '收藏单曲防重模式');
   await expect(dedupSwitch).toBeVisible({ timeout: 5_000 });
   await dedupSwitch.tap();
   await dedupSwitch.tap();
+
+  await screen.getByText('自动精简 B 站视频标题').first().scrollIntoView();
+  const smartTitleSwitch = screen.getByRole('button', '自动精简 B 站视频标题');
+  await expect(smartTitleSwitch).toBeVisible({ timeout: 5_000 });
+  await smartTitleSwitch.tap();
+  await smartTitleSwitch.tap();
 
   await screen.getByText('开启桌面悬浮歌词').scrollIntoView();
   const deskSwitch = screen.getByRole('button', '桌面悬浮歌词').first();
@@ -263,12 +269,18 @@ test('plays a real Bilibili track, opens now-playing lyrics, switches to MV thea
   await barQual.tap();
   await expect(screen.getByText(/默认：/)).toBeHidden({ timeout: 5_000 });
 
-  // 3. 展开全屏正在播放与歌词页，验证左上角音质标下拉切换菜单
+  // 3. 展开全屏正在播放与歌词页，验证编辑歌名/查看原视频弹窗与左上角音质标下拉切换菜单
   await openNP.tap();
   await expect(screen.getByRole('button', '收起播放页')).toBeVisible({ timeout: 5_000 });
   await expect(screen.getByRole('button', '显示滚动歌词')).toBeVisible();
   await expect(screen.getByRole('button', '显示待播队列')).toBeVisible();
   await snap(app, '09-now-playing');
+
+  await screen.getByRole('button', '编辑歌名与歌手').tap();
+  await expect(screen.getByText('B 站原视频标题')).toBeVisible({ timeout: 5_000 });
+  await snap(app, '09b-edit-track-meta');
+  await screen.getByRole('button', '取消').tap();
+  await expect(screen.getByText('B 站原视频标题')).toBeHidden({ timeout: 5_000 });
 
   const npQual = screen.getByRole('button', '切换音质');
   await expect(npQual).toBeVisible({ timeout: 5_000 });
