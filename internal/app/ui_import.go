@@ -427,8 +427,8 @@ func (a *App) StartImportMatching(retryFailedOnly bool) {
 			a.importMatching = false
 			a.importMatchCancel = nil
 		}
-		a.dataMu.Unlock()
 		a.postBump(a.importVer)
+		a.dataMu.Unlock()
 	}()
 }
 
@@ -953,9 +953,9 @@ func (a *App) renderDesktopImportInputCard(pal Palette, parsing bool, parseErr s
 			})
 		})
 
-		ta := a.bindTextArea(ui.TextArea(a.importInput).
+		ta := ui.TextArea(a.importInput).
 			Placeholder("直接粘贴网易云 / QQ 音乐 / 酷狗 / 酷我 / 汽水 / Spotify / Apple Music 分享文案或链接、酷狗码；\n或每行输入一首「歌名 - 歌手」…").
-			Lines(4, 7))
+			Lines(4, 7)
 		ta.Key("import-input").Label("歌单链接或曲目文本").Style(s.Width(s.Fill))
 
 		// 实时输入识别状态与渐进式选项（仅在有歧义或纯文本时出现）
@@ -1094,7 +1094,7 @@ func (a *App) renderDesktopImportWorkspace(
 			if targetMode == 0 {
 				ui.Row().Style(s.Grow(1), s.MinWidth(220), s.Align(s.Center), s.Gap(8)).Children(func() {
 					ui.Text("歌单名称").Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(pal.TextSecondary), s.NoWrap(true))
-					inp := a.bindTextInput(ui.TextInput(a.importPlaylistName).Placeholder("输入新建歌单名称…"))
+					inp := ui.TextInput(a.importPlaylistName).Placeholder("输入新建歌单名称…")
 					inp.Key("import-pl-name").Label("导入歌单名称").Style(s.Grow(1), s.MinWidth(140), s.MaxWidth(380))
 				})
 			} else {
@@ -1277,6 +1277,7 @@ func (a *App) renderDesktopImportRow(idx int, item importRowState, pal Palette, 
 				s.Width(20),
 				s.Height(20),
 				s.Radius(6),
+				s.HitSlop(6),
 				s.NoShrink(true),
 				s.Align(s.Center),
 				s.Justify(s.Center),
@@ -1499,9 +1500,9 @@ func (a *App) renderDesktopImportSwapModal() {
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-			inp := a.bindTextInput(ui.TextInput(a.importSwapSearchInput).Placeholder("输入 B 站搜索关键词…").OnSubmit(func() {
+			inp := ui.TextInput(a.importSwapSearchInput).Placeholder("输入 B 站搜索关键词…").OnSubmit(func() {
 				a.SearchImportSwapCandidates(a.importSwapSearchInput.Peek())
-			}))
+			})
 			inp.Key("import-swap-input").Label("B 站换源搜索词").Style(s.Grow(1))
 			ui.PrimaryButton("搜索 B 站").Key("import-swap-go").OnClick(func() {
 				a.SearchImportSwapCandidates(a.importSwapSearchInput.Peek())
@@ -1661,6 +1662,7 @@ func (a *App) renderDesktopImportSwapModal() {
 // ===========================================================================
 
 func (a *App) renderMobileImportPage() {
+	c := ui.Current()
 	ui.Dynamic(func() {
 		a.importVer.Get()
 		a.libraryVer.Get()
@@ -1681,6 +1683,7 @@ func (a *App) renderMobileImportPage() {
 		// 顶部导航栏
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
 			mobActionPill(nil, "← 返回", mp.SurfaceRaised, mp.Text, 32).Key("mob-import-back").OnClick(func() {
+				c.Blur()
 				a.CloseImportPage()
 			})
 			ui.Text("导入外部歌单").Style(s.FontSize(16.5), s.FontWeight(700), s.TextColor(mp.Text), s.SingleLine(true))
@@ -1722,6 +1725,7 @@ func (a *App) renderMobileImportPage() {
 }
 
 func (a *App) renderMobileImportInputCard(mp mobilePalette, parsing bool, parseErr string) {
+	c := ui.Current()
 	ui.Column().Style(s.Width(s.Fill), s.Padding(14), s.Gap(12), mobCardStyle(mp, 16)).Children(func() {
 		ui.Text("支持网易云、QQ 音乐、酷狗/酷狗码、酷我、汽水、Spotify、Apple Music 分享文案或每行「歌名 - 歌手」").Style(s.FontSize(12.5), s.TextColor(mp.TextSub))
 
@@ -1731,9 +1735,9 @@ func (a *App) renderMobileImportInputCard(mp mobilePalette, parsing bool, parseE
 			s.Radius(12),
 			s.Background(mp.SurfaceRaised),
 		).Children(func() {
-			ta := a.bindTextArea(ui.TextAreaBase(a.importInput).
+			ta := ui.TextAreaBase(a.importInput).
 				Placeholder("粘贴分享文案、歌单链接、酷狗码或「歌名 - 歌手」…").
-				Lines(4, 7))
+				Lines(4, 7)
 			ta.Key("mob-import-input").Label("歌单链接或曲目文本").FocusRing(false).Style(
 				s.Width(s.Fill),
 				s.FontSize(13.5),
@@ -1801,6 +1805,7 @@ func (a *App) renderMobileImportInputCard(mp mobilePalette, parsing bool, parseE
 				})
 			} else {
 				mobActionPill(nil, "解析并匹配", mp.Accent, colorWhite, 40).Key("mob-import-parse-go").Style(s.Grow(1)).OnClick(func() {
+					c.Blur()
 					a.ParseImportInput("")
 				})
 			}
@@ -1818,6 +1823,7 @@ func (a *App) renderMobileImportWorkspace(
 	startedAt time.Time,
 	doneInRun int,
 ) {
+	c := ui.Current()
 	st := summarizeImportRows(items)
 	okFg, okBg, warnFg, warnBg := importStatusColors(mp.Dark)
 	pls := a.store.Playlists()
@@ -1856,7 +1862,7 @@ func (a *App) renderMobileImportWorkspace(
 
 		if targetMode == 0 {
 			ui.Row().Style(s.Width(s.Fill), s.Height(40), s.Padding(0, 12), s.Radius(10), s.Background(mp.SurfaceRaised), s.Align(s.Center)).Children(func() {
-				inp := a.bindTextInput(ui.TextInputBase(a.importPlaylistName).Placeholder("输入新建歌单名称…"))
+				inp := ui.TextInputBase(a.importPlaylistName).Placeholder("输入新建歌单名称…")
 				inp.Key("mob-import-pl-name").Label("导入歌单名称").FocusRing(false).Style(s.FontSize(13.5), s.TextColor(mp.Text), s.Grow(1), s.MinWidth(0))
 			})
 		} else {
@@ -1926,6 +1932,7 @@ func (a *App) renderMobileImportWorkspace(
 			}
 			saveBtn := mobActionPill(nil, fmt.Sprintf("保存已选 (%d)", st.SelectedCnt), saveBg, saveFg, 38).Key("mob-import-save").Style(s.Grow(1))
 			saveBtn.OnClick(func() {
+				c.Blur()
 				a.SaveImportedPlaylist()
 			})
 		})
@@ -2001,6 +2008,7 @@ func (a *App) renderMobileImportRow(idx int, item importRowState, mp mobilePalet
 					s.Width(20),
 					s.Height(20),
 					s.Radius(6),
+					s.HitSlop(8),
 					s.NoShrink(true),
 					s.Align(s.Center),
 					s.Justify(s.Center),
@@ -2126,12 +2134,14 @@ func (a *App) renderMobileImportSwapSheet() {
 			}).Style(s.FontSize(12), s.TextColor(mp.TextSub), s.SingleLine(true))
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Height(40), s.Padding(0, 12), s.Radius(10), s.Background(mp.SurfaceRaised), s.Align(s.Center)).Children(func() {
-					inp := a.bindTextInput(ui.TextInputBase(a.importSwapSearchInput).Placeholder("输入 B 站关键词…").OnSubmit(func() {
+					inp := ui.TextInputBase(a.importSwapSearchInput).Placeholder("输入 B 站关键词…").OnSubmit(func() {
+						c.Blur()
 						a.SearchImportSwapCandidates(a.importSwapSearchInput.Peek())
-					}))
+					})
 					inp.Key("mob-imp-swap-inp").Label("B 站换源搜索词").FocusRing(false).Style(s.FontSize(13.5), s.TextColor(mp.Text), s.Grow(1), s.MinWidth(0))
 				})
 				mobActionPill(nil, "搜索", mp.Accent, colorWhite, 40).Key("mob-imp-swap-go").OnClick(func() {
+					c.Blur()
 					a.SearchImportSwapCandidates(a.importSwapSearchInput.Peek())
 				})
 			})
@@ -2161,7 +2171,7 @@ func (a *App) renderMobileImportSwapSheet() {
 					return
 				}
 
-				ui.ScrollView().Key("mob-imp-swap-scroll").Style(
+				ui.ScrollView().Key("mob-imp-swap-scroll").KeyboardDismiss().Style(
 					s.Width(s.Fill),
 					s.Height(func() float32 {
 						h := c.Size().Get().Height

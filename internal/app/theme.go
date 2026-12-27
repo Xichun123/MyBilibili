@@ -112,6 +112,7 @@ var (
 	trackMultiPStyle = style.Of(
 		style.Padding(3, 8, 3, 8),
 		style.Radius(6),
+		style.HitSlop(4),
 		style.Align(style.Center),
 		style.Justify(style.Center),
 		style.Cursor(style.CursorPointer),
@@ -258,8 +259,9 @@ func buildUITheme(dark bool) *ui.Theme {
 // roundButton 复刻 MySpotify 的无边框圆形图标按钮：悬停时浮现柔和圆形底色，按下时轻弹缩放。
 func roundButton(size float32, color style.Color, label string) ui.Element {
 	box := size + 16
-	return ui.ButtonBase().Style(style.Width(box), style.Height(box), 
+	return ui.ButtonBase().Style(style.Width(box), style.Height(box),
 		style.Radius(box/2),
+		style.HitSlop(4),
 		style.Align(style.Center),
 		style.Justify(style.Center),
 		style.Cursor(style.CursorPointer),
@@ -284,6 +286,7 @@ func iconButtonToken(icon *ui.SVG, size float32, fg, hoverBg, pressBg style.Colo
 		style.Width(box),
 		style.Height(box),
 		style.Radius(box/2),
+		style.HitSlop(4),
 		style.Align(style.Center),
 		style.Justify(style.Center),
 		style.Cursor(style.CursorPointer),
@@ -320,8 +323,9 @@ func loadingNotice(msg string, textColor, accent style.Color) {
 // iconButtonDyn 创建响应式图标按钮，图标、颜色与无障碍标签自动随信号更新。
 func iconButtonDyn(icon func() *ui.SVG, size float32, color func() style.Color, label func() string) ui.Element {
 	box := size + 16
-	b := ui.ButtonBase().Style(style.Width(box), style.Height(box), 
+	b := ui.ButtonBase().Style(style.Width(box), style.Height(box),
 		style.Radius(box/2),
+		style.HitSlop(4),
 		style.Align(style.Center),
 		style.Justify(style.Center),
 		style.Cursor(style.CursorPointer),
@@ -349,8 +353,9 @@ func playButton(playing func() bool, size float32, color func() style.Color) ui.
 		return "播放"
 	}
 	box := size + 16
-	b := ui.ButtonBase().Style(style.Width(box), style.Height(box), 
+	b := ui.ButtonBase().Style(style.Width(box), style.Height(box),
 		style.Radius(box/2),
+		style.HitSlop(4),
 		style.Align(style.Center),
 		style.Justify(style.Center),
 		style.Cursor(style.CursorPointer),
@@ -381,6 +386,7 @@ func pillBadge(text, label string, on bool, color, ink style.Color, onClick func
 	b := ui.ButtonBase().Style(
 		style.Padding(3, 8, 3, 8),
 		style.Radius(6),
+		style.HitSlop(4),
 		style.Align(style.Center),
 		style.Justify(style.Center),
 		style.Cursor(style.CursorPointer),
@@ -795,6 +801,7 @@ func glassPill(text, label string, on bool, onClick func()) ui.Element {
 	b := ui.ButtonBase().Style(
 		style.Padding(5, 11),
 		style.Radius(999),
+		style.HitSlop(4),
 		style.Align(style.Center),
 		style.Justify(style.Center),
 		style.Cursor(style.CursorPointer),
@@ -872,7 +879,14 @@ func deskKeycap(key string, pal Palette) {
 		style.Align(style.Center),
 		style.Justify(style.Center),
 	).Children(func() {
-		ui.Text(key).Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(pal.Text), style.NoWrap(true))
+		ui.Text(key).Style(
+			style.FontSize(11.5),
+			style.FontWeight(700),
+			style.TextColor(pal.Text),
+			style.NoWrap(true),
+			style.TextBoxTrim(style.TrimBoth),
+			style.TextBoxEdge(style.EdgeCap, style.EdgeAlphabetic),
+		)
 	})
 }
 

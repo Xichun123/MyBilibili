@@ -12,7 +12,6 @@ import (
 	"path"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -352,7 +351,7 @@ func (s *Service) checkGitHubRelease(ctx context.Context, current string) (*Rele
 	if latest == "" {
 		latest = NormalizeVersion(rel.Name)
 	}
-	hasUpdate := latest != "" && CompareVersions(latest, current) > 0
+	hasUpdate := latest != "" && mygo.CompareUpdateVersions(latest, current) > 0
 	relURL := rel.HTMLURL
 	if relURL == "" {
 		relURL = releaseTagURL(repo, latest)
@@ -419,7 +418,7 @@ func (s *Service) fetchLatestRelease(ctx context.Context, current string) (*gith
 	}
 
 	latest := NormalizeVersion(tag)
-	if latest != "" && current != "" && CompareVersions(latest, current) <= 0 {
+	if latest != "" && current != "" && mygo.CompareUpdateVersions(latest, current) <= 0 {
 		return &githubRelease{
 			TagName: tag,
 			HTMLURL: htmlURL,
@@ -847,102 +846,6 @@ func NormalizeVersion(v string) string {
 	return strings.TrimSpace(v)
 }
 
-// CompareVersions 按语义版本规则比较 a 与 b（返回 >0 表示 a 更新，<0 表示 a 更旧，0 表示相等）。
-func CompareVersions(a, b string) int {
-	na := parseSemver(a)
-	nb := parseSemver(b)
-	maxLen := max(len(na.core), len(nb.core))
-	for i := range maxLen {
-		va, vb := 0, 0
-		if i < len(na.core) {
-			va = na.core[i]
-		}
-		if i < len(nb.core) {
-			vb = nb.core[i]
-		}
-		if va != vb {
-			if va > vb {
-				return 1
-			}
-			return -1
-		}
-	}
-	// 无预发布标识（正式版）高于带预发布标识（如 1.0.0 > 1.0.0-beta.1）
-	if na.pre == "" && nb.pre == "" {
-		return 0
-	}
-	if na.pre == "" {
-		return 1
-	}
-	if nb.pre == "" {
-		return -1
-	}
-	return comparePrerelease(na.pre, nb.pre)
-}
-
-type semver struct {
-	core []int
-	pre  string
-}
-
-func parseSemver(raw string) semver {
-	s := NormalizeVersion(raw)
-	if idx := strings.IndexByte(s, '+'); idx >= 0 {
-		s = s[:idx]
-	}
-	var pre string
-	if idx := strings.IndexByte(s, '-'); idx >= 0 {
-		pre = s[idx+1:]
-		s = s[:idx]
-	}
-	parts := strings.Split(s, ".")
-	core := make([]int, 0, len(parts))
-	for _, p := range parts {
-		n, err := strconv.Atoi(strings.TrimSpace(p))
-		if err != nil {
-			n = 0
-		}
-		core = append(core, n)
-	}
-	return semver{core: core, pre: pre}
-}
-
-func comparePrerelease(a, b string) int {
-	pa := strings.Split(a, ".")
-	pb := strings.Split(b, ".")
-	n := min(len(pa), len(pb))
-	for i := range n {
-		if pa[i] == pb[i] {
-			continue
-		}
-		ia, ea := strconv.Atoi(pa[i])
-		ib, eb := strconv.Atoi(pb[i])
-		switch {
-		case ea == nil && eb == nil:
-			if ia > ib {
-				return 1
-			}
-			return -1
-		case ea == nil:
-			return -1
-		case eb == nil:
-			return 1
-		default:
-			if pa[i] > pb[i] {
-				return 1
-			}
-			return -1
-		}
-	}
-	if len(pa) == len(pb) {
-		return 0
-	}
-	if len(pa) > len(pb) {
-		return 1
-	}
-	return -1
-}
-
 // SelectAsset 根据目标系统与架构从 GitHub Release 附件列表中挑选最匹配的安装包。
 func SelectAsset(assets []Asset, goos, goarch string) *Asset {
 	bestIdx := -1
@@ -1020,6 +923,13 @@ func scoreAsset(name, goos, goarch string) int {
 			}
 			if !hasExplicitOtherArch(low, goarch) {
 				return 65
+			}
+		case strings.HasSuffix(low, ".appimage"):
+			if archMatch {
+				return 95
+			}
+			if !hasExplicitOtherArch(low, goarch) {
+				return 62
 			}
 		case strings.HasSuffix(low, ".tar.gz"):
 			if archMatch {

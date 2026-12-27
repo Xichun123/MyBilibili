@@ -38,7 +38,10 @@ func NewDesktopAudioBackend() *DesktopAudioBackend {
 
 type mygoAudioInstance struct {
 	player *audio.Player
-	stream io.Closer
+	// cancelStream 仅用于远程分段流（RemoteReadSeeker）：Close 时先通过 player.Close 停止解码，
+	// 再主动取消在途 HTTP Range 拉流，避免慢 CDN 请求阻塞解码线程退出；
+	// 本地 *os.File 由 audio.OpenStream 独占接管并在解码退出后单次关闭，避免并发读/双关 FD 风险。
+	cancelStream io.Closer
 }
 
 func (b *DesktopAudioBackend) OpenURL(ctx context.Context, client *http.Client, urls []string, refresh URLRefresher, diskCache *cache.Manager, cacheKey string) (AudioInstance, error) {
@@ -56,16 +59,16 @@ func (b *DesktopAudioBackend) OpenURL(ctx context.Context, client *http.Client, 
 			rs2, err2 := NewCachedRemoteReadSeeker(ctx, client, urls, refresh, diskCache, cacheKey)
 			if err2 == nil {
 				if p2, err3 := audio.OpenStream(rs2); err3 == nil {
-					p2.SetPreservesPitch(true)
-					return &mygoAudioInstance{player: p2, stream: rs2}, nil
+					p2.SetPrimary(true).SetPreservesPitch(true)
+					return &mygoAudioInstance{player: p2, cancelStream: rs2}, nil
 				}
 				_ = rs2.Close()
 			}
 		}
 		return nil, err
 	}
-	p.SetPreservesPitch(true)
-	return &mygoAudioInstance{player: p, stream: rs}, nil
+	p.SetPrimary(true).SetPreservesPitch(true)
+	return &mygoAudioInstance{player: p, cancelStream: rs}, nil
 }
 
 func (b *DesktopAudioBackend) OpenFile(f *os.File) (AudioInstance, error) {
@@ -74,24 +77,35 @@ func (b *DesktopAudioBackend) OpenFile(f *os.File) (AudioInstance, error) {
 		_ = f.Close()
 		return nil, err
 	}
-	p.SetPreservesPitch(true)
-	return &mygoAudioInstance{player: p, stream: f}, nil
+	p.SetPrimary(true).SetPreservesPitch(true)
+	// audio.OpenStream 成功后即接管 f 并在解码线程结束时单次关闭，无需再外部手动 f.Close()。
+	return &mygoAudioInstance{player: p}, nil
 }
 
-func (a *mygoAudioInstance) Play()                        { a.player.Play() }
-func (a *mygoAudioInstance) Pause()                       { a.player.Pause() }
-func (a *mygoAudioInstance) Stop()                        { a.player.Stop() }
-func (a *mygoAudioInstance) Playing() bool                { return a.player.Playing() }
-func (a *mygoAudioInstance) Position() time.Duration      { return a.player.Position() }
-func (a *mygoAudioInstance) Duration() time.Duration      { return a.player.Duration() }
-func (a *mygoAudioInstance) Seek(d time.Duration)         { a.player.Seek(d) }
-func (a *mygoAudioInstance) SetVolume(v float64)          { a.player.SetVolume(v) }
-func (a *mygoAudioInstance) SetSpeed(s float64)           { a.player.SetSpeed(s) }
-func (a *mygoAudioInstance) OnEnd(fn func()) (off func()) { return a.player.OnEnd(fn) }
+func (a *mygoAudioInstance) Play()                   { a.player.Play() }
+func (a *mygoAudioInstance) Pause()                  { a.player.Pause() }
+func (a *mygoAudioInstance) Stop()                   { a.player.Stop() }
+func (a *mygoAudioInstance) Playing() bool           { return a.player.Playing() }
+func (a *mygoAudioInstance) Position() time.Duration { return a.player.Position() }
+func (a *mygoAudioInstance) Duration() time.Duration { return a.player.Duration() }
+func (a *mygoAudioInstance) Seek(d time.Duration)    { a.player.Seek(d) }
+func (a *mygoAudioInstance) SetVolume(v float64)     { a.player.SetVolume(v) }
+func (a *mygoAudioInstance) SetSpeed(s float64)      { a.player.SetSpeed(s) }
+func (a *mygoAudioInstance) OnEnd(fn func()) (off func()) {
+	if fn == nil {
+		return func() {}
+	}
+	return a.player.OnEnd(func() {
+		if err := a.player.Err(); err != nil {
+			diag.Logger("player").Warn("desktop_audio_stream_ended_with_error", "err", err)
+		}
+		fn()
+	})
+}
 func (a *mygoAudioInstance) Close() {
 	a.player.Close()
-	if a.stream != nil {
-		_ = a.stream.Close()
+	if a.cancelStream != nil {
+		_ = a.cancelStream.Close()
 	}
 }
 

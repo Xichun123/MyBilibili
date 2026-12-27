@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,6 +39,19 @@ type Document struct {
 	Plain    string
 	Offset   float64
 	MatchedQ string
+}
+
+// Equal 比较两份歌词文档的全部字段与同步歌词行切片，供 MyGo 响应式列表与 Store 复用。
+func (d Document) Equal(o Document) bool {
+	return d.Source == o.Source &&
+		d.SongID == o.SongID &&
+		d.Title == o.Title &&
+		d.Artist == o.Artist &&
+		d.Synced == o.Synced &&
+		d.Plain == o.Plain &&
+		d.Offset == o.Offset &&
+		d.MatchedQ == o.MatchedQ &&
+		slices.Equal(d.Lines, o.Lines)
 }
 
 // Candidate 表示手动搜词返回的一条可选候选。

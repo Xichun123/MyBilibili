@@ -361,8 +361,8 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 						ui.Column().Style(s.Width(s.Fill), s.MaxWidth(360), s.Gap(5)).Children(func() {
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-									titleEl := ui.Text(curTitle.Get).Style(s.FontSize(20), s.FontWeight(800), s.TextColor(textMain), s.MaxLines(2))
-									subEl := ui.Text(curSubtitle.Get).Style(s.FontSize(13), s.TextColor(textSub), s.SingleLine(true))
+									titleEl := ui.Text(curTitle.Get).Style(s.FontSize(20), s.FontWeight(800), s.TextColor(textMain), s.MaxLines(2)).Selectable()
+									subEl := ui.Text(curSubtitle.Get).Style(s.FontSize(13), s.TextColor(textSub), s.SingleLine(true)).Selectable()
 									if !a.isHeadless {
 										titleEl.ContentTransition(ui.ContentTransition{})
 										subEl.ContentTransition(ui.ContentTransition{})

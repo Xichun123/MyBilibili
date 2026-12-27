@@ -29,7 +29,6 @@ type deskLyrics struct {
 	shown   bool
 	hover   *ui.Signal[bool]
 	passing bool
-	closing bool
 
 	stopMu sync.Mutex
 	stopCh chan struct{}
@@ -59,29 +58,23 @@ func newDeskLyrics(a *App) *deskLyrics {
 		Height:        deskHeight,
 		Content:       ui.View(d.view),
 	})
-	d.win.OnClose(func(e *mygo.CloseEvent) {
-		if d.closing {
-			return
-		}
-		e.PreventDefault()
-		a.SetDeskEnabled(false)
-	})
+	d.win.OnClose(d.handleClose)
 	d.setEnabled(a.deskCfg.Peek().Enabled)
 	return d
 }
 
-func (d *deskLyrics) SetClosing(closing bool) {
-	if d == nil {
+func (d *deskLyrics) handleClose(e *mygo.CloseEvent) {
+	if e == nil || e.Quitting {
 		return
 	}
-	d.closing = closing
+	e.PreventDefault()
+	d.a.SetDeskEnabled(false)
 }
 
 func (d *deskLyrics) Close() {
 	if d == nil {
 		return
 	}
-	d.closing = true
 	d.stopPolling()
 	if d.win != nil {
 		d.win.Destroy()
@@ -295,8 +288,9 @@ func (d *deskLyrics) view() {
 		ui.Row().Style(s.Width(s.Fill), s.Height(deskBarH), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 			ui.Show(d.hover, func() {
 				ui.Show(func() bool { return d.a.deskCfg.Get().Locked }, func() {
-					btn := ui.ButtonBase().Key("desk-unlock").Style(s.Width(34), s.Height(30), 
+					btn := ui.ButtonBase().Key("desk-unlock").Style(s.Width(34), s.Height(30),
 						s.Radius(15),
+						s.HitSlop(4),
 						s.Background(s.RGBA(20, 20, 24, 0.85)),
 						s.BorderWidth(1),
 						s.BorderColor(s.RGBA(255, 255, 255, 0.16)),

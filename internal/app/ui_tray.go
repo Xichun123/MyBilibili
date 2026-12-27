@@ -69,11 +69,24 @@ type TrayOptions struct {
 	Quit        func()      // 退出应用
 }
 
+// trayHandle 抽象 *mygo.Tray 的菜单与回调能力，便于在不同平台策略单测中无头验证。
+type trayHandle interface {
+	SetAccessibilityLabel(string)
+	SetToolTip(string)
+	SetMenu(*mygo.Menu)
+	PopUpMenu()
+	OnClick(func()) func()
+	OnRightClick(func()) func()
+	OnMenuWillOpen(func()) func()
+	Destroy()
+}
+
 // trayController 管理系统状态栏图标、左键迷你播控浮层与右键快捷菜单。
 type trayController struct {
-	a    *App
-	opts TrayOptions
-	tray *mygo.Tray
+	a      *App
+	opts   TrayOptions
+	tray   *mygo.Tray
+	handle trayHandle
 	// persistentMenu 用于 Linux：GNOME 等面板单击直接弹菜单，菜单顶部常驻「打开迷你播控」。
 	persistentMenu bool
 
@@ -83,38 +96,59 @@ type trayController struct {
 
 	// 以下仅主线程读写
 	appliedTip string
-	menuKey    string
 }
 
-// AttachTray 创建系统状态栏图标：左键开关迷你播控浮层，右键弹出快捷菜单（Linux 为常驻菜单）。
+func trayCreateOptions(icon []byte, tooltip string) mygo.TrayOptions {
+	return mygo.TrayOptions{
+		ID:             "mybilibili-tray",
+		Icon:           icon,
+		IconIsTemplate: true,
+		ToolTip:        tooltip,
+	}
+}
+
+// AttachTray 创建系统状态栏图标：左键开关迷你播控浮层，右键弹出快捷菜单（Windows/Linux 按 OnMenuWillOpen 懒刷新）。
 // 须在主线程、AttachWindow 之后调用。
 func (a *App) AttachTray(opts TrayOptions) error {
 	if a.isHeadless {
 		return nil
 	}
-	t := &trayController{a: a, opts: opts, persistentMenu: runtime.GOOS == "linux", appliedTip: "MyBilibili"}
-	tr, err := mygo.NewTray(mygo.TrayOptions{
-		ID:             "mybilibili-tray",
-		Icon:           opts.Icon,
-		IconIsTemplate: true,
-		ToolTip:        t.appliedTip,
-	})
+	t := &trayController{a: a, opts: opts, appliedTip: "MyBilibili"}
+	tr, err := mygo.NewTray(trayCreateOptions(opts.Icon, t.appliedTip))
 	if err != nil {
 		return err
 	}
 	t.tray = tr
-	if t.persistentMenu {
-		t.refreshMenu(true)
-	} else {
-		// 不在 TrayOptions 上固定挂菜单，否则会截走左键点击。
-		tr.OnClick(t.TogglePanel)
-		tr.OnRightClick(t.popUpMenu)
-	}
+	t.bindTray(tr, runtime.GOOS)
 	a.winMu.Lock()
 	a.tray = t
 	a.winMu.Unlock()
 	t.sync()
 	return nil
+}
+
+func (t *trayController) bindTray(h trayHandle, goos string) {
+	t.handle = h
+	t.persistentMenu = goos == "linux"
+	h.SetAccessibilityLabel("MyBilibili")
+	if goos != "linux" {
+		// Linux 刻意不注册 OnClick（保持 ItemIsMenu=true），避免 GNOME AppIndicator 单击弹菜单时等待双击超时；
+		// Linux 菜单顶部已常驻「打开迷你播控」入口。
+		h.OnClick(t.TogglePanel)
+	}
+	if goos == "darwin" {
+		// macOS 不能在 NSStatusItem 上常驻挂菜单，否则会截走左键点击导致迷你播控无法打开。
+		h.SetMenu(nil)
+		h.OnRightClick(t.popUpMenu)
+		return
+	}
+	// Windows & Linux 挂载初始菜单，并在 OnMenuWillOpen 时按需重建；
+	// 后台状态变化期间不推送 SetMenu，且所有 MenuItem 均保持稳定 ID 以支持 Linux dbusmenu 原位更新。
+	h.SetMenu(mygo.NewMenu(t.menuItems()))
+	h.OnMenuWillOpen(func() {
+		t.ClosePanel()
+		h.SetMenu(mygo.NewMenu(t.menuItems()))
+	})
 }
 
 // TogglePanel 打开或关闭迷你播控浮层。
@@ -208,14 +242,14 @@ func (t *trayController) Destroy() {
 	if p != nil {
 		p.Destroy()
 	}
-	if t.tray != nil {
-		t.tray.Destroy()
+	if t.handle != nil {
+		t.handle.Destroy()
 	}
 }
 
-// sync 在主线程按播放状态刷新托盘悬停提示（Linux 同时刷新常驻菜单）。
+// sync 在主线程按播放状态刷新托盘悬停提示（Windows/Linux 菜单已由 OnMenuWillOpen 懒刷新，此处不重复推送 SetMenu）。
 func (t *trayController) sync() {
-	if t == nil || t.tray == nil {
+	if t == nil || t.handle == nil {
 		return
 	}
 	t.mu.Lock()
@@ -226,43 +260,19 @@ func (t *trayController) sync() {
 	}
 	if tip := t.a.trayToolTipFor(t.a.trayPlayer.Snapshot()); tip != t.appliedTip {
 		t.appliedTip = tip
-		t.tray.SetToolTip(tip)
-	}
-	if t.persistentMenu {
-		t.refreshMenu(false)
+		t.handle.SetToolTip(tip)
 	}
 }
 
-// refreshMenu 在菜单相关状态变化时重建 Linux 常驻菜单。
-func (t *trayController) refreshMenu(force bool) {
-	key := t.menuStateKey()
-	if !force && key == t.menuKey {
+// popUpMenu macOS 右键：先收起浮层，再按当前状态临时挂上菜单弹出，弹完卸下，保证左键仍开关浮层。
+func (t *trayController) popUpMenu() {
+	if t.handle == nil {
 		return
 	}
-	t.menuKey = key
-	t.tray.SetMenu(mygo.NewMenu(t.menuItems()))
-}
-
-func (t *trayController) menuStateKey() string {
-	a := t.a
-	a.dataMu.RLock()
-	busy := a.webdavBusy
-	a.dataMu.RUnlock()
-	upd := a.snapshotUpdate()
-	updVer := ""
-	if upd.info != nil && upd.info.HasUpdate {
-		updVer = upd.info.LatestVersion
-	}
-	cfg := a.deskCfg.Peek()
-	return fmt.Sprint(t.mainVisible(), cfg.Enabled, cfg.Locked, a.currentWebDAVConfig().Configured(), busy, upd.checking, upd.readyToRestart, updVer)
-}
-
-// popUpMenu 右键：先收起浮层，再按当前状态临时挂上菜单弹出，弹完卸下，保证左键仍开关浮层。
-func (t *trayController) popUpMenu() {
 	t.ClosePanel()
-	t.tray.SetMenu(mygo.NewMenu(t.menuItems()))
-	defer t.tray.SetMenu(nil)
-	t.tray.PopUpMenu()
+	t.handle.SetMenu(mygo.NewMenu(t.menuItems()))
+	defer t.handle.SetMenu(nil)
+	t.handle.PopUpMenu()
 }
 
 func (t *trayController) mainVisible() bool {
@@ -277,19 +287,17 @@ func (t *trayController) toggleMain() {
 	} else if t.opts.ShowMain != nil {
 		t.opts.ShowMain()
 	}
-	if t.persistentMenu && t.tray != nil {
-		t.refreshMenu(false)
-	}
 }
 
-// menuItems 按当前状态构建右键快捷菜单（纯构建，不触碰托盘，便于单测）。
+// menuItems 按当前状态构建右键快捷菜单（纯构建，不触碰托盘，便于单测）；
+// 所有条目（含分隔线）均带有稳定 ID，便于 Linux dbusmenu 在 OnMenuWillOpen 期间原位更新。
 func (t *trayController) menuItems() []*mygo.MenuItem {
 	a := t.a
 	var items []*mygo.MenuItem
 	if t.persistentMenu {
 		items = append(items,
 			&mygo.MenuItem{ID: "tray-open-panel", Label: "打开迷你播控", Click: func(*mygo.MenuItem, *mygo.Window) { t.OpenPanel() }},
-			mygo.Separator(),
+			&mygo.MenuItem{ID: "tray-sep-panel", Type: mygo.MenuItemSeparator},
 		)
 	}
 
@@ -299,7 +307,7 @@ func (t *trayController) menuItems() []*mygo.MenuItem {
 	}
 	items = append(items,
 		&mygo.MenuItem{ID: "tray-main", Label: mainLabel, Click: func(*mygo.MenuItem, *mygo.Window) { t.toggleMain() }},
-		mygo.Separator(),
+		&mygo.MenuItem{ID: "tray-sep-main", Type: mygo.MenuItemSeparator},
 	)
 
 	if deskSupported {
@@ -364,7 +372,7 @@ func (t *trayController) menuItems() []*mygo.MenuItem {
 	items = append(items,
 		syncItem,
 		updItem,
-		mygo.Separator(),
+		&mygo.MenuItem{ID: "tray-sep-quit", Type: mygo.MenuItemSeparator},
 		&mygo.MenuItem{ID: "tray-quit", Label: "退出 MyBilibili", Click: func(*mygo.MenuItem, *mygo.Window) {
 			t.ClosePanel()
 			if t.opts.Quit != nil {
@@ -1207,6 +1215,7 @@ func trayChip(st trayStyle, icon *ui.SVG, text, label string, on, open bool, exp
 	b := ui.ButtonBase().Style(
 		style.Height(28),
 		style.Radius(14),
+		style.HitSlop(4),
 		style.Align(style.Center),
 		style.Justify(style.Center),
 		style.Cursor(style.CursorPointer),
@@ -1274,6 +1283,7 @@ func trayTextButton(getStyle func() (trayStyle, bool), icon *ui.SVG, text, label
 		style.Height(28),
 		style.Padding(0, 8),
 		style.Radius(8),
+		style.HitSlop(4),
 		style.Align(style.Center),
 		style.Cursor(style.CursorPointer),
 		style.Background(style.Transparent),

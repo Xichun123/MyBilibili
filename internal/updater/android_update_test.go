@@ -45,6 +45,22 @@ func (f *fakeAndroidInstaller) OnInstallEvent(cb func(event AndroidInstallEvent)
 	return io.NopCloser(bytes.NewReader(nil))
 }
 
+func newTestAndroidService(baseURL, pubB64, cacheDir string, inst AndroidInstaller) *Service {
+	return &Service{
+		Repo:             "Xichun123/MyBilibili",
+		AppID:            DefaultAppID,
+		PublicKey:        pubB64,
+		CacheDir:         cacheDir,
+		MirrorBase:       baseURL,
+		WebBase:          baseURL,
+		APIBase:          baseURL,
+		FallbackVersion:  "0.1.14",
+		GOOS:             "android",
+		GOARCH:           "arm64",
+		AndroidInstaller: inst,
+	}
+}
+
 func makeSignedAndroidFixture(t *testing.T, fromVer, toVer string) (pubB64 string, oldAPK, newAPK, deltaBytes []byte, manifest apkdelta.Manifest) {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -80,28 +96,14 @@ func makeSignedAndroidFixture(t *testing.T, fromVer, toVer string) (pubB64 strin
 		Size:    int64(len(newAPK)),
 		SHA256:  newHex,
 		Signature2: apkdelta.SignFile(priv, apkdelta.FileStatement{
-			App:     DefaultAppID,
-			Kind:    apkdelta.KindAPK,
-			Target:  "android-arm64",
-			Version: toVer,
-			SHA256:  newHex,
+			App: DefaultAppID, Kind: apkdelta.KindAPK, Target: "android-arm64", Version: toVer, SHA256: newHex,
 		}),
-		Deltas: []apkdelta.Delta{
-			{
-				From:       fromVer,
-				FromSHA256: oldHex,
-				Size:       int64(len(deltaBytes)),
-				SHA256:     dltHex,
-				Signature2: apkdelta.SignFile(priv, apkdelta.FileStatement{
-					App:     DefaultAppID,
-					Kind:    apkdelta.KindAPKDelta,
-					Target:  "android-arm64",
-					Version: toVer,
-					From:    fromVer,
-					SHA256:  dltHex,
-				}),
-			},
-		},
+		Deltas: []apkdelta.Delta{{
+			From: fromVer, FromSHA256: oldHex, Size: int64(len(deltaBytes)), SHA256: dltHex,
+			Signature2: apkdelta.SignFile(priv, apkdelta.FileStatement{
+				App: DefaultAppID, Kind: apkdelta.KindAPKDelta, Target: "android-arm64", Version: toVer, From: fromVer, SHA256: dltHex,
+			}),
+		}},
 	}
 	return pubB64, oldAPK, newAPK, deltaBytes, manifest
 }
@@ -137,64 +139,38 @@ func TestAndroidDeltaHappyPathAndPermissionResume(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	fake := &fakeAndroidInstaller{
-		sourcePath: installedAPK,
-		canInstall: false, // 首次模拟未授予未知来源安装权限
-	}
-	svc := &Service{
-		Repo:             "Xichun123/MyBilibili",
-		AppID:            DefaultAppID,
-		PublicKey:        pubB64,
-		CacheDir:         filepath.Join(tmp, "cache"),
-		MirrorBase:       srv.URL,
-		WebBase:          srv.URL,
-		APIBase:          srv.URL,
-		FallbackVersion:  "0.1.14",
-		GOOS:             "android",
-		GOARCH:           "arm64",
-		AndroidInstaller: fake,
-	}
+	fake := &fakeAndroidInstaller{sourcePath: installedAPK, canInstall: false}
+	svc := newTestAndroidService(srv.URL, pubB64, filepath.Join(tmp, "cache"), fake)
 
 	info, err := svc.Check(context.Background())
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
-	if !info.HasUpdate || !info.CanSelfInstall || !info.NeedsSystemInstall || !info.IsDelta {
+	if !info.HasUpdate || !info.CanSelfInstall || !info.NeedsSystemInstall || !info.IsDelta ||
+		info.DeltaSize != int64(len(deltaBytes)) || info.AssetSize != int64(len(newAPK)) {
 		t.Fatalf("unexpected android release info: %+v", info)
 	}
-	if info.DeltaSize != int64(len(deltaBytes)) || info.AssetSize != int64(len(newAPK)) {
-		t.Fatalf("unexpected sizes: delta=%d full=%d", info.DeltaSize, info.AssetSize)
-	}
 
-	// 首次安装：应只拉取增量补丁、完成本地合包，然后因缺少权限拉起设置页并返回 ErrInstallPermissionRequired
-	err = info.InstallWithStage(context.Background(), nil)
-	if !errors.Is(err, ErrInstallPermissionRequired) {
+	// 首次安装：拉取增量补丁并本地合包，缺权限时打开设置页并返回 ErrInstallPermissionRequired
+	if err := info.InstallWithStage(context.Background(), nil); !errors.Is(err, ErrInstallPermissionRequired) {
 		t.Fatalf("expected ErrInstallPermissionRequired, got %v", err)
 	}
-	if deltaHits.Load() != 1 || fullHits.Load() != 0 {
-		t.Fatalf("expected delta=1 full=0, got delta=%d full=%d", deltaHits.Load(), fullHits.Load())
-	}
-	if fake.openedSettings != 1 || len(fake.installedPaths) != 0 {
-		t.Fatalf("expected settings opened once and 0 installs, got settings=%d installs=%d", fake.openedSettings, len(fake.installedPaths))
+	if deltaHits.Load() != 1 || fullHits.Load() != 0 || fake.openedSettings != 1 || len(fake.installedPaths) != 0 {
+		t.Fatalf("unexpected first install state: delta=%d full=%d settings=%d installs=%d",
+			deltaHits.Load(), fullHits.Load(), fake.openedSettings, len(fake.installedPaths))
 	}
 
-	// 用户授权后返回应用重试安装：应零次网络请求直接复用已验签的合包结果并调起 InstallAPK
+	// 授权后重试：零网络请求直接复用已验签合包产物并调起 InstallAPK
 	fake.canInstall = true
 	if err := info.InstallWithStage(context.Background(), nil); err != nil {
-		t.Fatalf("second InstallWithStage after permission grant: %v", err)
+		t.Fatalf("second InstallWithStage: %v", err)
 	}
-	if deltaHits.Load() != 1 || fullHits.Load() != 0 {
-		t.Fatalf("expected zero re-download on resume, got delta=%d full=%d", deltaHits.Load(), fullHits.Load())
-	}
-	if len(fake.installedPaths) != 1 {
-		t.Fatalf("expected 1 InstallAPK call, got %d", len(fake.installedPaths))
+	if deltaHits.Load() != 1 || fullHits.Load() != 0 || len(fake.installedPaths) != 1 {
+		t.Fatalf("expected zero re-download on resume: delta=%d full=%d installs=%d", deltaHits.Load(), fullHits.Load(), len(fake.installedPaths))
 	}
 	gotBytes, err := os.ReadFile(fake.installedPaths[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(gotBytes, newAPK) {
-		t.Fatalf("staged APK bytes do not match expected newAPK")
+	if err != nil || !bytes.Equal(gotBytes, newAPK) {
+		t.Fatalf("staged APK bytes mismatch: err=%v", err)
 	}
 }
 
@@ -232,26 +208,11 @@ func TestAndroidDeltaCorruptedFallsBackToFullAPK(t *testing.T) {
 	}
 
 	fake := &fakeAndroidInstaller{sourcePath: installedAPK, canInstall: true}
-	svc := &Service{
-		Repo:             "Xichun123/MyBilibili",
-		AppID:            DefaultAppID,
-		PublicKey:        pubB64,
-		CacheDir:         filepath.Join(tmp, "cache"),
-		MirrorBase:       srv.URL,
-		WebBase:          srv.URL,
-		APIBase:          srv.URL,
-		FallbackVersion:  "0.1.14",
-		GOOS:             "android",
-		GOARCH:           "arm64",
-		AndroidInstaller: fake,
-	}
+	svc := newTestAndroidService(srv.URL, pubB64, filepath.Join(tmp, "cache"), fake)
 
 	info, err := svc.Check(context.Background())
-	if err != nil {
-		t.Fatalf("Check: %v", err)
-	}
-	if !info.IsDelta {
-		t.Fatalf("expected IsDelta=true before download")
+	if err != nil || !info.IsDelta {
+		t.Fatalf("Check: info=%+v err=%v", info, err)
 	}
 	if err := info.InstallWithStage(context.Background(), nil); err != nil {
 		t.Fatalf("expected seamless fallback to full APK, got err=%v", err)
@@ -259,21 +220,18 @@ func TestAndroidDeltaCorruptedFallsBackToFullAPK(t *testing.T) {
 	if deltaHits.Load() < 1 || fullHits.Load() != 1 || len(fake.installedPaths) != 1 {
 		t.Fatalf("unexpected fallback counts: delta=%d full=%d installs=%d", deltaHits.Load(), fullHits.Load(), len(fake.installedPaths))
 	}
-	got, err := os.ReadFile(fake.installedPaths[0])
-	if err != nil || !bytes.Equal(got, newAPK) {
+	if got, err := os.ReadFile(fake.installedPaths[0]); err != nil || !bytes.Equal(got, newAPK) {
 		t.Fatalf("fallback APK mismatch")
 	}
 }
 
 func TestAndroidManifestRejectsInvalidSignatureAndFallsBackOn404(t *testing.T) {
 	pubB64, oldAPK, _, _, manifest := makeSignedAndroidFixture(t, "0.1.14", "0.1.15")
-	tmp := t.TempDir()
-	installedAPK := filepath.Join(tmp, "base.apk")
+	installedAPK := filepath.Join(t.TempDir(), "base.apk")
 	if err := os.WriteFile(installedAPK, oldAPK, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	// 1. 篡改清单签名必须拒绝
 	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		m := manifest
 		m.URL = "https://example.com/fake.apk"
@@ -282,56 +240,22 @@ func TestAndroidManifestRejectsInvalidSignatureAndFallsBackOn404(t *testing.T) {
 	}))
 	defer badSrv.Close()
 
-	svcBad := &Service{
-		Repo:             "Xichun123/MyBilibili",
-		AppID:            DefaultAppID,
-		PublicKey:        pubB64,
-		MirrorBase:       badSrv.URL,
-		WebBase:          badSrv.URL,
-		APIBase:          badSrv.URL,
-		FallbackVersion:  "0.1.14",
-		GOOS:             "android",
-		GOARCH:           "arm64",
-		AndroidInstaller: &fakeAndroidInstaller{sourcePath: installedAPK, canInstall: true},
-	}
-	if _, err := svcBad.Check(context.Background()); err == nil {
+	if _, err := newTestAndroidService(badSrv.URL, pubB64, "", &fakeAndroidInstaller{sourcePath: installedAPK, canInstall: true}).Check(context.Background()); err == nil {
 		t.Fatalf("expected signature verification error for forged manifest")
 	}
 
-	// 2. 远端尚无 update-android-arm64.json（404）时平滑降级到普通 Release 浏览器下载
 	srv404 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/latest.json":
-			_, _ = w.Write([]byte(`{
-				"tag_name": "v0.1.15",
-				"body": "notes",
-				"html_url": "https://github.com/Xichun123/MyBilibili/releases/tag/v0.1.15",
-				"assets": [{"name": "mybilibili-0.1.15-android-arm64.apk", "browser_download_url": "https://dl.example.com/a.apk", "size": 22000000}]
-			}`))
-		default:
-			http.NotFound(w, r)
+		if r.URL.Path == "/latest.json" {
+			_, _ = w.Write([]byte(`{"tag_name":"v0.1.15","body":"notes","html_url":"https://github.com/Xichun123/MyBilibili/releases/tag/v0.1.15","assets":[{"name":"mybilibili-0.1.15-android-arm64.apk","browser_download_url":"https://dl.example.com/a.apk","size":22000000}]}`))
+			return
 		}
+		http.NotFound(w, r)
 	}))
 	defer srv404.Close()
 
-	svc404 := &Service{
-		Repo:             "Xichun123/MyBilibili",
-		AppID:            DefaultAppID,
-		PublicKey:        pubB64,
-		MirrorBase:       srv404.URL,
-		WebBase:          srv404.URL,
-		APIBase:          srv404.URL,
-		FallbackVersion:  "0.1.14",
-		GOOS:             "android",
-		GOARCH:           "arm64",
-		AndroidInstaller: &fakeAndroidInstaller{sourcePath: installedAPK, canInstall: true},
-	}
-	info, err := svc404.Check(context.Background())
-	if err != nil {
-		t.Fatalf("Check 404 fallback: %v", err)
-	}
-	if !info.HasUpdate || info.CanSelfInstall || info.DownloadURL != "https://dl.example.com/a.apk" {
-		t.Fatalf("unexpected 404 fallback info: %+v", info)
+	info, err := newTestAndroidService(srv404.URL, pubB64, "", &fakeAndroidInstaller{sourcePath: installedAPK, canInstall: true}).Check(context.Background())
+	if err != nil || !info.HasUpdate || info.CanSelfInstall || info.DownloadURL != "https://dl.example.com/a.apk" {
+		t.Fatalf("unexpected 404 fallback: info=%+v err=%v", info, err)
 	}
 }
 
@@ -341,14 +265,13 @@ func TestCleanupStaleAPKs(t *testing.T) {
 	if err := os.MkdirAll(updDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	files := []string{
+	for _, f := range []string{
 		"mybilibili-0.1.13-android-arm64.apk",
 		"mybilibili-0.1.14-android-arm64.apk",
 		"mybilibili-0.1.15-android-arm64.apk",
 		"patch-0.1.14-to-0.1.15.delta",
 		".apkdl-123.tmp",
-	}
-	for _, f := range files {
+	} {
 		if err := os.WriteFile(filepath.Join(updDir, f), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -386,10 +309,7 @@ func TestDefaultPublicKeyMatchesMyGoJSON(t *testing.T) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Identifier != DefaultAppID {
-		t.Fatalf("DefaultAppID=%q != mygo.json identifier=%q", DefaultAppID, cfg.Identifier)
-	}
-	if cfg.Updates.PublicKey != DefaultPublicKey {
-		t.Fatalf("DefaultPublicKey=%q != mygo.json publicKey=%q", DefaultPublicKey, cfg.Updates.PublicKey)
+	if cfg.Identifier != DefaultAppID || cfg.Updates.PublicKey != DefaultPublicKey {
+		t.Fatalf("mygo.json mismatch: id=%q pub=%q", cfg.Identifier, cfg.Updates.PublicKey)
 	}
 }

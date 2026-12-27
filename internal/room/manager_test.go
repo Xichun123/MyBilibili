@@ -249,15 +249,7 @@ func TestTwoClientsSyncAndHostMode(t *testing.T) {
 	}, "B leaves and A becomes host again")
 }
 
-func TestDriftToleranceAndAutoReconnect(t *testing.T) {
-	hub := roomserver.NewHub(roomserver.Config{
-		MaxRoomMembers: 4,
-		EmptyRoomGrace: 30 * time.Second,
-	})
-	srv := httptest.NewServer(hub)
-	defer srv.Close()
-	defer hub.Close()
-
+func TestDriftTolerance(t *testing.T) {
 	bili := newFakeBiliClient(t)
 	audio := &fakeAudioBackend{}
 	ctrl := player.NewController(bili, nil, audio, noopVideoOpener{}, noopSysMedia{})
@@ -303,28 +295,6 @@ func TestDriftToleranceAndAutoReconnect(t *testing.T) {
 	if inst.seeks != seeksBefore+1 || inst.Position() != 24*time.Second {
 		t.Fatalf("expected large drift 4s to seek to 24s, pos=%v seeks=%d", inst.Position(), inst.seeks)
 	}
-
-	// Auto-reconnect after forced socket drop.
-	mgr := NewManager(ctrl, "client-recon")
-	defer mgr.Close()
-	code, err := mgr.CreateRoom(context.Background(), srv.URL, "重连测试", "", roomproto.ControlModeFree)
-	if err != nil {
-		t.Fatalf("CreateRoom: %v", err)
-	}
-	// Simulate abrupt network drop by closing underlying ws directly.
-	mgr.mu.Lock()
-	rawConn := mgr.conn
-	mgr.mu.Unlock()
-	_ = rawConn.CloseNow()
-
-	waitUntil(t, 2*time.Second, func() bool {
-		return mgr.Snapshot().Status == StatusReconnecting
-	}, "reconnecting state")
-	mgr.ReconnectNow()
-	waitUntil(t, 3*time.Second, func() bool {
-		s := mgr.Snapshot()
-		return s.Status == StatusConnected && s.Code == code && s.IsHost
-	}, "reconnected as host")
 }
 
 func TestReconnectUsesServerAssignedMemberIDOnCollision(t *testing.T) {

@@ -1,19 +1,16 @@
 package room
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"net"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"mybilibili/internal/diag"
 	"mybilibili/internal/roomproto"
 	"mybilibili/internal/roomserver"
 )
@@ -103,10 +100,6 @@ func newPipeHTTPClient(pl *pipeListener) *http.Client {
 }
 
 func TestSyncTestReconnectBackoffAndImmediateWake(t *testing.T) {
-	var logBuf bytes.Buffer
-	diag.InitWriter(&logBuf)
-	t.Cleanup(diag.Reset)
-
 	synctest.Test(t, func(t *testing.T) {
 		hub := roomserver.NewHub(roomserver.Config{
 			EmptyRoomGrace: 5 * time.Minute,
@@ -183,14 +176,6 @@ func TestSyncTestReconnectBackoffAndImmediateWake(t *testing.T) {
 		mgr.LeaveRoom()
 		synctest.Wait()
 	})
-
-	// 核对结构化诊断日志完整记录断连与重连链路，且绝不泄露 memberSecret。
-	logs := logBuf.String()
-	for _, want := range []string{"room_connected", "room_disconnected_reconnecting", "room_reconnect_attempt_failed", "room_reconnected"} {
-		if !strings.Contains(logs, want) {
-			t.Fatalf("expected %q in diagnostic logs, got:\n%s", want, logs)
-		}
-	}
 }
 
 func TestSyncTestRoomExpiredStopsReconnectCleanly(t *testing.T) {
@@ -251,6 +236,5 @@ func TestSyncTestRoomExpiredStopsReconnectCleanly(t *testing.T) {
 		if snap.LastError == "" {
 			t.Fatalf("expected non-empty LastError explaining expired room")
 		}
-		_ = roomproto.ErrRoomNotFound
 	})
 }

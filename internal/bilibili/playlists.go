@@ -617,13 +617,6 @@ func filterAndRankSearchPlaylists(cands []playlistSearchCandidate, pageCounts ma
 	return out
 }
 
-// SearchPlaylists 按用户关键词专门检索 B 站真实多 P 歌单视频（真实分 P 数 >= 3），
-// 自动补全歌单检索词、剥离冗余后缀并过滤与关键词无关的跨主题爆款及假歌单。
-func (c *Client) SearchPlaylists(ctx context.Context, keyword string, page int) ([]PlaylistItem, error) {
-	items, _, err := c.SearchPlaylistsPage(ctx, keyword, page)
-	return items, err
-}
-
 // SearchPlaylistsPage 按用户关键词分页检索 B 站真实多 P 歌单视频（单页全量校验全部 24 条候选），
 // 并严格依据 B 站返回的 numPages 判断是否还有下一页。
 func (c *Client) SearchPlaylistsPage(ctx context.Context, keyword string, page int) ([]PlaylistItem, bool, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -23,6 +24,21 @@ type VideoReply struct {
 	Replies    []VideoReply
 }
 
+// Equal 比较两条视频评论的所有展示字段与嵌套回复。
+func (r VideoReply) Equal(o VideoReply) bool {
+	return r.RPID == o.RPID &&
+		r.RootID == o.RootID &&
+		r.Author == o.Author &&
+		r.Avatar == o.Avatar &&
+		r.Content == o.Content &&
+		r.Likes == o.Likes &&
+		r.CTime == o.CTime &&
+		r.IPLocation == o.IPLocation &&
+		r.Pinned == o.Pinned &&
+		r.ReplyCount == o.ReplyCount &&
+		slices.EqualFunc(r.Replies, o.Replies, VideoReply.Equal)
+}
+
 // VideoReplyPage 表示 B 站视频评论区的一页数据。
 type VideoReplyPage struct {
 	Total        int
@@ -30,6 +46,15 @@ type VideoReplyPage struct {
 	NextOffset   string
 	GuestLimited bool
 	Replies      []VideoReply
+}
+
+// Equal 比较两页视频评论数据。
+func (p VideoReplyPage) Equal(o VideoReplyPage) bool {
+	return p.Total == o.Total &&
+		p.IsEnd == o.IsEnd &&
+		p.NextOffset == o.NextOffset &&
+		p.GuestLimited == o.GuestLimited &&
+		slices.EqualFunc(p.Replies, o.Replies, VideoReply.Equal)
 }
 
 type rawBiliReply struct {

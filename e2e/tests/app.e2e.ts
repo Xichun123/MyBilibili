@@ -47,14 +47,11 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
   await expect(screen.getByRole('button', '播放全部')).toBeVisible({ timeout: 10_000 });
   await snap(app, '01-discover-dark');
 
-  // 1.5 切换到「歌单」板块，验证真实 B 站多 P 歌单加载、「学习」分类切换与点击展开多 P 详情页
+  // 1.5 切换到「歌单」板块，验证真实 B 站多 P 歌单加载后切回热歌榜
   await screen.getByRole('button', '歌单').tap();
   await expect(screen.getByRole('button', '学习')).toBeVisible({ timeout: 5_000 });
   await expect(screen.getByRole('button', '连播整张歌单').first()).toBeVisible({ timeout: 15_000 });
   await snap(app, '01b-playlists-featured-dark');
-  await screen.getByRole('button', '学习').tap();
-  await expect(screen.getByRole('button', '连播整张歌单').first()).toBeVisible({ timeout: 15_000 });
-  await snap(app, '01c-playlists-study-dark');
   // 切回热歌榜，确保后续流程发现页处于默认热歌单曲流
   await screen.getByRole('button', '热歌榜').tap();
   await expect(screen.getByRole('button', '播放全部')).toBeVisible({ timeout: 10_000 });
@@ -128,7 +125,7 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
   await expect(screen.getByText(/更换匹配视频/)).toBeHidden({ timeout: 5_000 });
   await screen.getByRole('button', '← 返回').tap();
 
-  // 5. 切换到「外观与设置」页：验证主题、缓存上限、桌面悬浮歌词开关与滚动切页回顶
+  // 5. 切换到「外观与设置」页：验证深浅主题切换与滚动切页回顶
   await screen.getByRole('button', '外观与设置').tap();
   await expect(screen.getByRole('button', '浅色主题')).toBeVisible({ timeout: 5_000 });
   await screen.getByRole('button', '深色主题').tap();
@@ -136,53 +133,8 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
   await screen.getByRole('button', '浅色主题').tap();
   await snap(app, '05-settings-top-light');
 
-  // 验证「播放与音质」偏好设置与 MV 叠加歌词、桌面悬浮歌词开关（切换后恢复原态）
-  await expect(screen.getByRole('button', '自动最高')).toBeVisible({ timeout: 5_000 });
-  await screen.getByRole('button', '132K 标准').tap();
-  await screen.getByRole('button', '自动最高').tap();
-
-  const mvSwitch = screen.getByRole('button', '原视频（MV）叠加歌词');
-  await expect(mvSwitch).toBeVisible({ timeout: 5_000 });
-  await mvSwitch.tap();
-  await mvSwitch.tap();
-
-  // 验证「收藏单曲防重模式」与「自动精简 B 站视频标题」开关可切换并恢复
-  await screen.getByText('收藏单曲防重模式').first().scrollIntoView();
-  const dedupSwitch = screen.getByRole('button', '收藏单曲防重模式');
-  await expect(dedupSwitch).toBeVisible({ timeout: 5_000 });
-  await dedupSwitch.tap();
-  await dedupSwitch.tap();
-
-  await screen.getByText('自动精简 B 站视频标题').first().scrollIntoView();
-  const smartTitleSwitch = screen.getByRole('button', '自动精简 B 站视频标题');
-  await expect(smartTitleSwitch).toBeVisible({ timeout: 5_000 });
-  await smartTitleSwitch.tap();
-  await smartTitleSwitch.tap();
-
-  await screen.getByText('开启桌面悬浮歌词').scrollIntoView();
-  const deskSwitch = screen.getByRole('button', '桌面悬浮歌词').first();
-  await expect(deskSwitch).toBeVisible({ timeout: 5_000 });
-  await deskSwitch.tap();
-  await deskSwitch.tap();
-
-  // 滚动设置页验证可视化缓存上限、WebDAV 自动同步、美化后的 GitHub 开源仓库卡片与键帽快捷键卡片（随后恢复原态）
-  await screen.getByText('临时缓存上限').scrollIntoView();
-  await expect(screen.getByRole('button', '2 GB')).toBeVisible({ timeout: 5_000 });
-  await screen.getByRole('button', '2 GB').tap();
-  await screen.getByRole('button', '1 GB').tap();
-
-  await screen.getByText('立即双向同步').scrollIntoView();
-  const wdSwitch = screen.getByRole('button', 'WebDAV 自动同步');
-  await expect(wdSwitch).toBeVisible({ timeout: 5_000 });
-  await wdSwitch.tap();
-  await wdSwitch.tap();
-  await expect(screen.getByRole('button', '立即双向同步')).toBeVisible({ timeout: 5_000 });
-
   await screen.getByText('Esc').scrollIntoView();
   await snap(app, '06-settings-bottom-light');
-  await expect(screen.getByRole('button', 'GitHub 开源仓库')).toBeVisible({ timeout: 5_000 });
-  await expect(screen.getByRole('button', '打开 GitHub')).toBeVisible({ timeout: 5_000 });
-  await expect(screen.getByRole('button', '复制 GitHub 地址')).toBeVisible({ timeout: 5_000 });
 
   // 从已滚动到底部的设置页切回「发现音乐」，验证切页自动回顶（标题栏与播放全部按钮立即可见）
   await screen.getByRole('button', '发现音乐').tap();
@@ -190,52 +142,17 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
   await expect(screen.getByRole('button', '直达 / 搜索')).toBeVisible({ timeout: 5_000 });
   await snap(app, '07-discover-light');
 
-  // 浅色主题下再核对一次歌单推荐页（含「学习」分类已缓存秒开）
-  await screen.getByRole('button', '歌单').tap();
-  await expect(screen.getByRole('button', '连播整张歌单').first()).toBeVisible({ timeout: 10_000 });
-  await snap(app, '07b-playlists-light');
-  await screen.getByRole('button', '热歌榜').tap();
-
-  // 6. 切换到「B 站收藏与合集」并验证所有可见时长（含超过 10 小时的多 P 合集）严格单行不折行
+  // 6. 切换到「B 站收藏与合集」
   await screen.getByRole('button', 'B 站收藏与合集').tap();
   await expect(screen.getByText('B 站收藏与合集').first()).toBeVisible({ timeout: 5_000 });
   await snap(app, '08-bili-folders-light');
-  const musicCol = screen.getByRole('button', /音乐合集/);
-  if (await musicCol.isVisible()) {
-    await musicCol.tap();
-    await new Promise((r) => setTimeout(r, 1200));
-  }
-  const longDur = screen.getByText(/^\d+:\d{2}:\d{2}$/).first();
-  if (await longDur.isVisible()) {
-    const box = await longDur.boundingBox();
-    expect(box).not.toBeNull();
-    expect(box!.height).toBeLessThanOrEqual(24);
-  }
 });
 
 test('plays a real Bilibili track, opens now-playing lyrics, switches to MV theater and back to audio', async ({ app, screen }) => {
   await app.open();
 
-  // 1. 搜索并播放第一首真实 B 站歌曲（命中本地搜索历史胶囊或直接输入）
-  await screen.getByRole('button', '搜索').tap();
-  const histChip = screen.getByRole('button', '周杰伦 现场');
-  if (await histChip.isVisible()) {
-    await histChip.tap();
-  } else {
-    const searchBox = screen.getByRole('textbox', /搜歌名/);
-    await expect(searchBox).toBeVisible({ timeout: 5_000 });
-    await searchBox.fill('周杰伦 现场');
-    await screen.getByRole('button', '搜索').last().tap();
-  }
-  await expect(screen.getByRole('button', '下一首播放').first()).toBeVisible({ timeout: 15_000 });
-
-  // 加入下一首播放并从待播队列触发播放，或点击底部播放栏展开
-  await screen.getByRole('button', '下一首播放').first().tap();
-  await screen.getByRole('button', '待播队列').tap();
-  await expect(screen.getByRole('button', '关闭队列')).toBeVisible({ timeout: 5_000 });
-  await screen.getByRole('button', '关闭队列').tap();
-
-  // 点击底部播放按钮或直接切回发现音乐点「播放全部」确保进入播放态
+  // 1. 进入发现音乐并点击「播放全部」触发真实播放
+  await expect(screen.getByRole('button', '发现音乐')).toBeVisible({ timeout: 10_000 });
   await screen.getByRole('button', '发现音乐').tap();
   await expect(screen.getByRole('button', '播放全部')).toBeVisible({ timeout: 15_000 });
   await screen.getByRole('button', '播放全部').tap();

@@ -24,6 +24,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo"
+
 	"mybilibili/internal/updater"
 )
 
@@ -283,6 +285,11 @@ func rewriteManifestURLs(raw []byte, repo, publicBase string) ([]byte, error) {
 	if u, ok := doc["url"]; ok {
 		doc["url"] = rewriteStr(u)
 	}
+	if appImg, ok := doc["appImage"].(map[string]any); ok {
+		if u, ok := appImg["url"]; ok {
+			appImg["url"] = rewriteStr(u)
+		}
+	}
 	if deltas, ok := doc["deltas"].([]any); ok {
 		for _, item := range deltas {
 			if m, ok := item.(map[string]any); ok {
@@ -388,7 +395,7 @@ func selectTagsToPrune(tags []string, currentTag string, keep int) (kept []strin
 		if sorted[j] == currentTag {
 			return false
 		}
-		cmp := updater.CompareVersions(sorted[i], sorted[j])
+		cmp := mygo.CompareUpdateVersions(updater.NormalizeVersion(sorted[i]), updater.NormalizeVersion(sorted[j]))
 		if cmp != 0 {
 			return cmp > 0
 		}

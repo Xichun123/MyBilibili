@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +29,19 @@ type Playlist struct {
 	TrackRemoved  map[string]time.Time `json:"track_removed,omitempty"`
 }
 
+// Equal 比较两个本地歌单的全部字段（含曲目顺序、LWW 增删时间戳与时区无关的时间比较），
+// 供 MyGo ui.For / ui.List / ui.Store 直接判等。
+func (p Playlist) Equal(o Playlist) bool {
+	return p.ID == o.ID &&
+		p.Name == o.Name &&
+		p.NameUpdatedAt.Equal(o.NameUpdatedAt) &&
+		p.CreatedAt.Equal(o.CreatedAt) &&
+		p.UpdatedAt.Equal(o.UpdatedAt) &&
+		slices.Equal(p.Tracks, o.Tracks) &&
+		maps.EqualFunc(p.TrackAdded, o.TrackAdded, time.Time.Equal) &&
+		maps.EqualFunc(p.TrackRemoved, o.TrackRemoved, time.Time.Equal)
+}
+
 // WebDAVConfig 保存设备本地的 WebDAV 同步连接配置（不会上传到云端）。
 type WebDAVConfig struct {
 	Enabled    bool      `json:"enabled"`
@@ -36,6 +51,17 @@ type WebDAVConfig struct {
 	RemoteDir  string    `json:"remote_dir"`
 	AutoSync   bool      `json:"auto_sync"`
 	LastSyncAt time.Time `json:"last_sync_at,omitempty"`
+}
+
+// Equal 比较两份 WebDAV 配置的全部字段（按时区无关的瞬间比较 LastSyncAt）。
+func (c WebDAVConfig) Equal(o WebDAVConfig) bool {
+	return c.Enabled == o.Enabled &&
+		c.Endpoint == o.Endpoint &&
+		c.Username == o.Username &&
+		c.Password == o.Password &&
+		c.RemoteDir == o.RemoteDir &&
+		c.AutoSync == o.AutoSync &&
+		c.LastSyncAt.Equal(o.LastSyncAt)
 }
 
 // Configured 判断是否已填写可用的 WebDAV 服务器地址。

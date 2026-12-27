@@ -8,10 +8,16 @@
     "publicKey": "U1UAOSwmoAslWW3HzD5dsZV+rP+zV2Y+nrczJgJk7oc=",
     "github": "Xichun123/MyBilibili"
   },
+  "linux": {
+    "formats": ["deb", "rpm", "appimage"],
+    "webview": false
+  },
   "ios": { "minimumSystemVersion": "17.0" },
   "android": {
     "minSdk": 26,
     "splash": "#0E0F12",
+    "disableNavigationBarContrast": true,
+    "receiveSharedText": true,
     "permissions": [
       "FOREGROUND_SERVICE",
       "FOREGROUND_SERVICE_MEDIA_PLAYBACK",

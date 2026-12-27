@@ -687,6 +687,7 @@ func (a *App) renderDesktopUpdateSettingsCard() {
 							style.Width(30),
 							style.Height(30),
 							style.Radius(8),
+							style.HitSlop(4),
 							style.Align(style.Center),
 							style.Justify(style.Center),
 							style.Cursor(style.CursorPointer),
@@ -707,6 +708,7 @@ func (a *App) renderDesktopUpdateSettingsCard() {
 							style.Height(30),
 							style.Padding(0, 11),
 							style.Radius(8),
+							style.HitSlop(4),
 							style.Align(style.Center),
 							style.Justify(style.Center),
 							style.Cursor(style.CursorPointer),
@@ -828,7 +830,7 @@ func (a *App) renderDesktopUpdateModal() {
 						}
 						ui.Box().Style(style.Width(style.Fill), style.Radius(12), style.Background(pal.Canvas), style.Padding(12, 14)).Children(func() {
 							ui.ScrollView().Key("desk-upd-notes").Style(style.Width(style.Fill), style.MaxHeight(210)).Children(func() {
-								ui.Text(notes).Style(style.FontSize(12.5), style.LineHeight(1.55), style.TextColor(pal.TextSecondary))
+								ui.Text(notes).Selectable().Style(style.FontSize(12.5), style.LineHeight(1.55), style.TextColor(pal.TextSecondary))
 							})
 						})
 
@@ -995,7 +997,7 @@ func (a *App) renderMobileUpdateModal() {
 						}
 						ui.Box().Style(style.Width(style.Fill), style.Radius(12), style.Background(mp.SurfaceRaised), style.Padding(12)).Children(func() {
 							ui.ScrollView().Key("mob-upd-notes").Style(style.Width(style.Fill), style.MaxHeight(200)).Children(func() {
-								ui.Text(notes).Style(style.FontSize(13), style.LineHeight(1.5), style.TextColor(mp.TextSub))
+								ui.Text(notes).Selectable().Style(style.FontSize(13), style.LineHeight(1.5), style.TextColor(mp.TextSub))
 							})
 						})
 
@@ -1069,6 +1071,16 @@ func (a *App) renderMobileUpdateModal() {
 
 // renderMobileUpdateSubPage 移动端设置二级页：软件更新（GitHub Releases 检查 + 一键下载 APK）。
 func (a *App) renderMobileUpdateSubPage() {
+	autoSig := ui.NewSignal(a.snapshotUpdate().autoCheck)
+	ui.Watch(func() bool {
+		_ = a.updateVer.Get()
+		return a.snapshotUpdate().autoCheck
+	}, func(v, _ bool) {
+		if autoSig.Peek() != v {
+			autoSig.Set(v)
+		}
+	})
+
 	ui.Dynamic(func() {
 		_ = a.updateVer.Get()
 		mp := mobilePaletteFor(a.darkMode.Get())
@@ -1186,7 +1198,7 @@ func (a *App) renderMobileUpdateSubPage() {
 						notes = "本次更新包含体验优化与问题修复。"
 					}
 					ui.Box().Style(style.Width(style.Fill), style.Radius(12), style.Background(mp.SurfaceRaised), style.Padding(12)).Children(func() {
-						ui.Text(notes).Style(style.FontSize(13), style.LineHeight(1.5), style.TextColor(mp.TextSub))
+						ui.Text(notes).Selectable().Style(style.FontSize(13), style.LineHeight(1.5), style.TextColor(mp.TextSub))
 					})
 
 					if st.installing {
@@ -1238,21 +1250,29 @@ func (a *App) renderMobileUpdateSubPage() {
 				})
 			})
 		}
+	})
 
-		// 3. 自动检查开关
-		ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-			ui.Text("检查策略").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mp.TextMuted), style.Padding(2, 12, 0, 12))
-			ui.Column().Style(style.Width(style.Fill), style.Padding(14, 16), mobCardStyle(mp, 16)).Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(12)).Children(func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text("启动时自动检查更新").Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(mp.Text))
-						ui.Text("启动后自动检查新版本，有新版时弹窗提示").Style(style.FontSize(12), style.TextColor(mp.TextSub))
-					})
-					autoSig := ui.NewSignal(st.autoCheck)
-					mobSwitch(autoSig, "启动时自动检查更新", func() {
-						a.ToggleAutoCheckUpdate()
-					}).Key("mob-upd-auto")
+	// 3. 自动检查开关（独立于 updateVer 动态重绘之外，保持稳定信号与平滑切换动画）
+	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+		ui.Text("检查策略").Style(
+			style.FontSize(12),
+			style.FontWeight(600),
+			style.TextColor(func() style.Color { return a.mobilePalette().TextMuted }),
+			style.Padding(2, 12, 0, 12),
+		)
+		ui.Column().Style(
+			style.Width(style.Fill),
+			style.Padding(14, 16),
+			style.Dynamic(func() style.Attr { return mobCardStyle(a.mobilePalette(), 16) }),
+		).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(12)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text("启动时自动检查更新").Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(func() style.Color { return a.mobilePalette().Text }))
+					ui.Text("启动后自动检查新版本，有新版时弹窗提示").Style(style.FontSize(12), style.TextColor(func() style.Color { return a.mobilePalette().TextSub }))
 				})
+				mobSwitch(autoSig, "启动时自动检查更新", func() {
+					a.ToggleAutoCheckUpdate()
+				}).Key("mob-upd-auto")
 			})
 		})
 	})

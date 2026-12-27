@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -11,6 +12,8 @@ import (
 	"mybilibili/internal/library"
 	"mybilibili/internal/player"
 )
+
+var nativeShareSupported = runtime.GOOS != "linux"
 
 type trackMenuOptions struct {
 	onPlay          func()
@@ -162,6 +165,16 @@ func (a *App) buildTrackContextMenu(m *ui.Menu, tr bilibili.Track, opts trackMen
 		m.Item("复制 B 站链接").OnClick(func() {
 			a.copyTextWithToast(videoURL, "已复制视频链接")
 		})
+		if nativeShareSupported {
+			m.Item("分享…").OnClick(func() {
+				meta := a.resolveTrackDisplayRaw(tr)
+				shareText := meta.Title
+				if meta.Artist != "" {
+					shareText += " - " + meta.Artist
+				}
+				a.ShareContent(meta.Title, shareText, videoURL)
+			})
+		}
 		m.Item("在浏览器中打开").OnClick(func() {
 			a.openExternalURL(videoURL, "已在浏览器打开 B 站视频")
 		})
@@ -193,6 +206,15 @@ func (a *App) buildPlaylistCardContextMenu(m *ui.Menu, item bilibili.PlaylistIte
 		m.Item("复制 B 站链接").OnClick(func() {
 			a.copyTextWithToast(videoURL, "已复制歌单链接")
 		})
+		if nativeShareSupported {
+			m.Item("分享…").OnClick(func() {
+				shareText := item.Title
+				if item.Artist != "" {
+					shareText += " - " + item.Artist
+				}
+				a.ShareContent(item.Title, shareText, videoURL)
+			})
+		}
 		m.Item("在浏览器中打开").OnClick(func() {
 			a.openExternalURL(videoURL, "已在浏览器打开 B 站视频")
 		})

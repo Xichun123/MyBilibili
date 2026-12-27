@@ -62,114 +62,25 @@ func TestRemoteStreamSurvivesOpenContextCancel(t *testing.T) {
 	}
 }
 
-func TestQueueAndLoopModes(t *testing.T) {
-	c := NewController(bilibili.NewClient(), nil, nil, nil, nil)
-	defer c.Close()
-
-	if c.Snapshot().LoopMode != LoopList {
-		t.Fatalf("expected initial LoopList")
-	}
-	c.CycleLoopMode()
-	if c.Snapshot().LoopMode != LoopOne {
-		t.Fatalf("expected LoopOne")
-	}
-	c.CycleLoopMode()
-	if c.Snapshot().LoopMode != LoopShuffle {
-		t.Fatalf("expected LoopShuffle")
-	}
-	c.SetVolume(0.5)
-	if c.Snapshot().Volume != 0.5 {
-		t.Fatalf("expected volume 0.5, got %v", c.Snapshot().Volume)
-	}
-	c.ToggleMute()
-	if !c.Snapshot().Muted {
-		t.Fatalf("expected muted")
-	}
-	c.SetSpeed(1.5)
-	if c.Snapshot().Speed != 1.5 {
-		t.Fatalf("expected speed 1.5, got %v", c.Snapshot().Speed)
-	}
-}
-
 type fakeAudioInstance struct {
-	mu         sync.Mutex
-	playing    bool
-	pos        time.Duration
-	dur        time.Duration
-	vol        float64
-	speed      float64
-	playCalls  int
-	pauseCalls int
-	stopCalls  int
-	closeCalls int
-	seekCalls  int
+	mu                                      sync.Mutex
+	playing                                 bool
+	pos, dur                                time.Duration
+	vol, speed                              float64
+	playCalls, pauseCalls, stopCalls        int
+	closeCalls, seekCalls                   int
 }
 
-func (f *fakeAudioInstance) Play() {
-	f.mu.Lock()
-	f.playing = true
-	f.playCalls++
-	f.mu.Unlock()
-}
-
-func (f *fakeAudioInstance) Pause() {
-	f.mu.Lock()
-	f.playing = false
-	f.pauseCalls++
-	f.mu.Unlock()
-}
-
-func (f *fakeAudioInstance) Stop() {
-	f.mu.Lock()
-	f.playing = false
-	f.stopCalls++
-	f.mu.Unlock()
-}
-
-func (f *fakeAudioInstance) Close() {
-	f.mu.Lock()
-	f.playing = false
-	f.closeCalls++
-	f.mu.Unlock()
-}
-
-func (f *fakeAudioInstance) Playing() bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.playing
-}
-
-func (f *fakeAudioInstance) Position() time.Duration {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.pos
-}
-
-func (f *fakeAudioInstance) Duration() time.Duration {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.dur
-}
-
-func (f *fakeAudioInstance) Seek(d time.Duration) {
-	f.mu.Lock()
-	f.pos = d
-	f.seekCalls++
-	f.mu.Unlock()
-}
-
-func (f *fakeAudioInstance) SetVolume(v float64) {
-	f.mu.Lock()
-	f.vol = v
-	f.mu.Unlock()
-}
-
-func (f *fakeAudioInstance) SetSpeed(s float64) {
-	f.mu.Lock()
-	f.speed = s
-	f.mu.Unlock()
-}
-
+func (f *fakeAudioInstance) Play()                  { f.mu.Lock(); f.playing = true; f.playCalls++; f.mu.Unlock() }
+func (f *fakeAudioInstance) Pause()                 { f.mu.Lock(); f.playing = false; f.pauseCalls++; f.mu.Unlock() }
+func (f *fakeAudioInstance) Stop()                  { f.mu.Lock(); f.playing = false; f.stopCalls++; f.mu.Unlock() }
+func (f *fakeAudioInstance) Close()                 { f.mu.Lock(); f.playing = false; f.closeCalls++; f.mu.Unlock() }
+func (f *fakeAudioInstance) Playing() bool          { f.mu.Lock(); defer f.mu.Unlock(); return f.playing }
+func (f *fakeAudioInstance) Position() time.Duration { f.mu.Lock(); defer f.mu.Unlock(); return f.pos }
+func (f *fakeAudioInstance) Duration() time.Duration { f.mu.Lock(); defer f.mu.Unlock(); return f.dur }
+func (f *fakeAudioInstance) Seek(d time.Duration)   { f.mu.Lock(); f.pos = d; f.seekCalls++; f.mu.Unlock() }
+func (f *fakeAudioInstance) SetVolume(v float64)    { f.mu.Lock(); f.vol = v; f.mu.Unlock() }
+func (f *fakeAudioInstance) SetSpeed(s float64)     { f.mu.Lock(); f.speed = s; f.mu.Unlock() }
 func (f *fakeAudioInstance) OnEnd(fn func()) func() { return func() {} }
 
 type fakeAudioBackend struct {

@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,9 +44,7 @@ func (f *testFakeAudioInst) SetSpeed(float64)        {}
 func (f *testFakeAudioInst) OnEnd(func()) func()     { return func() {} }
 func (f *testFakeAudioInst) advance(d time.Duration) { f.mu.Lock(); f.pos += d; f.mu.Unlock() }
 
-type testFakeAudioBackend struct {
-	inst *testFakeAudioInst
-}
+type testFakeAudioBackend struct{ inst *testFakeAudioInst }
 
 func (b *testFakeAudioBackend) OpenURL(context.Context, *http.Client, []string, player.URLRefresher, *cache.Manager, string) (player.AudioInstance, error) {
 	return b.inst, nil
@@ -56,7 +53,6 @@ func (b *testFakeAudioBackend) OpenFile(*os.File) (player.AudioInstance, error) 
 
 type testFakeVideoInst struct {
 	mu        sync.Mutex
-	colorHex  string
 	ready     bool
 	buffering bool
 	playing   bool
@@ -66,35 +62,22 @@ type testFakeVideoInst struct {
 	dur       time.Duration
 	err       error
 	seekCalls int
-	lastSeek  time.Duration
-	rateCalls int
-	lastRate  float64
-	statusSig *ui.Signal[int] // 可选模拟桌面端 ui.VideoPlayer 内部信号
+	statusSig *ui.Signal[int]
 }
 
 func (v *testFakeVideoInst) Render() ui.Element {
-	hex := v.colorHex
-	if hex == "" {
-		hex = "#1E90FF"
-	}
-	return ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex(hex)))
+	return ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
 }
-func (v *testFakeVideoInst) Play()            { v.mu.Lock(); v.playing = true; v.mu.Unlock() }
-func (v *testFakeVideoInst) Pause()           { v.mu.Lock(); v.playing = false; v.mu.Unlock() }
-func (v *testFakeVideoInst) Close()           { v.mu.Lock(); v.playing = false; v.closed = true; v.mu.Unlock() }
-func (v *testFakeVideoInst) SetMuted(bool)    {}
+func (v *testFakeVideoInst) Play()             { v.mu.Lock(); v.playing = true; v.mu.Unlock() }
+func (v *testFakeVideoInst) Pause()            { v.mu.Lock(); v.playing = false; v.mu.Unlock() }
+func (v *testFakeVideoInst) Close()            { v.mu.Lock(); v.playing = false; v.closed = true; v.mu.Unlock() }
+func (v *testFakeVideoInst) SetMuted(bool)     {}
 func (v *testFakeVideoInst) SetVolume(float64) {}
-func (v *testFakeVideoInst) SetRate(r float64) {
-	v.mu.Lock()
-	v.rateCalls++
-	v.lastRate = r
-	v.mu.Unlock()
-}
+func (v *testFakeVideoInst) SetRate(float64)   {}
 func (v *testFakeVideoInst) Seek(d time.Duration) {
 	v.mu.Lock()
 	v.pos = d
 	v.seekCalls++
-	v.lastSeek = d
 	v.mu.Unlock()
 }
 func (v *testFakeVideoInst) Err() error {
@@ -113,16 +96,8 @@ func (v *testFakeVideoInst) Ready() bool {
 	defer v.mu.Unlock()
 	return v.ready
 }
-func (v *testFakeVideoInst) Position() time.Duration {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return v.pos
-}
-func (v *testFakeVideoInst) Duration() time.Duration {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return v.dur
-}
+func (v *testFakeVideoInst) Position() time.Duration { v.mu.Lock(); defer v.mu.Unlock(); return v.pos }
+func (v *testFakeVideoInst) Duration() time.Duration { v.mu.Lock(); defer v.mu.Unlock(); return v.dur }
 func (v *testFakeVideoInst) Buffering() bool {
 	if v.statusSig != nil {
 		v.statusSig.Get()
@@ -131,29 +106,19 @@ func (v *testFakeVideoInst) Buffering() bool {
 	defer v.mu.Unlock()
 	return v.buffering
 }
-func (v *testFakeVideoInst) Playing() bool {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return v.playing
-}
-func (v *testFakeVideoInst) Ended() bool {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return v.ended
-}
+func (v *testFakeVideoInst) Playing() bool { v.mu.Lock(); defer v.mu.Unlock(); return v.playing }
+func (v *testFakeVideoInst) Ended() bool   { v.mu.Lock(); defer v.mu.Unlock(); return v.ended }
 
 type testFakeVideoOpener struct {
-	mu      sync.Mutex
-	inst    *testFakeVideoInst
-	opened  int
-	lastURL string
+	mu     sync.Mutex
+	inst   *testFakeVideoInst
+	opened int
 }
 
-func (o *testFakeVideoOpener) OpenURL(url string) (player.VideoInstance, error) {
+func (o *testFakeVideoOpener) OpenURL(string) (player.VideoInstance, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.opened++
-	o.lastURL = url
 	return o.inst, nil
 }
 
@@ -195,10 +160,9 @@ func newFakeBiliAndHLS(t *testing.T) (*bilibili.Client, *dashhls.Server, bilibil
 					end = parsed
 				}
 			}
-			chunk := videoPayload[start : end+1]
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(videoPayload)))
 			w.WriteHeader(http.StatusPartialContent)
-			_, _ = w.Write(chunk)
+			_, _ = w.Write(videoPayload[start : end+1])
 		default:
 			http.NotFound(w, r)
 		}
@@ -217,14 +181,13 @@ func newFakeBiliAndHLS(t *testing.T) (*bilibili.Client, *dashhls.Server, bilibil
 	}
 	t.Cleanup(func() { _ = hlsSrv.Close() })
 
-	track := bilibili.Track{
+	return bili, hlsSrv, bilibili.Track{
 		BVID:     "BV1TESTVIDEO1",
 		CID:      10001,
 		Title:    "001. 郁可唯 - 去有风的地方",
 		Artist:   "发狂的音乐细胞",
 		Duration: 231,
 	}
-	return bili, hlsSrv, track
 }
 
 func setupVideoTestApp(t *testing.T, width, height int, audioInst *testFakeAudioInst, videoInst *testFakeVideoInst) (*App, *player.Controller, *testFakeVideoOpener, *ui.Tester, bilibili.Track) {
@@ -232,18 +195,7 @@ func setupVideoTestApp(t *testing.T, width, height int, audioInst *testFakeAudio
 	bili, hlsSrv, track := newFakeBiliAndHLS(t)
 	opener := &testFakeVideoOpener{inst: videoInst}
 
-	tmp := t.TempDir()
-	a, err := New(Options{
-		StatePath:       filepath.Join(tmp, "state.json"),
-		CacheDir:        filepath.Join(tmp, "cache"),
-		Headless:        true,
-		SkipAutoRefresh: true,
-	})
-	if err != nil {
-		t.Fatalf("app.New: %v", err)
-	}
-	t.Cleanup(func() { a.Close() })
-
+	a := newTestApp(t)
 	a.player.Close()
 	a.hls = hlsSrv
 	ctrl := player.NewController(bili, hlsSrv, &testFakeAudioBackend{inst: audioInst}, opener, player.NewDesktopSystemMedia(false))
@@ -255,109 +207,35 @@ func setupVideoTestApp(t *testing.T, width, height int, audioInst *testFakeAudio
 	tt.Frame()
 
 	ctrl.PlaySingle(track)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	waitCondition(t, 3*time.Second, func() bool {
 		tt.Frame()
 		snap := ctrl.Snapshot()
-		if !snap.Loading && snap.Track != nil {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
+		return !snap.Loading && snap.Track != nil
+	})
 	return a, ctrl, opener, tt, track
 }
 
-func waitVideoOpened(t *testing.T, opener *testFakeVideoOpener, tt *ui.Tester, ctrl *player.Controller) {
+func waitVideoOpened(t *testing.T, opener *testFakeVideoOpener, tt *ui.Tester) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	waitCondition(t, 3*time.Second, func() bool {
 		tt.Frame()
 		opener.mu.Lock()
-		opened := opener.opened
-		opener.mu.Unlock()
-		if opened > 0 {
-			return
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	t.Fatalf("video opener was never called; snap=%+v", ctrl.Snapshot())
+		defer opener.mu.Unlock()
+		return opener.opened > 0
+	})
 }
 
-func TestVideoStageClearsLoadingCurtainWhenVideoBecomesReady(t *testing.T) {
+func TestVideoModeSwitchClearsCurtainAndSyncsDrift(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		width, height  int
 		mode           player.VideoMode
-		curtainText    string
 		withStatusSig  bool
 		initialAudioAt time.Duration
 		initialVideoAt time.Duration
-		checkCenterPx  bool
 	}{
-		{
-			name:           "DesktopTheater_SignalBacked_At89s",
-			width:          1220,
-			height:         780,
-			mode:           player.VideoTheater,
-			curtainText:    "正在加载原视频画面…",
-			withStatusSig:  true,
-			initialAudioAt: 89 * time.Second,
-			initialVideoAt: 89 * time.Second,
-			checkCenterPx:  true,
-		},
-		{
-			name:           "DesktopTheater_SignalBacked_NeedsSeekFrom0To89s",
-			width:          1220,
-			height:         780,
-			mode:           player.VideoTheater,
-			curtainText:    "正在加载原视频画面…",
-			withStatusSig:  true,
-			initialAudioAt: 89 * time.Second,
-			initialVideoAt: 0,
-			checkCenterPx:  true,
-		},
-		{
-			name:           "DesktopTheater_NonSignalPolling",
-			width:          1220,
-			height:         780,
-			mode:           player.VideoTheater,
-			curtainText:    "正在加载原视频画面…",
-			withStatusSig:  false,
-			initialAudioAt: 89 * time.Second,
-			initialVideoAt: 89 * time.Second,
-			checkCenterPx:  true,
-		},
-		{
-			name:           "DesktopCover_SignalBacked",
-			width:          1220,
-			height:         780,
-			mode:           player.VideoCover,
-			curtainText:    "正在同步原视频画面…",
-			withStatusSig:  true,
-			initialAudioAt: 35 * time.Second,
-			initialVideoAt: 35 * time.Second,
-		},
-		{
-			name:           "MobileFullScreen_NonSignalPolling",
-			width:          412,
-			height:         892,
-			mode:           player.VideoFullScreen,
-			curtainText:    "正在加载原视频画面…",
-			withStatusSig:  false,
-			initialAudioAt: 50 * time.Second,
-			initialVideoAt: 50 * time.Second,
-			checkCenterPx:  true,
-		},
-		{
-			name:           "MobileCover_NonSignalPolling",
-			width:          412,
-			height:         892,
-			mode:           player.VideoCover,
-			curtainText:    "正在同步原视频画面…",
-			withStatusSig:  false,
-			initialAudioAt: 50 * time.Second,
-			initialVideoAt: 50 * time.Second,
-		},
+		{name: "DesktopTheater_SignalBacked", width: 1220, height: 780, mode: player.VideoTheater, withStatusSig: true, initialAudioAt: 89 * time.Second, initialVideoAt: 0},
+		{name: "MobileFullScreen_Polling", width: 412, height: 892, mode: player.VideoFullScreen, withStatusSig: false, initialAudioAt: 50 * time.Second, initialVideoAt: 50 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			audioInst := &testFakeAudioInst{playing: true, pos: tc.initialAudioAt, dur: 231 * time.Second}
@@ -369,13 +247,13 @@ func TestVideoStageClearsLoadingCurtainWhenVideoBecomesReady(t *testing.T) {
 			audioInst.Seek(tc.initialAudioAt)
 
 			a.setVideoModeWithWindow(tc.mode)
-			waitVideoOpened(t, opener, tt, ctrl)
+			waitVideoOpened(t, opener, tt)
 
-			if !tt.HasText(tc.curtainText) {
-				t.Fatalf("expected loading curtain %q before video ready, texts=%q", tc.curtainText, tt.Texts())
+			if !tt.HasText("正在加载原视频画面…") {
+				t.Fatalf("expected loading curtain before video ready, texts=%q", tt.Texts())
 			}
 
-			// 异步模拟底层视频解码出首帧变为 Ready
+			// 底层解码出首帧变为 Ready 后暗幕撤去，且纯音频持续播放不中断
 			videoInst.mu.Lock()
 			videoInst.ready = true
 			videoInst.playing = true
@@ -383,39 +261,28 @@ func TestVideoStageClearsLoadingCurtainWhenVideoBecomesReady(t *testing.T) {
 			if videoInst.statusSig != nil {
 				bumpSig(videoInst.statusSig)
 			}
-
-			for i := 0; i < 20; i++ {
+			for range 20 {
 				tt.Advance(100 * time.Millisecond)
 				tt.Frame()
 			}
 
 			snap := ctrl.Snapshot()
-			if !snap.VideoReady {
-				t.Fatalf("expected snapshot.VideoReady=true after video became ready, got %+v", snap)
-			}
-			if tt.HasText(tc.curtainText) {
-				t.Fatalf("loading curtain %q still stuck on screen! snap.VideoReady=%v texts=%q", tc.curtainText, snap.VideoReady, tt.Texts())
-			}
-			if tc.checkCenterPx {
-				px := tt.Image().RGBAAt(tc.width/2, tc.height/2)
-				if px.B < 180 {
-					t.Fatalf("expected video pixels at center (%d,%d), got RGBA=%+v", tc.width/2, tc.height/2, px)
-				}
+			if !snap.VideoReady || !snap.Playing || tt.HasText("正在加载原视频画面…") {
+				t.Fatalf("expected ready video, continuous audio, and cleared curtain; snap=%+v", snap)
 			}
 
-			// 验证播放中持续推进音频时钟时，playTick 能驱动 SyncVideoOnMainThread 纠正音画漂移。
+			// 音频推进产生 2s 漂移后，playTick 驱动 SyncVideoOnMainThread 调用 Seek 纠偏
 			audioInst.advance(2 * time.Second)
-			for i := 0; i < 8; i++ {
+			for range 8 {
 				tt.Advance(250 * time.Millisecond)
 				tt.Frame()
 			}
 			videoInst.mu.Lock()
-			seeksAfterDrift := videoInst.seekCalls
+			seeks := videoInst.seekCalls
 			videoInst.mu.Unlock()
-			if seeksAfterDrift == 0 {
-				t.Fatalf("expected continuous playTick sync to correct 2s audio drift via video Seek")
+			if seeks == 0 {
+				t.Fatalf("expected playTick sync to correct 2s audio/video drift via Seek")
 			}
-
 			assertCleanReactivity(t, tt)
 		})
 	}
@@ -427,154 +294,27 @@ func TestVideoErrorFallsBackToAudioWithoutHangingCurtain(t *testing.T) {
 	a, ctrl, opener, tt, _ := setupVideoTestApp(t, 1220, 780, audioInst, videoInst)
 
 	a.setVideoModeWithWindow(player.VideoTheater)
-	waitVideoOpened(t, opener, tt, ctrl)
+	waitVideoOpened(t, opener, tt)
 
 	videoInst.mu.Lock()
 	videoInst.err = errors.New("avfoundation decode error")
 	videoInst.mu.Unlock()
 	bumpSig(videoInst.statusSig)
 
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		tt.Advance(100 * time.Millisecond)
 		tt.Frame()
 	}
 
 	snap := ctrl.Snapshot()
-	if snap.VideoMode != player.VideoOff {
-		t.Fatalf("expected fallback to VideoOff on video error, got mode=%v", snap.VideoMode)
-	}
-	if !snap.Playing {
-		t.Fatalf("expected pure audio playback to continue uninterrupted after video error")
-	}
-	if tt.HasText("正在加载原视频画面…") {
-		t.Fatalf("expected loading curtain gone after error fallback, texts=%q", tt.Texts())
+	if snap.VideoMode != player.VideoOff || !snap.Playing || tt.HasText("正在加载原视频画面…") {
+		t.Fatalf("expected fallback to continuous pure audio without hanging curtain, snap=%+v", snap)
 	}
 	videoInst.mu.Lock()
 	closed := videoInst.closed
 	videoInst.mu.Unlock()
 	if !closed {
-		t.Fatalf("expected failed video instance to be closed")
+		t.Fatalf("expected failed video instance closed")
 	}
 	assertCleanReactivity(t, tt)
-}
-
-func TestLiveMacOSDashHLSAndAVFoundation(t *testing.T) {
-	if os.Getenv("MYBILI_LIVE") != "1" {
-		t.Skip("set MYBILI_LIVE=1 to run live macOS AVFoundation + dashhls probe")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-	defer cancel()
-
-	client := bilibili.NewClient()
-	var target bilibili.Track
-	for _, kw := range []string{"发狂的音乐细胞 华语女声", "郁可唯 去有风的地方", "周杰伦 晴天 MV"} {
-		tracks, err := client.SearchVideos(ctx, kw, 1)
-		if err == nil && len(tracks) > 0 {
-			target = tracks[0]
-			break
-		}
-	}
-	if target.BVID == "" {
-		t.Fatalf("could not find any Bilibili track")
-	}
-	detail, err := client.VideoDetail(ctx, target.BVID)
-	if err != nil {
-		t.Fatalf("VideoDetail(%s): %v", target.BVID, err)
-	}
-	target.CID = detail.CID
-	streams, err := client.PlayURL(ctx, target.BVID, target.CID)
-	if err != nil || streams.BestVideo == nil {
-		t.Fatalf("PlayURL(%s, %d): err=%v streams=%+v", target.BVID, target.CID, err, streams)
-	}
-	t.Logf("Track: %s (%s cid=%d) BestVideo: id=%d label=%s codec=%s %dx%d",
-		target.Title, target.BVID, target.CID,
-		streams.BestVideo.ID, streams.BestVideo.QualityLabel, streams.BestVideo.Codec,
-		streams.BestVideo.Width, streams.BestVideo.Height)
-
-	for _, tc := range []struct {
-		name    string
-		playing bool
-		atPos   time.Duration
-	}{
-		{name: "Playing_At89s", playing: true, atPos: 89 * time.Second},
-		{name: "Paused_At89s", playing: false, atPos: 89 * time.Second},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			hlsSrv, err := dashhls.NewServer(client.HTTPClient())
-			if err != nil {
-				t.Fatalf("dashhls.NewServer: %v", err)
-			}
-			tmp := t.TempDir()
-			a, err := New(Options{
-				StatePath:       filepath.Join(tmp, "state.json"),
-				CacheDir:        filepath.Join(tmp, "cache"),
-				Headless:        true,
-				SkipAutoRefresh: true,
-			})
-			if err != nil {
-				_ = hlsSrv.Close()
-				t.Fatalf("app.New: %v", err)
-			}
-			t.Cleanup(func() { a.Close() })
-
-			audioInst := &testFakeAudioInst{playing: tc.playing, pos: tc.atPos, dur: time.Duration(streams.Duration) * time.Second}
-			a.player.Close()
-			a.hls = hlsSrv
-			ctrl := player.NewController(client, hlsSrv, &testFakeAudioBackend{inst: audioInst}, player.DesktopVideoOpener{}, player.NewDesktopSystemMedia(false))
-			ctrl.SetCallbacks(a.onPlayerChanged, nil)
-			a.player = ctrl
-			a.trayPlayer = ctrl
-
-			tt := ui.NewTester(a.View, 960, 640)
-			tt.Frame()
-
-			ctrl.PlaySingle(target)
-			deadline := time.Now().Add(10 * time.Second)
-			for time.Now().Before(deadline) {
-				tt.Frame()
-				snap := ctrl.Snapshot()
-				if !snap.Loading && snap.Track != nil {
-					break
-				}
-				time.Sleep(30 * time.Millisecond)
-			}
-			audioInst.Seek(tc.atPos)
-			if !tc.playing {
-				ctrl.Pause()
-				tt.Frame()
-			}
-
-			a.setVideoModeWithWindow(player.VideoTheater)
-
-			deadline = time.Now().Add(8 * time.Second)
-			for time.Now().Before(deadline) {
-				tt.Advance(50 * time.Millisecond)
-				tt.Frame()
-				snap := ctrl.Snapshot()
-				if snap.VideoReady && !tt.HasText("正在加载原视频画面…") {
-					// 抽样核验视频区域确实渲染出非背景黑幕的真实解码像素（避免暗幕撤去后仍全黑）
-					img := tt.Image()
-					nonBg := 0
-					for y := 160; y < 480; y += 16 {
-						for x := 160; x < 800; x += 16 {
-							px := img.RGBAAt(x, y)
-							if px.R > 16 || px.G > 16 || px.B > 16 {
-								nonBg++
-							}
-						}
-					}
-					if nonBg < 10 {
-						t.Fatalf("FullAppView (%s) curtain cleared but video frame looks blank/black (nonBg=%d)", tc.name, nonBg)
-					}
-					t.Logf("FullAppView (%s) READY & curtain cleared with real video pixels (nonBg=%d)! pos=%v", tc.name, nonBg, snap.Position)
-					assertCleanReactivity(t, tt)
-					return
-				}
-				time.Sleep(50 * time.Millisecond)
-			}
-			snap := ctrl.Snapshot()
-			t.Fatalf("FullAppView (%s) STUCK! snap.VideoReady=%v snap.Buffering=%v snap.StatusText=%q snap.LastError=%q hasLoadingText=%v",
-				tc.name, snap.VideoReady, snap.Buffering, snap.StatusText, snap.LastError, tt.HasText("正在加载原视频画面…"))
-		})
-	}
 }

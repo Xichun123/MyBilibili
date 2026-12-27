@@ -295,7 +295,7 @@ jobs:
               manifests=(build/windows-*/update-*.json)
               ;;
             Linux)
-              files=(build/linux-*/*.tar.gz build/linux-*/*.deb build/linux-*/*.rpm build/linux-*/*.delta)
+              files=(build/linux-*/*.tar.gz build/linux-*/*.deb build/linux-*/*.rpm build/linux-*/*.AppImage build/linux-*/*.delta)
               manifests=(build/linux-*/update-*.json)
               ;;
             Android)

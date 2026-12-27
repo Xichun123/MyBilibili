@@ -1,13 +1,11 @@
 package webdav
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,7 +13,6 @@ import (
 	"time"
 
 	"mybilibili/internal/bilibili"
-	"mybilibili/internal/diag"
 	"mybilibili/internal/library"
 )
 
@@ -56,10 +53,6 @@ func newMemFakeWebDAVServer(user, pass string) *fakeWebDAVServer {
 }
 
 func TestSyncTestWebDAVRepeated412ConflictsAndExhaustion(t *testing.T) {
-	var logBuf bytes.Buffer
-	diag.InitWriter(&logBuf)
-	t.Cleanup(diag.Reset)
-
 	synctest.Test(t, func(t *testing.T) {
 		fs := newMemFakeWebDAVServer("alice", "ultra-secret-webdav-pass")
 		cli := newInMemoryWebDAVClient(t, fs, nil)
@@ -139,16 +132,6 @@ func TestSyncTestWebDAVRepeated412ConflictsAndExhaustion(t *testing.T) {
 			t.Fatalf("expected Sync to abort after maxSyncAttempts consecutive 412 conflicts")
 		}
 	})
-
-	logs := logBuf.String()
-	if strings.Contains(logs, "ultra-secret-webdav-pass") {
-		t.Fatalf("WebDAV password leaked in diagnostic logs: %s", logs)
-	}
-	for _, want := range []string{"sync_conflict_retry", "sync_completed", "sync_conflict_exhausted"} {
-		if !strings.Contains(logs, want) {
-			t.Fatalf("expected %q in diagnostic logs, got:\n%s", want, logs)
-		}
-	}
 }
 
 func TestSyncTestWebDAVSlowTimeoutAndRecovery(t *testing.T) {

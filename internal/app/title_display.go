@@ -228,10 +228,9 @@ func (a *App) OpenEditTrackMeta(tr bilibili.Track) {
 	a.editTrackModalOpen.Set(true)
 }
 
-// CloseEditTrackMeta 关闭单曲编辑弹窗并清理输入框焦点态。
+// CloseEditTrackMeta 关闭单曲编辑弹窗。
 func (a *App) CloseEditTrackMeta() {
 	a.editTrackModalOpen.Set(false)
-	a.textInputFocused.Set(false)
 }
 
 // SaveEditTrackMeta 保存单曲自定义展示歌名与歌手（均留空时等同恢复默认），不改写原始 B 站标题。
@@ -400,7 +399,7 @@ func (a *App) renderDesktopEditTrackMetaModal() {
 				style.Gap(4),
 			).Children(func() {
 				ui.Text("B 站原视频标题").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(pal.TextMuted))
-				ui.Text(meta.OriginalTitle).Style(style.FontSize(12.5), style.TextColor(pal.TextSecondary), style.MaxLines(3))
+				ui.Text(meta.OriginalTitle).Selectable().Style(style.FontSize(12.5), style.TextColor(pal.TextSecondary), style.MaxLines(3))
 				sub := ""
 				if meta.OriginalArtist != "" {
 					sub = "UP 主：" + meta.OriginalArtist
@@ -412,7 +411,7 @@ func (a *App) renderDesktopEditTrackMetaModal() {
 					sub += tr.BVID
 				}
 				if sub != "" {
-					ui.Text(sub).Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+					ui.Text(sub).Selectable().Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
 				}
 			})
 
@@ -457,9 +456,9 @@ func (a *App) renderDesktopEditTrackMetaModal() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
 				ui.Text("展示歌名").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(func() style.Color { return a.palette().TextSecondary }))
-				inp := a.bindTextInput(ui.TextInput(a.editTrackTitleInput).Placeholder("输入想显示的歌名（留空则恢复默认）").OnSubmit(func() {
+				inp := ui.TextInput(a.editTrackTitleInput).Placeholder("输入想显示的歌名（留空则恢复默认）").OnSubmit(func() {
 					a.SaveEditTrackMeta()
-				}))
+				})
 				inp.Key("editmeta-title-input").Label("展示歌名").AutoFocus().Style(style.Width(style.Fill))
 				inp.SetTextSelection(0, math.MaxInt)
 				a.editTrackTitleInputEl = inp
@@ -471,9 +470,9 @@ func (a *App) renderDesktopEditTrackMetaModal() {
 			})
 			ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
 				ui.Text("展示歌手").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(func() style.Color { return a.palette().TextSecondary }))
-				artInp := a.bindTextInput(ui.TextInput(a.editTrackArtistInput).Placeholder("输入歌手名（留空则沿用 UP 主）").OnSubmit(func() {
+				artInp := ui.TextInput(a.editTrackArtistInput).Placeholder("输入歌手名（留空则沿用 UP 主）").OnSubmit(func() {
 					a.SaveEditTrackMeta()
-				}))
+				})
 				artInp.Key("editmeta-artist-input").Label("展示歌手").Style(style.Width(style.Fill))
 			})
 		})
@@ -508,6 +507,7 @@ func (a *App) renderDesktopEditTrackMetaModal() {
 
 // renderMobileEditTrackMetaSheet 移动端单曲「编辑歌名与歌手」底部抽屉。
 func (a *App) renderMobileEditTrackMetaSheet() {
+	c := ui.Current()
 	a.renderMobileBottomSheet(
 		"mob-editmeta",
 		func() string { return "曲目信息与编辑" },
@@ -516,148 +516,169 @@ func (a *App) renderMobileEditTrackMetaSheet() {
 		a.mobilePalette,
 		func() { a.CloseEditTrackMeta() },
 		func() {
-			form := ui.Column().Key("mob-editmeta-form").Style(style.Width(style.Fill), style.Gap(12))
-			form.OnShortcut(0, ui.KeyEscape, func() { a.CloseEditTrackMeta() })
-			form.OnShortcut(0, ui.KeyBack, func() { a.CloseEditTrackMeta() })
-			form.Children(func() {
-				ui.Dynamic(func() {
-					a.titleMetaVer.Get()
-					trPtr := a.editTrackTarget.Get()
-					if trPtr == nil {
-						return
+			ui.ScrollView().Key("mob-editmeta-scroll").KeyboardDismiss().Style(
+				style.Width(style.Fill),
+				style.MaxHeight(func() style.Length {
+					h := c.Size().Get().Height
+					if h <= 0 {
+						h = 844
 					}
-					tr := *trPtr
-					mp := a.mobilePalette()
-					meta := a.resolveTrackDisplayRaw(tr)
+					return style.Px(max(float32(180), h*0.66-116))
+				}),
+			).Children(func() {
+				form := ui.Column().Key("mob-editmeta-form").Style(style.Width(style.Fill), style.Gap(12))
+				form.OnShortcut(0, ui.KeyEscape, func() {
+					c.Blur()
+					a.CloseEditTrackMeta()
+				})
+				form.OnShortcut(0, ui.KeyBack, func() {
+					c.Blur()
+					a.CloseEditTrackMeta()
+				})
+				form.Children(func() {
+					ui.Dynamic(func() {
+						a.titleMetaVer.Get()
+						trPtr := a.editTrackTarget.Get()
+						if trPtr == nil {
+							return
+						}
+						tr := *trPtr
+						mp := a.mobilePalette()
+						meta := a.resolveTrackDisplayRaw(tr)
 
-					ui.Column().Style(
-						style.Width(style.Fill),
-						style.Padding(12, 14),
-						style.Radius(12),
-						style.Background(mp.SurfaceRaised),
-						style.Gap(5),
-					).Children(func() {
-						ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
-							ui.Text("B 站原视频标题").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(mp.TextMuted))
-							ui.Box().Style(style.Padding(2, 7), style.Radius(6), style.Background(mp.AccentSoft)).Children(func() {
-								ui.Text(meta.Source.Label()).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(mp.Accent), style.NoWrap(true))
+						ui.Column().Style(
+							style.Width(style.Fill),
+							style.Padding(12, 14),
+							style.Radius(12),
+							style.Background(mp.SurfaceRaised),
+							style.Gap(5),
+						).Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
+								ui.Text("B 站原视频标题").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(mp.TextMuted))
+								ui.Box().Style(style.Padding(2, 7), style.Radius(6), style.Background(mp.AccentSoft)).Children(func() {
+									ui.Text(meta.Source.Label()).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(mp.Accent), style.NoWrap(true))
+								})
 							})
-						})
-						ui.Text(meta.OriginalTitle).Style(style.FontSize(13), style.TextColor(mp.Text), style.MaxLines(3))
-						sub := ""
-						if meta.OriginalArtist != "" {
-							sub = "UP 主：" + meta.OriginalArtist
-						}
-						if tr.BVID != "" {
-							if sub != "" {
-								sub += " · "
+							ui.Text(meta.OriginalTitle).Selectable().Style(style.FontSize(13), style.TextColor(mp.Text), style.MaxLines(3))
+							sub := ""
+							if meta.OriginalArtist != "" {
+								sub = "UP 主：" + meta.OriginalArtist
 							}
-							sub += tr.BVID
-						}
-						if sub != "" {
-							ui.Text(sub).Style(style.FontSize(11.5), style.TextColor(mp.TextMuted), style.SingleLine(true))
+							if tr.BVID != "" {
+								if sub != "" {
+									sub += " · "
+								}
+								sub += tr.BVID
+							}
+							if sub != "" {
+								ui.Text(sub).Selectable().Style(style.FontSize(11.5), style.TextColor(mp.TextMuted), style.SingleLine(true))
+							}
+						})
+
+						if sTitle, sArtist, sSrc, ok := a.matchedSongSuggestion(tr); ok {
+							label := fmt.Sprintf("采用%s歌名：%s", sSrc, sTitle)
+							if sArtist != "" {
+								label += " - " + sArtist
+							}
+							chip := ui.ButtonBase().Key("mob-editmeta-apply-match").FocusRing(false).Label(label).Style(
+								style.Width(style.Fill),
+								style.Padding(9, 12),
+								style.Radius(12),
+								style.Overflow(style.Clip),
+								style.Background(mp.AccentSoft),
+								style.Pressed(style.Background(mp.Accent.Alpha(0.22))),
+								style.Cursor(style.CursorPointer),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+							)
+							chip.Children(func() {
+								ui.Text(label).Style(
+									style.Width(style.Fill),
+									style.MinWidth(0),
+									style.FontSize(12.5),
+									style.FontWeight(600),
+									style.TextColor(mp.Accent),
+									style.TextAlign(style.Center),
+									style.MaxLines(2),
+								)
+							})
+							chip.OnClick(func() {
+								a.editTrackTitleInput.Set(sTitle)
+								if sArtist != "" {
+									a.editTrackArtistInput.Set(sArtist)
+								}
+							})
 						}
 					})
 
-					if sTitle, sArtist, sSrc, ok := a.matchedSongSuggestion(tr); ok {
-						label := fmt.Sprintf("采用%s歌名：%s", sSrc, sTitle)
-						if sArtist != "" {
-							label += " - " + sArtist
-						}
-						chip := ui.ButtonBase().Key("mob-editmeta-apply-match").FocusRing(false).Label(label).Style(
+					ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+						ui.Text("展示歌名").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(func() style.Color { return a.mobilePalette().TextSub }), style.Padding(0, 4))
+						ui.Row().Style(
 							style.Width(style.Fill),
-							style.Padding(9, 12),
+							style.Height(44),
+							style.Padding(0, 14),
 							style.Radius(12),
-							style.Overflow(style.Clip),
-							style.Background(mp.AccentSoft),
-							style.Pressed(style.Background(mp.Accent.Alpha(0.22))),
-							style.Cursor(style.CursorPointer),
+							style.Background(func() style.Color { return a.mobilePalette().SurfaceRaised }),
 							style.Align(style.Center),
-							style.Justify(style.Center),
-						)
-						chip.Children(func() {
-							ui.Text(label).Style(
-								style.Width(style.Fill),
+						).Children(func() {
+							inp := ui.TextInputBase(a.editTrackTitleInput).Placeholder("输入想显示的歌名…").OnSubmit(func() {
+								c.Blur()
+								a.SaveEditTrackMeta()
+							})
+							inp.Key("mob-editmeta-title-inp").Label("展示歌名").FocusRing(false).Style(
+								style.FontSize(14),
+								style.TextColor(func() style.Color { return a.mobilePalette().Text }),
+								style.Grow(1),
 								style.MinWidth(0),
-								style.FontSize(12.5),
-								style.FontWeight(600),
-								style.TextColor(mp.Accent),
-								style.TextAlign(style.Center),
-								style.MaxLines(2),
+							)
+							a.editTrackTitleInputEl = inp
+							ui.OnCleanup(func() {
+								if a.editTrackTitleInputEl == inp {
+									a.editTrackTitleInputEl = nil
+								}
+							})
+						})
+					})
+
+					ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+						ui.Text("展示歌手").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(func() style.Color { return a.mobilePalette().TextSub }), style.Padding(0, 4))
+						ui.Row().Style(
+							style.Width(style.Fill),
+							style.Height(44),
+							style.Padding(0, 14),
+							style.Radius(12),
+							style.Background(func() style.Color { return a.mobilePalette().SurfaceRaised }),
+							style.Align(style.Center),
+						).Children(func() {
+							artInp := ui.TextInputBase(a.editTrackArtistInput).Placeholder("输入歌手名（留空则沿用 UP 主）").OnSubmit(func() {
+								c.Blur()
+								a.SaveEditTrackMeta()
+							})
+							artInp.Key("mob-editmeta-artist-inp").Label("展示歌手").FocusRing(false).Style(
+								style.FontSize(14),
+								style.TextColor(func() style.Color { return a.mobilePalette().Text }),
+								style.Grow(1),
+								style.MinWidth(0),
 							)
 						})
-						chip.OnClick(func() {
-							a.editTrackTitleInput.Set(sTitle)
-							if sArtist != "" {
-								a.editTrackArtistInput.Set(sArtist)
-							}
-						})
-					}
-				})
-
-				ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
-					ui.Text("展示歌名").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(func() style.Color { return a.mobilePalette().TextSub }), style.Padding(0, 4))
-					ui.Row().Style(
-						style.Width(style.Fill),
-						style.Height(44),
-						style.Padding(0, 14),
-						style.Radius(12),
-						style.Background(func() style.Color { return a.mobilePalette().SurfaceRaised }),
-						style.Align(style.Center),
-					).Children(func() {
-						inp := a.bindTextInput(ui.TextInputBase(a.editTrackTitleInput).Placeholder("输入想显示的歌名…").OnSubmit(func() {
-							a.SaveEditTrackMeta()
-						}))
-						inp.Key("mob-editmeta-title-inp").Label("展示歌名").FocusRing(false).Style(
-							style.FontSize(14),
-							style.TextColor(func() style.Color { return a.mobilePalette().Text }),
-							style.Grow(1),
-							style.MinWidth(0),
-						)
-						a.editTrackTitleInputEl = inp
-						ui.OnCleanup(func() {
-							if a.editTrackTitleInputEl == inp {
-								a.editTrackTitleInputEl = nil
-							}
-						})
 					})
-				})
 
-				ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
-					ui.Text("展示歌手").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(func() style.Color { return a.mobilePalette().TextSub }), style.Padding(0, 4))
-					ui.Row().Style(
-						style.Width(style.Fill),
-						style.Height(44),
-						style.Padding(0, 14),
-						style.Radius(12),
-						style.Background(func() style.Color { return a.mobilePalette().SurfaceRaised }),
-						style.Align(style.Center),
-					).Children(func() {
-						artInp := a.bindTextInput(ui.TextInputBase(a.editTrackArtistInput).Placeholder("输入歌手名（留空则沿用 UP 主）").OnSubmit(func() {
-							a.SaveEditTrackMeta()
-						}))
-						artInp.Key("mob-editmeta-artist-inp").Label("展示歌手").FocusRing(false).Style(
-							style.FontSize(14),
-							style.TextColor(func() style.Color { return a.mobilePalette().Text }),
-							style.Grow(1),
-							style.MinWidth(0),
-						)
-					})
-				})
-
-				ui.Dynamic(func() {
-					a.titleMetaVer.Get()
-					mp := a.mobilePalette()
-					trPtr := a.editTrackTarget.Get()
-					hasOv := trPtr != nil && a.resolveTrackDisplayRaw(*trPtr).HasOverride
-					ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Padding(4, 0, 0, 0)).Children(func() {
-						if hasOv {
-							mobActionPill(nil, "恢复默认", mp.SurfaceRaised, mp.Text, 44).Key("mob-editmeta-reset").Style(style.Grow(1)).OnClick(func() {
-								a.ResetEditTrackMeta()
+					ui.Dynamic(func() {
+						a.titleMetaVer.Get()
+						mp := a.mobilePalette()
+						trPtr := a.editTrackTarget.Get()
+						hasOv := trPtr != nil && a.resolveTrackDisplayRaw(*trPtr).HasOverride
+						ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Padding(4, 0, 0, 0)).Children(func() {
+							if hasOv {
+								mobActionPill(nil, "恢复默认", mp.SurfaceRaised, mp.Text, 44).Key("mob-editmeta-reset").Style(style.Grow(1)).OnClick(func() {
+									c.Blur()
+									a.ResetEditTrackMeta()
+								})
+							}
+							mobActionPill(nil, "保存修改", mp.Accent, colorWhite, 44).Key("mob-editmeta-save").Style(style.Grow(1)).OnClick(func() {
+								c.Blur()
+								a.SaveEditTrackMeta()
 							})
-						}
-						mobActionPill(nil, "保存修改", mp.Accent, colorWhite, 44).Key("mob-editmeta-save").Style(style.Grow(1)).OnClick(func() {
-							a.SaveEditTrackMeta()
 						})
 					})
 				})

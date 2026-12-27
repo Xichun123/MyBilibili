@@ -21,6 +21,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
+
 	"mybilibili/internal/apkdelta"
 	"mybilibili/internal/updater"
 )
@@ -325,7 +327,7 @@ func discoverLocalPrevAPKs(dir, currentVer, target string, maxDeltas int) ([]pre
 			continue
 		}
 		ver := updater.NormalizeVersion(m[1])
-		if ver == "" || updater.CompareVersions(ver, currentVer) >= 0 {
+		if ver == "" || mygo.CompareUpdateVersions(ver, currentVer) >= 0 {
 			continue
 		}
 		if _, dup := seen[ver]; dup {
@@ -338,7 +340,7 @@ func discoverLocalPrevAPKs(dir, currentVer, target string, maxDeltas int) ([]pre
 		})
 	}
 	sort.Slice(found, func(i, j int) bool {
-		return updater.CompareVersions(found[i].version, found[j].version) > 0
+		return mygo.CompareUpdateVersions(found[i].version, found[j].version) > 0
 	})
 	if len(found) > maxDeltas {
 		found = found[:maxDeltas]
@@ -383,7 +385,7 @@ func fetchGitHubPrevAPKs(ctx context.Context, repo, currentVer, target string, m
 			continue
 		}
 		ver := updater.NormalizeVersion(r.TagName)
-		if ver == "" || updater.CompareVersions(ver, currentVer) >= 0 {
+		if ver == "" || mygo.CompareUpdateVersions(ver, currentVer) >= 0 {
 			continue
 		}
 		for _, a := range r.Assets {
@@ -404,7 +406,7 @@ func fetchGitHubPrevAPKs(ctx context.Context, repo, currentVer, target string, m
 		}
 	}
 	sort.Slice(cands, func(i, j int) bool {
-		return updater.CompareVersions(cands[i].ver, cands[j].ver) > 0
+		return mygo.CompareUpdateVersions(cands[i].ver, cands[j].ver) > 0
 	})
 	if len(cands) > maxDeltas {
 		cands = cands[:maxDeltas]

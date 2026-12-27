@@ -2,7 +2,7 @@
 
 ## 当前任务
 
-已完成「智能精简 B 站视频标题、跨平台导入原歌名保留与单曲手动编辑」全端能力及真实 B 站数据边界打磨（同步修复 768px 窄桌面窗底部播放条右侧按钮裁切、移动端编辑抽屉网易云长建议按钮防溢出与歌词跨歌错配问题），已通过全量竞态单测、四端构建、macOS 真窗口 E2E、Redmi K20 Pro 真机 E2E 及独立视觉复核。
+已完成 MyGo 框架升级与全栈新特性迁移（含零兼容性代码全面清理、桌面/移动 UI 体验升级、Linux 自更新 AppImage 与无 WebKitGTK 打包、Android 接收分享与导航栏配置、后端模型 `Equal` 零重建与桌面原生采样率切换，并同步修复 3 项审计缺陷），随后完成了全仓 Go 测试与 E2E 脚本精简（Go 测试由 59 个文件 / 17,255 LOC 精简至 45 个 / 9,009 LOC，降幅 47.8%，保留核心业务逻辑、性能预算、当前生效框架绕行护栏与 `MYBILI_LIVE=1` 实网集成测试；E2E 脚本 `e2e/tests/app.e2e.ts` 338→255 行、`e2e/tests/android.e2e.ts` 275→249 行并补充 `snap()` 非巡检早退），已通过全量静态检查、竞态单测（`go test -race -count=1 ./...` 约 10.2s 全通过）、性能预算与无头多视口双主题视觉复核、macOS 真窗口 E2E（`npm run test:mac`，2/2，13.47s），以及 macOS / Windows / Linux 构建与打包验收（本地主机未安装 Android SDK，Android APK 打包与 Android 真机 E2E 待 SDK 环境或 CI 完成）。
 
 ## 下一步与阻塞
 
@@ -29,16 +29,16 @@
 ### 线上基础设施与发版链路
 - **产品官网与邀请落地页**：源码在 `site/`（纯静态 HTML/CSS/JS），部署于 DMIT Caddy（`/var/www/mybilibili.ixichun.com`），绑定 `https://mybilibili.ixichun.com`（Cloudflare 双栈直连）；Caddy 同源反代 `/api/latest.json` 至 R2 镜像实现自动更新下载列表，并重写 `/join/*` 为「一起听」邀请落地页。
 - **「一起听」房间中继**：源码在 `cmd/roomserver` 与 `internal/roomserver`（纯内存、带连接/房间/IP 限流）。线上跑在 RackNerd（`mybilibili-room.service`，`127.0.0.1:8090`），经 WireGuard 由 DMIT Caddy 反代至 `https://comusic.ixichun.com`（Cloudflare 双栈直连）；客户端固定直连该官方节点，开箱即用。
-- **国内更新镜像**：Cloudflare R2（`mybilibili-releases`）绑定 `https://dl.feralnext.com/mybilibili/`，由 `cmd/r2sync` 在发版时同步并保留近 5 个版本。`internal/updater` 优先直连镜像并自动回退 GitHub（桌面与 Android 均强验 `mygo.json` 内嵌 Ed25519 公钥；远端暂无 Android 清单时自动降级常规 Release 检查）。
-- **多端发版**：GitHub Actions 产出 macOS（含签名更新清单与增量包）、Windows（`-tags=mygo_nowebview`）、Linux 与正式签名 Android arm64 APK/AAB（同步由 `cmd/apkdelta` 生成近 3 个版本的 `.delta` 增量补丁与签名 `update-android-arm64.json`）。
+- **国内更新镜像**：Cloudflare R2（`mybilibili-releases`）绑定 `https://dl.feralnext.com/mybilibili/`，由 `cmd/r2sync` 在发版时同步并保留近 5 个版本（同步重写更新清单中的 `url`、`appImage.url` 与 `deltas[].url` 至 R2 镜像）。`internal/updater` 优先直连镜像并自动回退 GitHub（桌面与 Android 均强验 `mygo.json` 内嵌 Ed25519 公钥；远端暂无 Android 清单时自动降级常规 Release 检查）。
+- **多端发版**：GitHub Actions 产出 macOS（含签名更新清单与增量包）、Windows（`-tags=mygo_nowebview`）、Linux（`.deb` / `.rpm` / 纯 Go 自更新 `.AppImage` / `.tar.gz`，且 `linux.webview: false` 去除未使用的 WebKitGTK 依赖）与正式签名 Android arm64 APK/AAB（同步由 `cmd/apkdelta` 生成近 3 个版本的 `.delta` 增量补丁与签名 `update-android-arm64.json`）。
 
 ### 易重蹈的高成本工程约束
-- **Android 滚动性能红线**：禁止在移动端滚动卡片、封面、缩略图、迷你播放条与头像外层包裹 `style.Overflow(style.Clip)` + `style.Radius(...)`（越界拉伸缩放矩阵下会触发每帧 CPU 裁剪蒙版掉至 5–7 FPS）；禁止叠加多层全屏底色或给滚动卡片加高斯 `BoxShadow`，封面圆角一律透传至图片原生着色器（`renderFadeCoverWithPlaceholder` / `renderFixedCover`）。长列表分页必须用 `ui.DynamicOn` + `ui.For` 增量追加，配合临近底部自动预取（`TrackScroll`）与加载中骨架卡片缓冲高度（规避 MyGo `touch.go` 底部 `overscrollStretch` 回弹期续滑锁死）；固定 URL 列表封面走终态锁定 `renderFixedCover` 脱离全局 `coverVer` 广播，缩略图拉取走 4 并发 `coverSem` 与 40ms 合并刷新，柔焦背景 `blurCoverBackdrop` 仅在全屏播放页按需后台计算。
+- **Android 滚动性能红线**：尽管 MyGo `v1.0.0-beta.16` 通过 `paintStretchLayer` GPU 缓存缓解了越界拉伸期的圆角裁剪掉帧，仍坚持移动端滚动卡片、封面、缩略图、迷你播放条与头像零额外裁剪与零过绘红线——封面圆角一律透传至图片原生着色器（`renderFadeCoverWithPlaceholder` / `renderFixedCover`），禁止叠加多层全屏底色或给滚动卡片加高斯 `BoxShadow`。长列表分页必须用 `ui.DynamicOn` + `ui.For` 增量追加，配合临近底部自动预取（`TrackScroll`）与加载中骨架卡片缓冲高度（规避 MyGo `touch.go` 底部 `overscrollStretch` 回弹期续滑锁死）；固定 URL 列表封面走终态锁定 `renderFixedCover` 脱离全局 `coverVer` 广播，缩略图拉取走 4 并发 `coverSem` 与 40ms 合并刷新，柔焦背景 `blurCoverBackdrop` 仅在全屏播放页按需后台计算。
 - **MyGo 框架实测避坑**：
-  - 移动端 `ScrollView` 不可直接挂 `PullToRefresh`（会跳过 `0.25x` 越界阻尼），发现页须保留外层自定义 `DragAxis(Vertical)` 下拉容器。
-  - `mobile.Switch` 不会触发 `OnChange`，移动端持久化开关一律使用 `mobSwitch` 接管 `OnClick`。
-  - macOS 状态栏浮层（`internal/app/ui_tray.go`）保持 `Popover: false`（防止唤起后台主窗）并用 `SetThemes` 托管深浅外观，禁止在 `ui.Effect` 内读写 `c.Theme()`；退出清理放 `OnQuit`，悬浮歌词窗经 `SetQuitting` 放行关闭。
-  - 无修饰键全局快捷键（`Space`/`[`/`]`/`M`/`L`）经 `bindTextInput` 在输入聚焦时卸载；Android `Back`/`Escape` 按 `canHandleEscapeOrBack` 动态挂载以支持首页 2 秒二次返回退出到桌面。
+  - 移动端 `ScrollView` 不可直接挂 `PullToRefresh`（beta.16 仍会在底部越界时跳过 `0.25x` 阻尼），发现页须保留外层自定义 `DragAxis(Vertical)` 下拉容器。
+  - `mobile.Switch` 仍不会触发 `OnChange`，移动端持久化开关一律使用 `mobSwitch` 接管 `OnClick`。
+  - 状态栏托盘（`internal/app/ui_tray.go`）：macOS 保持 `Popover: false`（防止唤起后台主窗）、`SetMenu(nil)` + `OnRightClick`/`PopUpMenu`（避免常驻菜单吞掉左键迷你播控）与 `SetThemes` 托管深浅外观，禁止在 `ui.Effect` 内读写 `c.Theme()`；Windows 与 Linux 使用 `Tray.OnMenuWillOpen` + 稳定 `MenuItem.ID` 按需重建菜单（Linux 刻意不绑 `OnClick` 以保持 GNOME 单击立即弹菜单）。主窗与悬浮歌词窗关闭/退出统一由 `CloseEvent.Quitting` 区分，退出清理统一放 `OnQuit`。
+  - 无修饰键全局快捷键（`Space`/`[`/`]`/`M`/`L`）统一依赖 MyGo 内置 `leavesToText` 与 `c.FocusTakesText()` 隔离输入焦点；Android `Back`/`Escape` 保留按 `canHandleEscapeOrBack` 动态挂载以支持首页 2 秒二次返回退出到桌面。
   - 全仓 HTTP / WebSocket 客户端统一继承 `mygo/netproxy.Transport()`（需定制连接池参数时先 `.Clone()` 避免竞态）。
 - **媒体与同步关键约束**：
   - 音画零中断依赖「纯音频常驻主时钟 + 静音视频画轨自动对齐」；桌面端解码器隔离在 `!android` 标签，Android 包体不链接 `tphakala/go-aac`。
@@ -47,7 +47,19 @@
 
 ## 进展与验证
 
-### 活跃工作线：智能精简 B 站视频标题与单曲信息编辑（已实现并通过双端真机 E2E 与实拍视觉验收）
+### 活跃工作线：MyGo `v1.0.0-beta.16` 升级与全栈特性迁移（已通过静态、竞态、桌面/Linux 构建、无头视觉与 macOS 真窗口 E2E 验收）
+- **实现模块**：
+  - 升级、发版与更新链路：`go.mod`/`go.sum`（升级至 `github.com/egoist/mygo v1.0.0-beta.16`，迁移测试 `Tester.Access` 至 `AccessAll`/`AccessByRole`）、`mygo.json`（启用 Android `disableNavigationBarContrast: true` 与 `receiveSharedText: true`、Linux `formats: ["deb", "rpm", "appimage"]` 与 `webview: false`）、`.github/workflows/release.yml`（上传 `.AppImage`）、`cmd/r2sync`（镜像重写 `appImage.url`）、`internal/updater` / `cmd/apkdelta` / `cmd/r2sync`（直接调用 `mygo.CompareUpdateVersions` 并删除冗余包装与自研 semver 解析，补全 Linux `.AppImage` 附件匹配）。
+  - 后端媒体与模型响应式：`internal/{comments,plimport,bilibili,library,lyrics,player}` 为非可比 / 含 `time.Time` 模型实现完整 `Equal` 方法供 `ui.For`/`ui.List`/`ui.Store` 零重建比对；`internal/player/backend_desktop.go` 启用 `audio.Player.SetPrimary(true)` 按曲目原生采样率切换输出、修复 `OpenFile` 文件句柄所有权并接入 `audio.Player.Err()` 诊断；删除 `internal/bilibili` 3 处历史冗余包装函数。
+  - 桌面端与移动端 UI：`main.go`、`internal/app/{app,theme,ui_main,ui_pages,ui_nowplaying,ui_tray,ui_desk,ui_context_menu,ui_mobile,ui_comments,ui_room,ui_import,ui_update,title_display}.go` 全面迁至 `CloseEvent.Quitting`（移除手写退出状态与冗余退出钩子）、接入 `App.OnOpenShare` 冷热启动分享接收（兼容 B 站标题+短链混合文本）与 `Window.Share`/`mygo.Share` 系统分享（桌面右键、移动曲目抽屉、双端一起听邀请，Linux 回退剪贴板）、全局快捷键改用 `c.FocusTakesText()`（移除手动输入焦点绑定与快捷键卸载逻辑）、桌面弹出层启用 `Placement.SwallowOutside`、Windows/Linux 托盘改用 `Tray.OnMenuWillOpen` + 稳定 `MenuItem.ID`（Linux 不绑 `OnClick` 保持 GNOME 单击立即弹菜单）、移动端滚动区接入 `.KeyboardDismiss()` 与 `c.Blur()`、紧凑按钮补齐 `style.HitSlop`、只读正文/评论/标题/房号启用 `.Selectable()`、纯 ASCII 按键帽与徽章启用 `TextBoxTrim`/`TextBoxEdge`，并修复 `hasMobileSheetOpen` 漏判 `editTrackModalOpen`、移动更新开关在 `ui.Dynamic` 内新建信号以及 `ui_import_test` 异步帧竞态 3 项问题。
+- **已完成验证**：
+  - 静态、原生、竞态与防抖测试：`go tool mygo vet .`（0 问题）、`go vet ./...`（0 问题）、`go tool mygo native check internal/androidmedia`（通过）、`go test -race -count=1 ./...`（19 个测试包全通过，约 10.2s）、歌单导入核心流程测试（`TestPlaylistImportMatchSwapAndSaveFlow`）、性能预算测试（`TestPerfBudgetTrackListQueueAndTheme`、`TestPerfBudgetLyricsSelectorO1`、`TestMobileSearchPlaylistLoadMoreIncrementalAndScroll`）均 0 节点重建通过，全仓零兼容性残留且 E2E 选择器零回归。
+  - 测试套件精简：将全仓 `*_test.go` 由 59 个文件 / 17,255 LOC 清理至 45 个文件 / 9,009 LOC（-14 文件、-8,246 LOC、-47.8%），移除机械 `Equal` 样板、框架自身行为测试、截图导出/像素坐标微管理及重复回归测试，保留核心算法/协议/同步/安全不变量、响应式性能预算、现存框架缺陷护栏与全部 `MYBILI_LIVE=1` 实网集成测试；同步精简 E2E 脚本（`e2e/tests/app.e2e.ts` 338→255 行、`e2e/tests/android.e2e.ts` 275→249 行，并为 `android.e2e.ts` 的 `snap()` 增加非巡检早退），复跑 `mygo vet`、`go vet ./...`、`mygo native check` 与 `go test -race -count=1 ./...` 均全通过。
+  - 构建、打包与视觉复核：macOS 打包（`.app`/`.dmg`）+ `MYBILI_SMOKE_EXIT=1` 冒烟通过，Windows（`-tags=mygo_nowebview`）交叉编译通过，Linux（`mygo build -platform linux/amd64` 产出 `.deb`/`.rpm`/`.AppImage`/`.tar.gz`/`install.sh`，已核验去除 WebKitGTK 依赖）通过；14 张桌面/移动深浅双主题渲染截图经独立只读视觉复核零缺陷。
+  - macOS 真窗口 E2E 验收：`npm run test:mac`（2/2，13.47s）全通过，覆盖发现、多 P 歌单、搜索、队列、导入换源、深浅设置回顶、B 站播放、浮层、全屏播控与编辑、MV 剧场及一起听实网建退房。
+  - 未验项：当前主机未安装 Android SDK，本地未执行 `mygo build -platform android/arm64` APK 打包与 Android 真机 E2E（`npm run test:android`）测试（已通过 `mygo native check internal/androidmedia`、`mygo.json` 校验与框架清单生成逻辑核验，待在含 Android SDK 环境或 CI 中复验）。
+
+### 已完成工作线：智能精简 B 站视频标题与单曲信息编辑（已实现并通过双端真机 E2E 与实拍视觉验收）
 - **实现模块**：
   - 标题解析、歌词防错配与持久化：`internal/lyrics/display_title.go`（`ParseDisplayTitle`/`ParseTrackDisplayTitle` 保守提炼引擎，含版本标记保留、电影/专辑伪书名号排除、防中文 `A - B` 歌手歌名错位倒置，以及真实 B 站噪声清洗：画质前缀、`4K60帧`/分 P 括号、重复乐队名/演唱会短语、宣发尾缀、歌手后引号金句尾缀与去噪后孤立标点折叠）、`internal/lyrics/lyrics.go`（`CleanTitle` 复用高置信精简结果 + `TitlesPlausiblyMatch` 拦截跨歌名错配网易云歌词与改名建议）、`internal/library/store.go` 与 `sync.go`（`SmartTitleClean` 开关与 `TrackMetaOverrides` 单曲覆盖及 LWW WebDAV 同步，带单 P 裸 BVID/CID 双向 O(1) 索引）。
   - 播放器与全端界面：`internal/player/controller.go`（`SetTrackDisplayResolver`/`RefreshSystemMedia` 系统锁屏与蓝牙车机同步）、`internal/app/title_display.go`（四级解析、专用 `titleMetaVer` 信号零额外唤醒、桌面编辑弹窗与移动编辑抽屉及两行换行网易云建议按钮）、`internal/app/ui_import.go`（导入歌单批量保留原歌名/歌手）、`ui_main.go`/`ui_pages.go`/`ui_mobile.go`/`ui_nowplaying.go`/`ui_context_menu.go`/`ui_tray.go`/`ui_desk.go`/`ui_room.go`（全端接入、双端设置开关、全屏播放页全宽左对齐两行原视频溯源与窄窗 768px 底栏防裁切适配）。

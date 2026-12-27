@@ -2,6 +2,7 @@ package comments
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -61,6 +62,30 @@ type Comment struct {
 	Timestamps     []TimestampRef
 }
 
+// Equal 比较两条评论的全部展示与身份字段（含引用评论值比较、预览回复与时间戳切片），
+// 供 MyGo ui.For / ui.List / ui.Store 直接判等并避免反射开销或无效行重建。
+func (c Comment) Equal(o Comment) bool {
+	if c.ID != o.ID ||
+		c.Source != o.Source ||
+		c.Author != o.Author ||
+		c.AvatarURL != o.AvatarURL ||
+		c.Content != o.Content ||
+		c.RawContent != o.RawContent ||
+		c.TimeStr != o.TimeStr ||
+		c.Timestamp != o.Timestamp ||
+		c.LikedCount != o.LikedCount ||
+		c.IPLocation != o.IPLocation ||
+		c.Pinned != o.Pinned ||
+		c.ReplyCount != o.ReplyCount {
+		return false
+	}
+	if (c.BeReplied == nil) != (o.BeReplied == nil) || (c.BeReplied != nil && *c.BeReplied != *o.BeReplied) {
+		return false
+	}
+	return slices.Equal(c.Timestamps, o.Timestamps) &&
+		slices.EqualFunc(c.PreviewReplies, o.PreviewReplies, Comment.Equal)
+}
+
 // Page 表示一页评论数据及游标分页信息。
 type Page struct {
 	Source       Source
@@ -74,6 +99,19 @@ type Page struct {
 	Comments     []Comment
 }
 
+// Equal 比较两页评论数据的全部字段与评论列表。
+func (p Page) Equal(o Page) bool {
+	return p.Source == o.Source &&
+		p.Sort == o.Sort &&
+		p.ResourceID == o.ResourceID &&
+		p.TotalCount == o.TotalCount &&
+		p.HasMore == o.HasMore &&
+		p.NextCursor == o.NextCursor &&
+		p.NextPage == o.NextPage &&
+		p.GuestLimited == o.GuestLimited &&
+		slices.EqualFunc(p.Comments, o.Comments, Comment.Equal)
+}
+
 // FloorPage 表示某条主评论下的楼中楼回复页。
 type FloorPage struct {
 	Source     Source
@@ -84,6 +122,22 @@ type FloorPage struct {
 	NextPage   int
 	Owner      *Comment
 	Replies    []Comment
+}
+
+// Equal 比较两页楼中楼回复数据的全部字段。
+func (f FloorPage) Equal(o FloorPage) bool {
+	if f.Source != o.Source ||
+		f.ParentID != o.ParentID ||
+		f.TotalCount != o.TotalCount ||
+		f.HasMore != o.HasMore ||
+		f.NextCursor != o.NextCursor ||
+		f.NextPage != o.NextPage {
+		return false
+	}
+	if (f.Owner == nil) != (o.Owner == nil) || (f.Owner != nil && !f.Owner.Equal(*o.Owner)) {
+		return false
+	}
+	return slices.EqualFunc(f.Replies, o.Replies, Comment.Equal)
 }
 
 type cacheEntry struct {

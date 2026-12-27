@@ -32,6 +32,85 @@ func embeddedAppVersion() string {
 	return ""
 }
 
+func handleMainWindowClose(e *mygo.CloseEvent, hide func()) {
+	if e == nil || e.Quitting {
+		return
+	}
+	e.PreventDefault()
+	if hide != nil {
+		hide()
+	}
+}
+
+type incomingDispatcher struct {
+	mu            sync.Mutex
+	ready         bool
+	pendingLinks  []string
+	pendingShares []mygo.IncomingShare
+	onShowMain    func()
+	onDeepLink    func(string) bool
+	onShare       func(mygo.IncomingShare) bool
+}
+
+func (d *incomingDispatcher) dispatchURL(rawURL string) {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return
+	}
+	d.mu.Lock()
+	if !d.ready {
+		d.pendingLinks = append(d.pendingLinks, rawURL)
+		d.mu.Unlock()
+		return
+	}
+	d.mu.Unlock()
+	if d.onShowMain != nil {
+		d.onShowMain()
+	}
+	if d.onDeepLink != nil {
+		d.onDeepLink(rawURL)
+	}
+}
+
+func (d *incomingDispatcher) dispatchShare(s mygo.IncomingShare) {
+	if strings.TrimSpace(s.URL) == "" && strings.TrimSpace(s.Text) == "" {
+		return
+	}
+	d.mu.Lock()
+	if !d.ready {
+		d.pendingShares = append(d.pendingShares, s)
+		d.mu.Unlock()
+		return
+	}
+	d.mu.Unlock()
+	if d.onShowMain != nil {
+		d.onShowMain()
+	}
+	if d.onShare != nil {
+		d.onShare(s)
+	}
+}
+
+func (d *incomingDispatcher) markReadyAndFlush() {
+	d.mu.Lock()
+	d.ready = true
+	links := d.pendingLinks
+	d.pendingLinks = nil
+	shares := d.pendingShares
+	d.pendingShares = nil
+	d.mu.Unlock()
+	for _, u := range links {
+		if d.onDeepLink != nil {
+			d.onDeepLink(u)
+		}
+	}
+	for _, s := range shares {
+		if d.onShare != nil {
+			d.onShare(s)
+		}
+	}
+}
+
 func main() {
 	isMobile := runtime.GOOS == "android" || runtime.GOOS == "ios"
 	smokeExit := os.Getenv("MYBILI_SMOKE_EXIT") == "1"
@@ -56,13 +135,7 @@ func main() {
 	}
 	defer application.Close()
 
-	var (
-		mainWin      *mygo.Window
-		quitting     bool
-		deepLinkMu   sync.Mutex
-		windowReady  bool
-		pendingLinks []string
-	)
+	var mainWin *mygo.Window
 
 	showMainWindow := func() {
 		if mainWin == nil {
@@ -75,38 +148,19 @@ func main() {
 		mainWin.Focus()
 	}
 
-	dispatchDeepLink := func(rawURL string) {
-		rawURL = strings.TrimSpace(rawURL)
-		if rawURL == "" {
-			return
-		}
-		deepLinkMu.Lock()
-		ready := windowReady
-		if !ready {
-			pendingLinks = append(pendingLinks, rawURL)
-			deepLinkMu.Unlock()
-			return
-		}
-		deepLinkMu.Unlock()
-		if !isMobile {
-			showMainWindow()
-		}
-		application.HandleDeepLink(rawURL)
+	incoming := &incomingDispatcher{
+		onDeepLink: application.HandleDeepLink,
+		onShare:    application.HandleIncomingShare,
 	}
-
-	flushPendingLinks := func() {
-		deepLinkMu.Lock()
-		windowReady = true
-		queued := pendingLinks
-		pendingLinks = nil
-		deepLinkMu.Unlock()
-		for _, u := range queued {
-			application.HandleDeepLink(u)
-		}
+	if !isMobile {
+		incoming.onShowMain = showMainWindow
 	}
 
 	mygo.App.OnOpenURL(func(rawURL string) {
-		dispatchDeepLink(rawURL)
+		incoming.dispatchURL(rawURL)
+	})
+	mygo.App.OnOpenShare(func(share mygo.IncomingShare) {
+		incoming.dispatchShare(share)
 	})
 	if !isMobile && !smokeExit {
 		if err := mygo.App.RegisterURLScheme("mybilibili"); err != nil {
@@ -115,14 +169,6 @@ func main() {
 		}
 	}
 
-	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
-		quitting = true
-		application.SetQuitting(true)
-	})
-	mygo.App.OnQuitCanceled(func() {
-		quitting = false
-		application.SetQuitting(false)
-	})
 	mygo.App.OnQuit(func() {
 		application.Close()
 	})
@@ -131,15 +177,11 @@ func main() {
 			showMainWindow()
 			for _, arg := range args {
 				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(arg)), "mybilibili://") {
-					dispatchDeepLink(arg)
+					incoming.dispatchURL(arg)
 				}
 			}
 		})
-		mygo.App.OnWindowAllClosed(func() {
-			if quitting {
-				mygo.App.Quit()
-			}
-		})
+		mygo.App.OnWindowAllClosed(func() {})
 	}
 
 	mygo.App.WhenReady(func() {
@@ -149,7 +191,7 @@ func main() {
 				Content: ui.View(application.View),
 			})
 			application.AttachWindow(mainWin)
-			flushPendingLinks()
+			incoming.markReadyAndFlush()
 			mygo.Power.OnSuspend(func() {
 				application.HandleSuspend()
 			})
@@ -175,15 +217,11 @@ func main() {
 			Content:       ui.View(application.View),
 		})
 		application.AttachWindow(mainWin)
-		flushPendingLinks()
+		incoming.markReadyAndFlush()
 
-		// 关闭窗口时隐藏到系统托盘继续听歌，仅在用户主动退出应用时结束进程。
+		// 关闭窗口时隐藏到系统托盘继续听歌，仅在应用退出或系统注销时放行销毁。
 		mainWin.OnClose(func(e *mygo.CloseEvent) {
-			if quitting {
-				return
-			}
-			e.PreventDefault()
-			mainWin.Hide()
+			handleMainWindowClose(e, mainWin.Hide)
 		})
 
 		mygo.App.OnActivate(func(_ bool) {
@@ -203,7 +241,6 @@ func main() {
 				}
 			},
 			Quit: func() {
-				quitting = true
 				mygo.App.Quit()
 			},
 		}); err != nil {
@@ -213,7 +250,6 @@ func main() {
 
 		// 方便自动化实机冒烟验证：设置 MYBILI_SMOKE_EXIT=1 时渲染首帧后干净退出。
 		if smokeExit {
-			quitting = true
 			mygo.App.Quit()
 		}
 	})

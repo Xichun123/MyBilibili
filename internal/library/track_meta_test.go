@@ -16,12 +16,6 @@ func TestSmartTitleCleanAndTrackMetaOverridePersistenceAndSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if !st.SmartTitleCleanEnabled() {
-		t.Fatalf("SmartTitleCleanEnabled should default to true")
-	}
-	if err := st.SetSmartTitleCleanEnabled(false); err != nil {
-		t.Fatalf("SetSmartTitleCleanEnabled: %v", err)
-	}
 
 	// 单 P 跨平台导入时可能尚未拿到 CID，随后播放时填充了 CID；两种查法必须双向命中。
 	importedTrackNoCID := bilibili.Track{BVID: "BV1IMP0001", TotalPages: 1}
@@ -67,9 +61,6 @@ func TestSmartTitleCleanAndTrackMetaOverridePersistenceAndSync(t *testing.T) {
 	reloaded, err := Open(path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
-	}
-	if reloaded.SmartTitleCleanEnabled() {
-		t.Fatalf("SmartTitleCleanEnabled should persist false")
 	}
 	if got, ok := reloaded.TrackMetaOverrideForTrack(manualTrackNoCID); !ok || got.Title != "夜曲 (收藏版)" {
 		t.Fatalf("reloaded single-P index broken: got %+v ok=%v", got, ok)

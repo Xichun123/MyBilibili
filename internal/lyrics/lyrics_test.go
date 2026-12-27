@@ -49,6 +49,22 @@ func TestPickBestNetEaseLyricCandidateRejectsUnrelatedSong(t *testing.T) {
 	}
 }
 
+func TestPickConfidentNetEaseCandidate(t *testing.T) {
+	cands := []Candidate{
+		{ID: "1", Title: "晴天 (DJ版)", Artist: "某DJ", Duration: 190},
+		{ID: "186016", Title: "晴天", Artist: "周杰伦", Duration: 269},
+	}
+	if got, ok := pickConfidentNetEaseCandidate(cands, "晴天", "周杰伦", 270); !ok || got.ID != "186016" {
+		t.Fatalf("expected exact song 186016, got (%+v, %v)", got, ok)
+	}
+	if _, ok := pickConfidentNetEaseCandidate([]Candidate{{ID: "999", Title: "毫不相干的歌曲", Artist: "某歌手", Duration: 240}}, "程序员深夜写代码白噪音", "某UP主", 3600); ok {
+		t.Fatalf("expected unrelated candidate to be rejected")
+	}
+	if _, ok := pickConfidentNetEaseCandidate([]Candidate{{ID: "186016", Title: "晴天", Artist: "翻唱路人", Duration: 269}}, "晴天", "某合集UP", 3600); ok {
+		t.Fatalf("expected huge duration mismatch without artist match to be rejected")
+	}
+}
+
 func TestParseLRCAndActiveIndex(t *testing.T) {
 	lrc := "[00:01.00]第一句\n[00:05.50][00:15.00]副歌句"
 	trans := "[00:01.10]First line\n[00:05.40]Chorus"

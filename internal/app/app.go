@@ -3,13 +3,17 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -128,7 +132,6 @@ type App struct {
 	mvControlsVisible    *ui.Signal[bool]
 	favoriteDedup        *ui.Signal[bool]
 	smartTitleClean      *ui.Signal[bool]
-	textInputFocused     *ui.Signal[bool]
 	searchInput          *ui.Signal[string]
 	searchMode           *ui.Signal[SearchMode]
 	directLinkInput      *ui.Signal[string]
@@ -355,6 +358,8 @@ type App struct {
 	updateEventCloser    io.Closer
 	startupUpdateTimer   *time.Timer
 	openExternalFn       func(string) error
+	shareFn              func(mygo.ShareOptions) error
+	resolveShortURLFn    func(context.Context, string) (string, error)
 	relaunchFn           func()
 
 	// 封面位图缓存（使用 B 站缩略图参数限制内存占用，并发限流并合并刷新通知）
@@ -467,7 +472,6 @@ func New(opts Options) (*App, error) {
 		mvControlsVisible:     ui.NewSignal(true),
 		favoriteDedup:         ui.NewSignal(store.FavoriteDedupEnabled()),
 		smartTitleClean:       ui.NewSignal(store.SmartTitleCleanEnabled()),
-		textInputFocused:      ui.NewSignal(false),
 		searchInput:           ui.NewSignal(""),
 		searchMode:            ui.NewSignal(SearchModeTracks),
 		directLinkInput:       ui.NewSignal(""),
@@ -681,40 +685,6 @@ func (a *App) resetScrollState(key string) {
 	if st, ok := a.pageScrolls[key]; ok && st != nil {
 		st.ScrollTo(0, 0)
 	}
-}
-
-// bindTextInput 为所有文本输入框统一挂载焦点追踪，避免输入框聚焦时全局单键快捷键拦截输入法与字符录入。
-func (a *App) bindTextInput(el *ui.TextInputElement) *ui.TextInputElement {
-	if el == nil {
-		return nil
-	}
-	c := ui.Current()
-	el.OnFocus(func(focused bool) {
-		a.textInputFocused.Set(focused || (c != nil && c.FocusTakesText()))
-	})
-	ui.OnCleanup(func() {
-		if a.textInputFocused.Peek() && (c == nil || !c.FocusTakesText()) {
-			a.textInputFocused.Set(false)
-		}
-	})
-	return el
-}
-
-// bindTextArea 为多行文本输入框统一挂载焦点追踪，避免打字时被全局单键快捷键拦截。
-func (a *App) bindTextArea(el *ui.TextAreaElement) *ui.TextAreaElement {
-	if el == nil {
-		return nil
-	}
-	c := ui.Current()
-	el.OnFocus(func(focused bool) {
-		a.textInputFocused.Set(focused || (c != nil && c.FocusTakesText()))
-	})
-	ui.OnCleanup(func() {
-		if a.textInputFocused.Peek() && (c == nil || !c.FocusTakesText()) {
-			a.textInputFocused.Set(false)
-		}
-	})
-	return el
 }
 
 // dedupPrompt 描述跨 BV 号同名收藏拦截弹窗的上下文。
@@ -1020,12 +990,276 @@ func (a *App) resetMobileExitConfirm() {
 	})
 }
 
-// SetQuitting 通知附属窗口（如桌面悬浮歌词窗）当前是否处于应用退出流程，
-// 避免在 OnBeforeQuit 阶段过早销毁资源，同时保证窗口 OnClose 放行退出并支持 OnQuitCanceled 恢复。
-func (a *App) SetQuitting(quitting bool) {
-	if a.desk != nil {
-		a.desk.SetClosing(quitting)
+var (
+	reShareHTTPURL     = regexp.MustCompile(`https?://[^\s<>'"\p{Han}]+`)
+	reShareURLTrail    = regexp.MustCompile(`[)\]}>"'.,;!?，。！？；：）》」】]+$`)
+	reShareBilibiliAID = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])av(\d{1,12})(?:[^a-z0-9]|$)`)
+)
+
+func extractShareURL(raw string) string {
+	m := reShareHTTPURL.FindString(raw)
+	if m == "" {
+		return ""
 	}
+	return strings.TrimSpace(reShareURLTrail.ReplaceAllString(m, ""))
+}
+
+func isBilibiliShortHost(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	return host == "b23.tv" || strings.HasSuffix(host, ".b23.tv") ||
+		host == "bili2233.cn" || strings.HasSuffix(host, ".bili2233.cn")
+}
+
+func extractBilibiliShortURL(raw string) string {
+	uStr := extractShareURL(raw)
+	if uStr == "" {
+		return ""
+	}
+	u, err := url.Parse(uStr)
+	if err != nil || u.Host == "" || !isBilibiliShortHost(u.Hostname()) {
+		return ""
+	}
+	return uStr
+}
+
+func extractBilibiliAID(raw string) int64 {
+	m := reShareBilibiliAID.FindStringSubmatch(raw)
+	if len(m) != 2 {
+		return 0
+	}
+	aid, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil || aid <= 0 {
+		return 0
+	}
+	return aid
+}
+
+func aidToBVID(aid int64) string {
+	const (
+		xorCode  int64 = 23442827791579
+		maxAID   int64 = 1 << 51
+		base     int64 = 58
+		alphabet       = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
+	)
+	if aid <= 0 || aid >= maxAID {
+		return ""
+	}
+	b := []byte("BV1000000000")
+	tmp := (maxAID | aid) ^ xorCode
+	for i := 11; i >= 3; i-- {
+		b[i] = alphabet[tmp%base]
+		tmp /= base
+	}
+	b[3], b[9] = b[9], b[3]
+	b[4], b[7] = b[7], b[4]
+	return string(b)
+}
+
+func fallbackShareSearchQuery(rawText, rawURL string) string {
+	cleaned := strings.TrimSpace(reShareHTTPURL.ReplaceAllString(rawText, ""))
+	cleaned = strings.TrimSpace(strings.Trim(cleaned, "【】[]「」《》"))
+	if cleaned != "" {
+		return cleaned
+	}
+	if t := strings.TrimSpace(rawText); t != "" {
+		return t
+	}
+	return strings.TrimSpace(rawURL)
+}
+
+func (a *App) resolveBilibiliShortURL(ctx context.Context, shortURL string) (string, error) {
+	if a.resolveShortURLFn != nil {
+		return a.resolveShortURLFn(ctx, shortURL)
+	}
+	resolved := shortURL
+	client := &http.Client{
+		Transport: a.bili.HTTPClient().Transport,
+		Timeout:   10 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			resolved = req.URL.String()
+			if bilibili.ExtractBVID(resolved) != "" || extractBilibiliAID(resolved) > 0 {
+				return http.ErrUseLastResponse
+			}
+			if len(via) >= 5 {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, shortURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", bilibili.DefaultUserAgent)
+	resp, err := client.Do(req)
+	if err != nil {
+		if resolved != shortURL && (bilibili.ExtractBVID(resolved) != "" || extractBilibiliAID(resolved) > 0) {
+			return resolved, nil
+		}
+		return "", err
+	}
+	defer resp.Body.Close()
+	if loc := strings.TrimSpace(resp.Header.Get("Location")); loc != "" {
+		if base, parseErr := url.Parse(resolved); parseErr == nil {
+			if next, relErr := base.Parse(loc); relErr == nil {
+				resolved = next.String()
+			}
+		} else {
+			resolved = loc
+		}
+	} else if resp.Request != nil && resp.Request.URL != nil {
+		resolved = resp.Request.URL.String()
+	}
+	return resolved, nil
+}
+
+// HandleIncomingShare 处理系统分享传入的链接或文本（Android 分享面板传入 B 站视频、一起听邀请或外部歌单）。
+// B 站客户端分享的“【视频标题】 https://b23.tv/xxxxx”整体落在 s.Text 且 s.URL 为空，因此先检 s.URL 再回退解析 s.Text。
+func (a *App) HandleIncomingShare(s mygo.IncomingShare) bool {
+	rawURL := strings.TrimSpace(s.URL)
+	rawText := strings.TrimSpace(s.Text)
+	if rawURL == "" && rawText == "" {
+		return false
+	}
+
+	candidates := make([]string, 0, 2)
+	if rawURL != "" {
+		candidates = append(candidates, rawURL)
+	}
+	if rawText != "" && rawText != rawURL {
+		candidates = append(candidates, rawText)
+	}
+
+	// 1. 一起听房间邀请（mybilibili://room/...、官网 /join/... 或中文房间口令）
+	for _, cand := range candidates {
+		if a.HandleDeepLink(cand) {
+			return true
+		}
+	}
+
+	// 2. 外部平台歌单分享（网易云 / QQ / 酷狗 / 酷我 / 汽水 / Spotify / Apple Music 或酷狗码）
+	for _, cand := range candidates {
+		if plimport.IsExternalPlaylistURL(cand) {
+			a.nowPlayingOpen.Set(false)
+			a.OpenImportWithInput(cand, true)
+			return true
+		}
+	}
+
+	// 3. B 站视频：直链 BV 号 -> av 号 -> b23.tv / bili2233.cn 短链还原
+	for _, cand := range candidates {
+		if bv := bilibili.ExtractBVID(cand); bv != "" {
+			a.nowPlayingOpen.Set(false)
+			a.OpenVideoDetail(bv)
+			return true
+		}
+	}
+	for _, cand := range candidates {
+		if aid := extractBilibiliAID(cand); aid > 0 {
+			if bv := aidToBVID(aid); bv != "" {
+				a.nowPlayingOpen.Set(false)
+				a.OpenVideoDetail(bv)
+				return true
+			}
+		}
+	}
+	for _, cand := range candidates {
+		if shortURL := extractBilibiliShortURL(cand); shortURL != "" {
+			a.nowPlayingOpen.Set(false)
+			a.showToast("正在解析 B 站分享链接…")
+			fallbackQ := fallbackShareSearchQuery(rawText, rawURL)
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				resolved, err := a.resolveBilibiliShortURL(ctx, shortURL)
+				a.postMain(func() {
+					if err == nil && resolved != "" {
+						if a.HandleDeepLink(resolved) {
+							return
+						}
+						if bv := bilibili.ExtractBVID(resolved); bv != "" {
+							a.OpenVideoDetail(bv)
+							return
+						}
+						if aid := extractBilibiliAID(resolved); aid > 0 {
+							if bv := aidToBVID(aid); bv != "" {
+								a.OpenVideoDetail(bv)
+								return
+							}
+						}
+					}
+					if fallbackQ != "" && fallbackQ != shortURL {
+						a.RunSearch(fallbackQ)
+						return
+					}
+					a.showToast("未能从分享链接识别到 B 站视频")
+				})
+			}()
+			return true
+		}
+	}
+
+	// 4. 兜底：使用去除首尾空白的分享文本发起搜索
+	query := rawText
+	if query == "" {
+		query = rawURL
+	}
+	a.nowPlayingOpen.Set(false)
+	a.RunSearch(query)
+	return true
+}
+
+// ShareContent 调用系统原生分享面板（macOS / Windows / iOS / Android）；
+// 在 Linux（返回 errors.ErrUnsupported）、无窗口或无头测试环境下自动降级为复制到剪贴板并提示。
+func (a *App) ShareContent(title, text, rawURL string) {
+	title = strings.TrimSpace(title)
+	text = strings.TrimSpace(text)
+	rawURL = strings.TrimSpace(rawURL)
+	if text == "" && rawURL == "" {
+		return
+	}
+
+	fallback := rawURL
+	if text != "" {
+		if rawURL != "" && !strings.Contains(text, rawURL) {
+			fallback = text + " " + rawURL
+		} else {
+			fallback = text
+		}
+	}
+
+	opts := mygo.ShareOptions{
+		Title: title,
+		Text:  text,
+		URL:   rawURL,
+	}
+
+	var err error
+	switch {
+	case a.shareFn != nil:
+		err = a.shareFn(opts)
+	case a.isHeadless:
+		a.copyTextWithToast(fallback, "已复制分享内容")
+		return
+	default:
+		a.winMu.RLock()
+		w := a.win
+		a.winMu.RUnlock()
+		if w != nil {
+			err = w.Share(opts)
+		} else {
+			err = mygo.Share(opts)
+		}
+	}
+
+	if err == nil {
+		return
+	}
+	if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, mygo.ErrNoWindow) {
+		a.copyTextWithToast(fallback, "已复制分享内容")
+		return
+	}
+	a.copyTextWithToast(fallback, "分享不可用，已复制到剪贴板")
 }
 
 // Close 释放状态栏图标与迷你播控浮层、播放器、桌面悬浮歌词、自动同步定时器和本地代理资源。

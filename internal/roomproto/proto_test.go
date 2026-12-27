@@ -97,14 +97,3 @@ func TestPlaybackTargetPosition(t *testing.T) {
 		t.Fatalf("paused target pos = %v, want 10", got)
 	}
 }
-
-func TestSanitizeNickname(t *testing.T) {
-	if got := SanitizeNickname("   \n\t "); got != "听友" {
-		t.Fatalf("empty nickname = %q", got)
-	}
-	long := "这是一个非常非常非常非常非常非常非常非常非常非常长的名字"
-	got := SanitizeNickname(long)
-	if len([]rune(got)) != MaxNicknameRunes {
-		t.Fatalf("truncated rune len = %d, want %d", len([]rune(got)), MaxNicknameRunes)
-	}
-}

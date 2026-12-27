@@ -265,11 +265,6 @@ func parseToplistItems(items []toplistMusicItem) []Track {
 	return tracks
 }
 
-// MusicToplist 获取 B 站官方「全站音乐榜」最新一期周榜（list_type=1）。
-func (c *Client) MusicToplist(ctx context.Context) ([]Track, error) {
-	return c.MusicToplistPage(ctx, 1)
-}
-
 // MusicToplistPage 获取 B 站官方「全站音乐榜」按发布时间倒序的第 page 期周榜（page=1 为最新一期）。
 func (c *Client) MusicToplistPage(ctx context.Context, page int) ([]Track, error) {
 	if page < 1 {
@@ -371,7 +366,7 @@ func (c *Client) MusicNewReleases(ctx context.Context) ([]Track, error) {
 			return tracks, nil
 		}
 	}
-	if tracks, fbErr := c.MusicToplist(ctx); fbErr == nil && len(tracks) > 0 {
+	if tracks, fbErr := c.MusicToplistPage(ctx, 1); fbErr == nil && len(tracks) > 0 {
 		return tracks, nil
 	}
 	if err != nil {

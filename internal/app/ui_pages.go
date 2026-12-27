@@ -424,7 +424,15 @@ func (a *App) renderPlaylistCard(item bilibili.PlaylistItem) {
 				s.Gap(3),
 			).PassThrough(true).Children(func() {
 				ui.Icon(iconPlaylist).Style(s.Width(10), s.Height(10), s.TextColor(colorWhite))
-				ui.Textf("%dP", item.PageCount).Style(s.FontSize(10.5), s.FontWeight(700), s.FontFeatures("tnum"), s.TextColor(colorWhite), s.NoWrap(true))
+				ui.Textf("%dP", item.PageCount).Style(
+					s.FontSize(10.5),
+					s.FontWeight(700),
+					s.FontFeatures("tnum"),
+					s.TextColor(colorWhite),
+					s.NoWrap(true),
+					s.TextBoxTrim(s.TrimBoth),
+					s.TextBoxEdge(s.EdgeCap, s.EdgeAlphabetic),
+				)
 			})
 		})
 
@@ -558,7 +566,14 @@ func (a *App) renderTrackCard(tr bilibili.Track, getList func() []bilibili.Track
 					s.Radius(5),
 					s.Background(s.Hex("#000000").Alpha(0.70)),
 				).PassThrough(true).Children(func() {
-					ui.Text(formatSeconds(tr.Duration)).Style(s.FontSize(10), s.FontFeatures("tnum"), s.TextColor(colorWhite), s.NoWrap(true))
+					ui.Text(formatSeconds(tr.Duration)).Style(
+						s.FontSize(10),
+						s.FontFeatures("tnum"),
+						s.TextColor(colorWhite),
+						s.NoWrap(true),
+						s.TextBoxTrim(s.TrimBoth),
+						s.TextBoxEdge(s.EdgeCap, s.EdgeAlphabetic),
+					)
 				})
 			}
 			// 悬停或正在播放时浮现轻盈圆角播放指示钮
@@ -618,7 +633,14 @@ func (a *App) renderTrackCard(tr bilibili.Track, getList func() []bilibili.Track
 					ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond}, Colors: true}),
 				).FocusRing(false).Label("查看全部视频分 P").Tooltip("查看全部视频分 P")
 				b.Children(func() {
-					ui.Textf("%dP", tr.TotalPages).Style(s.FontSize(11), s.FontWeight(700), s.LetterSpacing(0.3), s.NoWrap(true))
+					ui.Textf("%dP", tr.TotalPages).Style(
+						s.FontSize(11),
+						s.FontWeight(700),
+						s.LetterSpacing(0.3),
+						s.NoWrap(true),
+						s.TextBoxTrim(s.TrimBoth),
+						s.TextBoxEdge(s.EdgeCap, s.EdgeAlphabetic),
+					)
 				})
 				b.OnClick(func() {
 					a.OpenVideoDetail(tr.BVID)
@@ -650,11 +672,11 @@ func (a *App) renderSearchPage() {
 	ui.Text("搜索").Style(pageHeadingStyle)
 
 	ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-		sf := a.bindTextInput(ui.SearchField(a.searchInput).
+		sf := ui.SearchField(a.searchInput).
 			Placeholder("搜歌名、歌手、歌单、现场 Live，或粘贴 BV 号…").
 			OnSubmit(func() {
 				a.RunSearch(a.searchInput.Peek())
-			}))
+			})
 		sf.Key("main-search").Style(s.Grow(1))
 		ui.PrimaryButton("搜索").Key("main-search-go").OnClick(func() {
 			a.RunSearch(a.searchInput.Peek())
@@ -690,14 +712,22 @@ func (a *App) renderSearchPage() {
 		}).Style(s.FontSize(12), s.TextColor(tokTextMuted), s.SingleLine(true))
 	})
 
-	// 本地最近搜索历史
-	ui.Dynamic(func() {
+	// 本地最近搜索历史（仅在搜索历史列表或深浅色变化时重建，避免收藏/播放历史写入误触发重绘）
+	type searchHistKey struct {
+		items []string
+		dark  bool
+	}
+	ui.DynamicOnFunc(func() searchHistKey {
 		a.libraryVer.Get()
-		pal := a.palette()
-		searchHist := a.store.SearchHistory()
-		if len(searchHist) == 0 {
+		return searchHistKey{
+			items: a.store.SearchHistory(),
+			dark:  a.darkMode.Get(),
+		}
+	}, func(hk searchHistKey) {
+		if len(hk.items) == 0 {
 			return
 		}
+		pal := paletteFor(hk.dark)
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
 				ui.Text("最近搜索").Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(pal.TextMuted))
@@ -705,6 +735,7 @@ func (a *App) renderSearchPage() {
 					s.Height(24),
 					s.Padding(0, 8),
 					s.Radius(6),
+					s.HitSlop(4),
 					s.Align(s.Center),
 					s.Justify(s.Center),
 					s.Cursor(s.CursorPointer),
@@ -720,7 +751,7 @@ func (a *App) renderSearchPage() {
 				})
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
-				for i, kw := range searchHist {
+				for i, kw := range hk.items {
 					i, kw := i, kw
 					deskChip(kw, false, pal).Key(fmt.Sprintf("shist-%d", i)).OnClick(func() {
 						a.RunSearch(kw)
@@ -728,6 +759,8 @@ func (a *App) renderSearchPage() {
 				}
 			})
 		})
+	}, func(x, y searchHistKey) bool {
+		return x.dark == y.dark && slices.Equal(x.items, y.items)
 	})
 
 	cols := ui.NewMemo(func() int {
@@ -1325,8 +1358,8 @@ func (a *App) renderVideoDetailPage() {
 				)
 			})
 			ui.Column().Style(s.Grow(1), s.Gap(8)).Children(func() {
-				ui.Text(d.Title).Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(pal.Text), s.MaxLines(2))
-				ui.Textf("UP 主：%s · 共 %d 个分 P · %s", d.Artist, len(tracks), d.BVID).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
+				ui.Text(d.Title).Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(pal.Text), s.MaxLines(2)).Selectable()
+				ui.Textf("UP 主：%s · 共 %d 个分 P · %s", d.Artist, len(tracks), d.BVID).Style(s.FontSize(13), s.TextColor(pal.TextMuted)).Selectable()
 				ui.Row().Style(s.Gap(10)).Children(func() {
 					ui.PrimaryButton("播放全部").Key("det-play-all").OnClick(func() {
 						a.player.PlayQueue(tracks, 0)
@@ -1887,6 +1920,7 @@ func (a *App) renderSettingsPage() {
 							).Children(func() {
 								minus := ui.ButtonBase().Key("set-desk-font-m").Style(s.Width(28), s.Height(28)).FocusRing(false).Label("减小字号").Style(
 									s.Radius(7),
+									s.HitSlop(4),
 									s.Align(s.Center),
 									s.Justify(s.Center),
 									s.Cursor(s.CursorPointer),
@@ -1915,6 +1949,7 @@ func (a *App) renderSettingsPage() {
 
 								plus := ui.ButtonBase().Key("set-desk-font-p").Style(s.Width(28), s.Height(28)).FocusRing(false).Label("增大字号").Style(
 									s.Radius(7),
+									s.HitSlop(4),
 									s.Align(s.Center),
 									s.Justify(s.Center),
 									s.Cursor(s.CursorPointer),
@@ -2156,35 +2191,35 @@ func (a *App) renderWebDAVSettingsCard() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 					ui.Text("服务器地址").Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(func() s.Color { return a.palette().TextSecondary }), s.Width(74), s.NoWrap(true))
-					inp := a.bindTextInput(ui.TextInput(a.webdavEndpoint).Placeholder("例如 https://dav.jianguoyun.com/dav/"))
+					inp := ui.TextInput(a.webdavEndpoint).Placeholder("例如 https://dav.jianguoyun.com/dav/")
 					inp.Key("wd-endpoint").Style(s.Grow(1))
 				})
 				ui.DynamicOn(func() bool { return isMobileLayout(c) }, func(mob bool) {
 					if mob {
 						ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 							ui.Text("用户名").Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(func() s.Color { return a.palette().TextSecondary }), s.Width(74), s.NoWrap(true))
-							inp := a.bindTextInput(ui.TextInput(a.webdavUsername).Placeholder("账号或邮箱"))
+							inp := ui.TextInput(a.webdavUsername).Placeholder("账号或邮箱")
 							inp.Key("wd-user").Style(s.Grow(1))
 						})
 						ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 							ui.Text("密码").Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(func() s.Color { return a.palette().TextSecondary }), s.Width(74), s.NoWrap(true))
-							inp := a.bindTextInput(ui.TextInput(a.webdavPassword).Password(true).Placeholder("应用专用密码"))
+							inp := ui.TextInput(a.webdavPassword).Password(true).Placeholder("应用专用密码")
 							inp.Key("wd-pass").Style(s.Grow(1))
 						})
 					} else {
 						ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 							ui.Text("用户名").Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(func() s.Color { return a.palette().TextSecondary }), s.Width(74), s.NoWrap(true))
-							uInp := a.bindTextInput(ui.TextInput(a.webdavUsername).Placeholder("账号或邮箱"))
+							uInp := ui.TextInput(a.webdavUsername).Placeholder("账号或邮箱")
 							uInp.Key("wd-user").Style(s.Grow(1))
 							ui.Text("密码").Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(func() s.Color { return a.palette().TextSecondary }), s.Width(40), s.NoWrap(true))
-							pInp := a.bindTextInput(ui.TextInput(a.webdavPassword).Password(true).Placeholder("应用专用密码"))
+							pInp := ui.TextInput(a.webdavPassword).Password(true).Placeholder("应用专用密码")
 							pInp.Key("wd-pass").Style(s.Grow(1))
 						})
 					}
 				})
 				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 					ui.Text("远端目录").Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(func() s.Color { return a.palette().TextSecondary }), s.Width(74), s.NoWrap(true))
-					dInp := a.bindTextInput(ui.TextInput(a.webdavRemoteDir).Placeholder("/MyBilibili"))
+					dInp := ui.TextInput(a.webdavRemoteDir).Placeholder("/MyBilibili")
 					dInp.Key("wd-dir").Style(s.Grow(1))
 					ui.Button("保存配置").Key("wd-save").OnClick(func() {
 						a.SaveWebDAVSettings()

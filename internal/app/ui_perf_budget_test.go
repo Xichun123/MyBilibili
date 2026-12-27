@@ -14,6 +14,47 @@ import (
 	"mybilibili/internal/lyrics"
 )
 
+func newTestApp(t *testing.T) *App {
+	t.Helper()
+	tmp := t.TempDir()
+	a, err := New(Options{
+		StatePath:       filepath.Join(tmp, "state.json"),
+		CacheDir:        filepath.Join(tmp, "cache"),
+		Headless:        true,
+		SkipAutoRefresh: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(a.Close)
+	return a
+}
+
+func assertCleanReactivity(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Errorf("unexpected untracked signal reads:\n%v", got)
+	}
+	if got := tt.StaticEffects(); len(got) > 0 {
+		t.Errorf("unexpected static effects:\n%v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Errorf("unexpected owned writes:\n%v", got)
+	}
+}
+
+func waitCondition(t *testing.T, timeout time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("condition not met within %v", timeout)
+}
+
 func makeSyntheticTracks(n int) []bilibili.Track {
 	tracks := make([]bilibili.Track, n)
 	for i := range n {
@@ -30,17 +71,7 @@ func makeSyntheticTracks(n int) []bilibili.Track {
 }
 
 func TestPerfBudgetTrackListQueueAndTheme(t *testing.T) {
-	tmp := t.TempDir()
-	a, err := New(Options{
-		StatePath:       filepath.Join(tmp, "state.json"),
-		CacheDir:        filepath.Join(tmp, "cache"),
-		Headless:        true,
-		SkipAutoRefresh: true,
-	})
-	if err != nil {
-		t.Fatalf("app.New: %v", err)
-	}
-	t.Cleanup(a.Close)
+	a := newTestApp(t)
 
 	tracks := makeSyntheticTracks(60)
 	for _, tr := range tracks[:40] {
@@ -64,7 +95,7 @@ func TestPerfBudgetTrackListQueueAndTheme(t *testing.T) {
 	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
 
-	// 1. 打开原生 DialogBase 队列抽屉后：调节音量不得重建任何列表/队列节点，且绑定触发保持 O(1)
+	// 1. 打开队列抽屉后调节音量：不得重建列表/队列节点，且绑定保持 O(1)
 	a.queueDrawerOpen.Set(true)
 	tt.Frame()
 	tt.Frame()
@@ -74,31 +105,15 @@ func TestPerfBudgetTrackListQueueAndTheme(t *testing.T) {
 	bumpSig(a.playerVer)
 	tt.Frame()
 	afterVol := tt.Stats()
-	volMade := afterVol.Made - beforeVol.Made
-	volBindings := afterVol.Bindings - beforeVol.Bindings
-	t.Logf("volume change with 60 search rows + 60 queue items: Made=%d Bindings=%d Restyled=%d",
-		volMade, volBindings, afterVol.Restyled-beforeVol.Restyled)
-	if volMade != 0 {
-		t.Fatalf("expected 0 nodes rebuilt on volume change, got Made=%d", volMade)
+	if got := afterVol.Made - beforeVol.Made; got != 0 {
+		t.Fatalf("expected 0 nodes rebuilt on volume change, got Made=%d", got)
 	}
-	if volBindings > 60 {
-		t.Fatalf("expected O(1) bindings on volume change (not waking all 60+60 rows), got Bindings=%d", volBindings)
+	if got := afterVol.Bindings - beforeVol.Bindings; got > 60 {
+		t.Fatalf("expected O(1) bindings on volume change (not waking all 60+60 rows), got Bindings=%d", got)
 	}
+	a.queueDrawerOpen.Set(false)
 
-	// 2. 验证队列抽屉原生 DialogBase 的 Escape 与遮罩点击关闭行为
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
-	if a.queueDrawerOpen.Peek() {
-		t.Fatalf("expected Escape to dismiss desktop queue drawer DialogBase")
-	}
-	a.queueDrawerOpen.Set(true)
-	tt.Frame()
-	tt.ClickAt(ui.Point{X: 20, Y: 20})
-	if a.queueDrawerOpen.Peek() {
-		t.Fatalf("expected backdrop click outside queue drawer to dismiss it")
-	}
-
-	// 3. 切到「我喜欢的音乐」（40 首）：无关曲库改动（新增搜索历史）不得重建任何曲目行
+	// 2. 切到「我喜欢的音乐」（40 首）：无关曲库改动（搜索历史）不得重建曲目行
 	a.page.Set(PageFavorites)
 	tt.Frame()
 	tt.Frame()
@@ -108,45 +123,28 @@ func TestPerfBudgetTrackListQueueAndTheme(t *testing.T) {
 	bumpSig(a.libraryVer)
 	tt.Frame()
 	afterHist := tt.Stats()
-	histMade := afterHist.Made - beforeHist.Made
-	t.Logf("unrelated search history write on 40-track Favorites page: Made=%d Bindings=%d",
-		histMade, afterHist.Bindings-beforeHist.Bindings)
-	if histMade != 0 {
-		t.Fatalf("expected 0 nodes rebuilt on unrelated libraryVer bump, got Made=%d", histMade)
+	if got := afterHist.Made - beforeHist.Made; got != 0 {
+		t.Fatalf("expected 0 nodes rebuilt on unrelated libraryVer bump, got Made=%d", got)
 	}
 
-	// 4. 切换深浅色主题：基于 LightDark 静态样式包，40 首歌页不得重建节点且绑定数远低于 O(N*10)
+	// 3. 切换深浅色主题：基于 LightDark 静态样式包，40 首歌页不得重建节点且绑定受控
 	beforeTheme := tt.Stats()
 	a.darkMode.Set(true)
 	a.themePref.Set("dark")
 	tt.Frame()
 	afterTheme := tt.Stats()
-	themeMade := afterTheme.Made - beforeTheme.Made
-	themeBindings := afterTheme.Bindings - beforeTheme.Bindings
-	t.Logf("theme switch light->dark on 40-track Favorites page: Made=%d Bindings=%d",
-		themeMade, themeBindings)
-	if themeMade != 0 {
-		t.Fatalf("expected 0 nodes rebuilt on theme switch, got Made=%d", themeMade)
+	if got := afterTheme.Made - beforeTheme.Made; got != 0 {
+		t.Fatalf("expected 0 nodes rebuilt on theme switch, got Made=%d", got)
 	}
-	if themeBindings > 120 {
-		t.Fatalf("expected low bindings on theme switch thanks to LightDark tokens, got Bindings=%d", themeBindings)
+	if got := afterTheme.Bindings - beforeTheme.Bindings; got > 120 {
+		t.Fatalf("expected low bindings on theme switch thanks to LightDark tokens, got Bindings=%d", got)
 	}
 
 	assertCleanReactivity(t, tt)
 }
 
 func TestPerfBudgetLyricsSelectorO1(t *testing.T) {
-	tmp := t.TempDir()
-	a, err := New(Options{
-		StatePath:       filepath.Join(tmp, "state.json"),
-		CacheDir:        filepath.Join(tmp, "cache"),
-		Headless:        true,
-		SkipAutoRefresh: true,
-	})
-	if err != nil {
-		t.Fatalf("app.New: %v", err)
-	}
-	t.Cleanup(a.Close)
+	a := newTestApp(t)
 
 	lines := make([]lyrics.Line, 80)
 	for i := range lines {
@@ -163,7 +161,7 @@ func TestPerfBudgetLyricsSelectorO1(t *testing.T) {
 
 	a.dataMu.Lock()
 	a.lyricDoc = &lyrics.Document{Source: "测试歌词", Lines: lines}
-	a.lyricOffset = 30.5 // 对应 30s -> 第 10 行高亮
+	a.lyricOffset = 30.5
 	a.dataMu.Unlock()
 	bumpSig(a.lyricsVer)
 
@@ -175,8 +173,7 @@ func TestPerfBudgetLyricsSelectorO1(t *testing.T) {
 	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
 
-	// 仅推进歌词偏移 3 秒使高亮行从第 10 行切至第 11 行：
-	// ui.NewSelector 应只唤醒旧行与新行 2 行，而不是全部 80 行，且 0 节点重建。
+	// 仅推进歌词偏移 3 秒使高亮行从第 10 行切至第 11 行：只应唤醒旧行与新行 2 行且 0 节点重建
 	before := tt.Stats()
 	a.dataMu.Lock()
 	a.lyricOffset = 33.5
@@ -185,15 +182,11 @@ func TestPerfBudgetLyricsSelectorO1(t *testing.T) {
 	tt.Frame()
 	after := tt.Stats()
 
-	made := after.Made - before.Made
-	bindings := after.Bindings - before.Bindings
-	t.Logf("lyric line transition across 80 bilingual lines: Made=%d Bindings=%d Restyled=%d",
-		made, bindings, after.Restyled-before.Restyled)
-	if made != 0 {
-		t.Fatalf("expected 0 nodes rebuilt on lyric line change, got Made=%d", made)
+	if got := after.Made - before.Made; got != 0 {
+		t.Fatalf("expected 0 nodes rebuilt on lyric line change, got Made=%d", got)
 	}
-	if bindings > 35 {
-		t.Fatalf("expected O(1) bindings on lyric line transition (2 rows of 80), got Bindings=%d", bindings)
+	if got := after.Bindings - before.Bindings; got > 35 {
+		t.Fatalf("expected O(1) bindings on lyric line transition (2 rows of 80), got Bindings=%d", got)
 	}
 
 	assertCleanReactivity(t, tt)

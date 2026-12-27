@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
+
 	"mybilibili/internal/apkdelta"
 )
 
@@ -107,7 +109,7 @@ func (s *Service) CleanupStaleAPKs() {
 		}
 		// 仅保留比当前版本更新的已下载 APK，其余全部清理
 		ver := extractVersionFromCachedAPK(name)
-		if ver == "" || cur == "" || CompareVersions(ver, cur) <= 0 {
+		if ver == "" || cur == "" || mygo.CompareUpdateVersions(ver, cur) <= 0 {
 			_ = os.Remove(full)
 		}
 	}
@@ -179,7 +181,7 @@ func (s *Service) checkAndroidManifest(ctx context.Context, current, goarch stri
 		return nil, true, fmt.Errorf("更新清单签名校验失败：%w", err)
 	}
 
-	if current != "" && CompareVersions(latest, current) <= 0 {
+	if current != "" && mygo.CompareUpdateVersions(latest, current) <= 0 {
 		return &ReleaseInfo{
 			CurrentVersion:     current,
 			LatestVersion:      current,

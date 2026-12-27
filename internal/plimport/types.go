@@ -1,6 +1,10 @@
 package plimport
 
-import "mybilibili/internal/bilibili"
+import (
+	"slices"
+
+	"mybilibili/internal/bilibili"
+)
 
 // Platform 表示外部歌单的来源平台。
 type Platform string
@@ -104,6 +108,20 @@ type SourcePlaylist struct {
 	Tracks      []SourceTrack `json:"tracks"`
 }
 
+// Equal 比较两份外部歌单解析结果的全部字段与曲目列表。
+func (p SourcePlaylist) Equal(o SourcePlaylist) bool {
+	return p.Platform == o.Platform &&
+		p.SourceID == o.SourceID &&
+		p.Name == o.Name &&
+		p.Creator == o.Creator &&
+		p.CoverURL == o.CoverURL &&
+		p.Description == o.Description &&
+		p.TotalCount == o.TotalCount &&
+		p.Truncated == o.Truncated &&
+		p.Warning == o.Warning &&
+		slices.Equal(p.Tracks, o.Tracks)
+}
+
 // MatchStatus 表示单首源曲目在 B 站的匹配状态。
 type MatchStatus int
 
@@ -137,4 +155,21 @@ type MatchResult struct {
 	ConfidenceReason string
 	Err              string
 	DuplicateOf      int // >= 0 表示与列表中较早下标的选中曲目指向同一 B 站视频
+}
+
+// Equal 比较两条导入匹配结果的全部展示与状态字段（含 Selected 值比较与 Candidates 切片），
+// 供 MyGo ui.For / ui.List / ui.Store 直接判等。
+func (r MatchResult) Equal(o MatchResult) bool {
+	if r.Source != o.Source ||
+		r.Status != o.Status ||
+		r.SelectedIdx != o.SelectedIdx ||
+		r.ConfidenceReason != o.ConfidenceReason ||
+		r.Err != o.Err ||
+		r.DuplicateOf != o.DuplicateOf {
+		return false
+	}
+	if (r.Selected == nil) != (o.Selected == nil) || (r.Selected != nil && *r.Selected != *o.Selected) {
+		return false
+	}
+	return slices.Equal(r.Candidates, o.Candidates)
 }

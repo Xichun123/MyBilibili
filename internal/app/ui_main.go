@@ -311,119 +311,55 @@ func (a *App) View() {
 }
 
 func (a *App) registerShortcuts(c *ui.Context) {
-	// 页面切换或任意弹窗关闭后兜底同步输入框焦点态，防止快捷键被意外长期挂起。
-	ui.Watch(func() struct {
-		page       PageID
-		login      bool
-		lyric      bool
-		rename     bool
-		editTrack  bool
-		addPl      bool
-		dedup      bool
-		newPl      bool
-		room       bool
-		importSwap bool
-	} {
-		return struct {
-			page       PageID
-			login      bool
-			lyric      bool
-			rename     bool
-			editTrack  bool
-			addPl      bool
-			dedup      bool
-			newPl      bool
-			room       bool
-			importSwap bool
-		}{
-			page:       a.page.Get(),
-			login:      a.loginModalOpen.Get(),
-			lyric:      a.lyricModalOpen.Get(),
-			rename:     a.renamePlModalOpen.Get(),
-			editTrack:  a.editTrackModalOpen.Get(),
-			addPl:      a.addToPlModalOpen.Get(),
-			dedup:      a.dedupModalOpen.Get(),
-			newPl:      a.mobileNewPlSheetOpen.Get(),
-			room:       a.roomModalOpen.Get(),
-			importSwap: a.importSwapModalOpen.Get(),
+	// MyGo 全局快捷键内置 leavesToText 自动避让机制：任意 TextInput / TextArea 聚焦时，
+	// 字母、数字、空格与标点键（Space / M / L / [ / ]）会自动放行给输入法与文本录入；
+	// 回调内再以 c.FocusTakesText() 兜底，确保所有输入框（含直达栏与弹窗表单）均不会被误拦截。
+	ui.Shortcut(0, ui.KeySpace, func() {
+		if c.FocusTakesText() {
+			return
 		}
-	}, func(_, _ struct {
-		page       PageID
-		login      bool
-		lyric      bool
-		rename     bool
-		editTrack  bool
-		addPl      bool
-		dedup      bool
-		newPl      bool
-		room       bool
-		importSwap bool
-	}) {
-		if a.textInputFocused.Peek() && !c.FocusTakesText() {
-			a.textInputFocused.Set(false)
+		if a.player.Snapshot().Track != nil {
+			a.player.TogglePlayPause()
 		}
 	})
-
-	// 仅在无文本输入框聚焦时挂载单键全局快捷键；输入框聚焦期间彻底卸载，避免底层框架标记 Handled 截断字母与输入法录入。
-	ui.Show(func() bool { return !a.textInputFocused.Get() }, func() {
-		ui.Shortcut(0, ui.KeySpace, func() {
-			if c.FocusTakesText() {
-				return
-			}
-			if a.player.Snapshot().Track != nil {
-				a.player.TogglePlayPause()
-			}
-		})
-		ui.Shortcut(0, ui.KeyBracketLeft, func() {
-			if c.FocusTakesText() {
-				return
-			}
-			if a.player.Snapshot().Track != nil {
-				a.AdjustLyricOffset(-0.5)
-			}
-		})
-		ui.Shortcut(0, ui.KeyBracketRight, func() {
-			if c.FocusTakesText() {
-				return
-			}
-			if a.player.Snapshot().Track != nil {
-				a.AdjustLyricOffset(0.5)
-			}
-		})
-		ui.Shortcut(0, ui.KeyM, func() {
-			if c.FocusTakesText() {
-				return
-			}
-			if a.player.Snapshot().Track != nil {
-				a.toggleVideoMode()
-			}
-		})
-	})
-
-	// L 键仅在观看原视频（MV 剧场/全屏）且未在输入框打字时挂载，彻底消除搜索栏等处输入字母 l 的冲突。
-	ui.Show(func() bool {
-		if a.textInputFocused.Get() {
-			return false
+	ui.Shortcut(0, ui.KeyBracketLeft, func() {
+		if c.FocusTakesText() {
+			return
 		}
-		a.playerVer.Get()
+		if a.player.Snapshot().Track != nil {
+			a.AdjustLyricOffset(-0.5)
+		}
+	})
+	ui.Shortcut(0, ui.KeyBracketRight, func() {
+		if c.FocusTakesText() {
+			return
+		}
+		if a.player.Snapshot().Track != nil {
+			a.AdjustLyricOffset(0.5)
+		}
+	})
+	ui.Shortcut(0, ui.KeyM, func() {
+		if c.FocusTakesText() {
+			return
+		}
+		if a.player.Snapshot().Track != nil {
+			a.toggleVideoMode()
+		}
+	})
+	ui.Shortcut(0, ui.KeyL, func() {
+		if c.FocusTakesText() {
+			return
+		}
 		snap := a.player.Snapshot()
-		return snap.Track != nil && (snap.VideoMode == player.VideoTheater || snap.VideoMode == player.VideoFullScreen)
-	}, func() {
-		ui.Shortcut(0, ui.KeyL, func() {
-			if c.FocusTakesText() {
-				return
+		if snap.Track != nil && (snap.VideoMode == player.VideoTheater || snap.VideoMode == player.VideoFullScreen) {
+			next := !a.mvLyricsVisible.Peek()
+			a.SetMVLyricsVisible(next)
+			if next {
+				a.showToast("已显示 MV 叠加歌词")
+			} else {
+				a.showToast("已隐藏 MV 叠加歌词")
 			}
-			snap := a.player.Snapshot()
-			if snap.Track != nil && (snap.VideoMode == player.VideoTheater || snap.VideoMode == player.VideoFullScreen) {
-				next := !a.mvLyricsVisible.Peek()
-				a.SetMVLyricsVisible(next)
-				if next {
-					a.showToast("已显示 MV 叠加歌词")
-				} else {
-					a.showToast("已隐藏 MV 叠加歌词")
-				}
-			}
-		})
+		}
 	})
 
 	handleEscape := func() {
@@ -723,6 +659,7 @@ func (a *App) renderSidebar() {
 					impBtn := ui.ButtonBase().Key("sidebar-import-pl").FocusRing(false).Label("导入歌单").Tooltip("导入其他平台歌单").Style(
 						style.Padding(3, 8),
 						style.Radius(999),
+						style.HitSlop(4),
 						style.Cursor(style.CursorPointer),
 						style.Dynamic(func() style.Attr {
 							pal := a.palette()
@@ -757,9 +694,9 @@ func (a *App) renderSidebar() {
 				})
 
 				ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Padding(0, 4, 6, 4), style.Align(style.Center)).Children(func() {
-					inp := a.bindTextInput(ui.TextInput(a.newPlaylistName).Placeholder("新建歌单…").OnSubmit(func() {
+					inp := ui.TextInput(a.newPlaylistName).Placeholder("新建歌单…").OnSubmit(func() {
 						a.createPlaylistFromInput()
-					}))
+					})
 					inp.Key("new-pl-input").Style(style.Grow(1))
 					iconButtonDyn(
 						func() *ui.SVG { return iconPlus },
@@ -771,12 +708,27 @@ func (a *App) renderSidebar() {
 					})
 				})
 
-				ui.Dynamic(func() {
+				type sidebarPlSummary struct {
+					id    string
+					name  string
+					count int
+				}
+				ui.DynamicOnFunc(func() []sidebarPlSummary {
 					a.libraryVer.Get()
+					pls := a.store.Playlists()
+					if len(pls) == 0 {
+						return nil
+					}
+					out := make([]sidebarPlSummary, len(pls))
+					for i, pl := range pls {
+						out[i] = sidebarPlSummary{id: pl.ID, name: pl.Name, count: len(pl.Tracks)}
+					}
+					return out
+				}, func(_ []sidebarPlSummary) {
 					for _, pl := range a.store.Playlists() {
 						a.renderSidebarPlaylistItem(pl)
 					}
-				})
+				}, slices.Equal)
 			})
 		})
 
@@ -973,7 +925,7 @@ func (a *App) renderSidebar() {
 					a.accountMenuOpen.Set(false)
 					a.Logout()
 				})
-			}, ui.Placement{Side: ui.SideTop, Align: style.Start, Offset: 8})
+			}, ui.Placement{Side: ui.SideTop, Align: style.Start, Offset: 8, SwallowOutside: true})
 		})
 	})
 }
@@ -1107,6 +1059,7 @@ func (a *App) renderSidebarPlaylistItem(pl library.Playlist) {
 				FocusRing(false).Label("重命名歌单："+pl.Name).Tooltip("重命名").
 				Style(
 					style.Radius(6),
+					style.HitSlop(4),
 					style.Align(style.Center),
 					style.Justify(style.Center),
 					style.Cursor(style.CursorPointer),
@@ -1572,7 +1525,7 @@ func (a *App) renderAudioQualityButton(darkTopDown bool) {
 	fontSize := float32(10.5)
 	padV, padH := float32(3), float32(7)
 	radius := float32(6)
-	place := ui.Placement{Side: ui.SideTop, Align: style.Center, Offset: 10}
+	place := ui.Placement{Side: ui.SideTop, Align: style.Center, Offset: 10, SwallowOutside: true}
 	if darkTopDown {
 		openSig = a.npQualityOpen
 		btnKey = "np-qual-btn"
@@ -1580,7 +1533,7 @@ func (a *App) renderAudioQualityButton(darkTopDown bool) {
 		fontSize = 11
 		padV, padH = 0, 9
 		radius = 12
-		place = ui.Placement{Side: ui.SideBottom, Align: style.Start, Offset: 8}
+		place = ui.Placement{Side: ui.SideBottom, Align: style.Start, Offset: 8, SwallowOutside: true}
 	}
 
 	getBtnColors := func() (bg, hoverBg, fg style.Color) {
@@ -1594,6 +1547,7 @@ func (a *App) renderAudioQualityButton(darkTopDown bool) {
 	btnAttrs := []style.Attr{
 		style.Padding(padV, padH),
 		style.Radius(radius),
+		style.HitSlop(4),
 		style.Align(style.Center),
 		style.Justify(style.Center),
 		style.NoShrink(true),
@@ -1817,6 +1771,7 @@ func (a *App) renderLoopModeButton(darkOverlay bool) {
 			style.Width(42),
 			style.Height(30),
 			style.Radius(8),
+			style.HitSlop(4),
 			style.Align(style.Center),
 			style.Justify(style.Center),
 			style.Cursor(style.CursorPointer),
@@ -1949,7 +1904,7 @@ func (a *App) renderLoopModeButton(darkOverlay bool) {
 				}
 			})
 		})
-	}, ui.Placement{Side: ui.SideTop, Align: style.Center, Offset: 10})
+	}, ui.Placement{Side: ui.SideTop, Align: style.Center, Offset: 10, SwallowOutside: true})
 }
 
 func (a *App) renderVolumePopover() {
@@ -2070,7 +2025,7 @@ func (a *App) renderVolumePopover() {
 		).Key("bar-vol-mute").OnClick(func() {
 			a.player.ToggleMute()
 		})
-	}, ui.Placement{Side: ui.SideTop, Align: style.Center, Offset: 10})
+	}, ui.Placement{Side: ui.SideTop, Align: style.Center, Offset: 10, SwallowOutside: true})
 }
 
 func (a *App) renderQueueDrawer() {
@@ -2296,7 +2251,7 @@ func (a *App) renderLoginModal() {
 					style.TextColor(func() style.Color { return a.palette().TextSecondary }),
 					style.TextAlign(style.Center),
 				)
-				inp := a.bindTextInput(ui.TextInput(a.cookieInput).
+				inp := ui.TextInput(a.cookieInput).
 					Placeholder("SESSDATA=...; bili_jct=...; DedeUserID=...").
 					OnSubmit(func() {
 						a.dataMu.RLock()
@@ -2305,7 +2260,7 @@ func (a *App) renderLoginModal() {
 						if !busy {
 							a.LoginWithCookie(a.cookieInput.Peek())
 						}
-					}))
+					})
 				inp.Key("cookie-input").Style(style.Width(style.Fill))
 
 				ui.Dynamic(func() {
@@ -2409,9 +2364,9 @@ func (a *App) renderLyricSearchModal() {
 				})
 
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-					inp := a.bindTextInput(ui.TextInput(a.lyricSearchInput).Placeholder("输入歌名或歌手名…").OnSubmit(func() {
+					inp := ui.TextInput(a.lyricSearchInput).Placeholder("输入歌名或歌手名…").OnSubmit(func() {
 						a.SearchLyricCandidates(a.lyricSearchInput.Peek())
-					}))
+					})
 					inp.Key("lrc-search-input").Style(style.Grow(1))
 					ui.PrimaryButton("搜索").Key("lrc-search-go").OnClick(func() {
 						a.SearchLyricCandidates(a.lyricSearchInput.Peek())
@@ -2794,9 +2749,9 @@ func (a *App) renderRenamePlaylistModal() {
 			style.SingleLine(true),
 		)
 
-		inp := a.bindTextInput(ui.TextInput(a.renamePlInput).Placeholder("输入新的歌单名称…").OnSubmit(func() {
+		inp := ui.TextInput(a.renamePlInput).Placeholder("输入新的歌单名称…").OnSubmit(func() {
 			a.submitRenamePlaylist()
-		}))
+		})
 		inp.Key("renamepl-input").Label("新的歌单名称").AutoFocus().Style(style.Width(style.Fill))
 		inp.SetTextSelection(0, math.MaxInt)
 		a.renamePlInputEl = inp

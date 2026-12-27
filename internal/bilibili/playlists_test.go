@@ -80,17 +80,9 @@ func TestPlaylistTitleFilteringAndRanking(t *testing.T) {
 		if items[1].BVID != "BV1en001" || items[1].Title != "2010-2020年欧美流行神曲TOP100" {
 			t.Fatalf("expected cleaned title on items[1], got %+v", items[1])
 		}
-	})
-
-	t.Run("StudyCategoryMatchesStudyKeywords", func(t *testing.T) {
-		if !matchesPlaylistCategory(PlaylistCatStudy, "【超长歌单】9小时补作业必备专属音乐合集") {
-			t.Fatalf("expected homework playlist to match study")
-		}
-		if !matchesPlaylistCategory(PlaylistCatStudy, "【时长8小时】适合看书听的轻音乐，专心写作业") {
-			t.Fatalf("expected reading light music to match study")
-		}
-		if matchesPlaylistCategory(PlaylistCatStudy, "【车载U盘】分P版，盘点100首华语经典老歌合集") {
-			t.Fatalf("did not expect car USB playlist to match study")
+		if !matchesPlaylistCategory(PlaylistCatStudy, "【超长歌单】9小时补作业必备专属音乐合集") ||
+			matchesPlaylistCategory(PlaylistCatStudy, "【车载U盘】分P版，盘点100首华语经典老歌合集") {
+			t.Fatalf("unexpected study category relevance classification")
 		}
 	})
 }

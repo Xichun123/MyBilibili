@@ -2,6 +2,7 @@ package bilibili
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -78,6 +79,15 @@ type SeasonInfo struct {
 	Episodes []SeasonEpisode `json:"episodes,omitempty"`
 }
 
+// Equal 比较两份合集信息的所有字段（含分集列表），供 MyGo 响应式列表与 Store 复用。
+func (s SeasonInfo) Equal(o SeasonInfo) bool {
+	return s.ID == o.ID &&
+		s.MID == o.MID &&
+		s.Title == o.Title &&
+		s.CoverURL == o.CoverURL &&
+		slices.Equal(s.Episodes, o.Episodes)
+}
+
 // VideoDetail 表示视频详情与分 P 信息。
 type VideoDetail struct {
 	BVID      string      `json:"bvid"`
@@ -91,6 +101,26 @@ type VideoDetail struct {
 	ArtistMID int64       `json:"artist_mid"`
 	Pages     []VideoPage `json:"pages"`
 	Season    *SeasonInfo `json:"season,omitempty"`
+}
+
+// Equal 比较两份视频详情的所有字段（含分 P 与合集值比较），供 MyGo 响应式列表与 Store 复用。
+func (d VideoDetail) Equal(o VideoDetail) bool {
+	if d.BVID != o.BVID ||
+		d.AID != o.AID ||
+		d.CID != o.CID ||
+		d.Title != o.Title ||
+		d.Desc != o.Desc ||
+		d.CoverURL != o.CoverURL ||
+		d.Duration != o.Duration ||
+		d.Artist != o.Artist ||
+		d.ArtistMID != o.ArtistMID ||
+		!slices.Equal(d.Pages, o.Pages) {
+		return false
+	}
+	if (d.Season == nil) != (o.Season == nil) {
+		return false
+	}
+	return d.Season == nil || d.Season.Equal(*o.Season)
 }
 
 // ToTracks 将视频详情展开为一个或多个单曲。
@@ -145,6 +175,19 @@ type AudioStream struct {
 	IsFLAC       bool     `json:"is_flac"`
 }
 
+// Equal 比较两条音频流描述的所有字段。
+func (a AudioStream) Equal(o AudioStream) bool {
+	return a.ID == o.ID &&
+		a.Codec == o.Codec &&
+		a.MimeType == o.MimeType &&
+		a.Bandwidth == o.Bandwidth &&
+		a.InitRange == o.InitRange &&
+		a.IndexRange == o.IndexRange &&
+		a.QualityLabel == o.QualityLabel &&
+		a.IsFLAC == o.IsFLAC &&
+		slices.Equal(a.URLs, o.URLs)
+}
+
 // VideoStream 描述一条 DASH 纯视频流。
 type VideoStream struct {
 	ID           int      `json:"id"`
@@ -159,6 +202,22 @@ type VideoStream struct {
 	InitRange    string   `json:"init_range"`
 	IndexRange   string   `json:"index_range"`
 	QualityLabel string   `json:"quality_label"`
+}
+
+// Equal 比较两条视频流描述的所有字段。
+func (v VideoStream) Equal(o VideoStream) bool {
+	return v.ID == o.ID &&
+		v.CodecID == o.CodecID &&
+		v.Codec == o.Codec &&
+		v.MimeType == o.MimeType &&
+		v.Width == o.Width &&
+		v.Height == o.Height &&
+		v.FrameRate == o.FrameRate &&
+		v.Bandwidth == o.Bandwidth &&
+		v.InitRange == o.InitRange &&
+		v.IndexRange == o.IndexRange &&
+		v.QualityLabel == o.QualityLabel &&
+		slices.Equal(v.URLs, o.URLs)
 }
 
 // LoudnessInfo 记录服务端可能返回的响度参考元数据。
@@ -180,6 +239,29 @@ type StreamSet struct {
 	Loudness  *LoudnessInfo `json:"loudness,omitempty"`
 	FetchedAt time.Time     `json:"fetched_at"`
 	Deadline  time.Time     `json:"deadline"`
+}
+
+// Equal 比较两份音视频流集合的所有字段。
+func (s StreamSet) Equal(o StreamSet) bool {
+	if s.BVID != o.BVID ||
+		s.CID != o.CID ||
+		s.Duration != o.Duration ||
+		!s.FetchedAt.Equal(o.FetchedAt) ||
+		!s.Deadline.Equal(o.Deadline) ||
+		!slices.EqualFunc(s.Audio, o.Audio, AudioStream.Equal) ||
+		!slices.EqualFunc(s.Video, o.Video, VideoStream.Equal) {
+		return false
+	}
+	if (s.BestAudio == nil) != (o.BestAudio == nil) || (s.BestAudio != nil && !s.BestAudio.Equal(*o.BestAudio)) {
+		return false
+	}
+	if (s.BestVideo == nil) != (o.BestVideo == nil) || (s.BestVideo != nil && !s.BestVideo.Equal(*o.BestVideo)) {
+		return false
+	}
+	if (s.Loudness == nil) != (o.Loudness == nil) || (s.Loudness != nil && *s.Loudness != *o.Loudness) {
+		return false
+	}
+	return true
 }
 
 // 常用 B 站音频品质档位 ID。
@@ -285,6 +367,20 @@ type Session struct {
 	TicketExpireAt  time.Time `json:"ticket_expire_at,omitempty"`
 }
 
+// Equal 按时区无关的瞬间比较 Session 的全部凭据与过期时间。
+func (s Session) Equal(o Session) bool {
+	return s.SESSDATA == o.SESSDATA &&
+		s.BiliJCT == o.BiliJCT &&
+		s.DedeUserID == o.DedeUserID &&
+		s.DedeUserIDCkMd5 == o.DedeUserIDCkMd5 &&
+		s.RefreshToken == o.RefreshToken &&
+		s.Buvid3 == o.Buvid3 &&
+		s.Buvid4 == o.Buvid4 &&
+		s.BNut == o.BNut &&
+		s.BiliTicket == o.BiliTicket &&
+		s.TicketExpireAt.Equal(o.TicketExpireAt)
+}
+
 // LoggedIn 判断是否已持有用户登录态。
 func (s Session) LoggedIn() bool {
 	return s.SESSDATA != "" && s.DedeUserID != ""
@@ -337,6 +433,11 @@ type Folder struct {
 type FolderPage struct {
 	Tracks  []Track `json:"tracks"`
 	HasMore bool    `json:"has_more"`
+}
+
+// Equal 比较两页收藏夹曲目数据。
+func (p FolderPage) Equal(o FolderPage) bool {
+	return p.HasMore == o.HasMore && slices.Equal(p.Tracks, o.Tracks)
 }
 
 // SubtitleTrack 描述 B 站自带的一条字幕轨。

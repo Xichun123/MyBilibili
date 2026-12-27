@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +81,37 @@ type Snapshot struct {
 	LastError          string
 }
 
+// Equal 比较两份播放器快照的所有展示与状态字段，供 MyGo 响应式 Store / 列表判等使用。
+func (s Snapshot) Equal(o Snapshot) bool {
+	if s.QueueIndex != o.QueueIndex ||
+		s.Playing != o.Playing ||
+		s.Loading != o.Loading ||
+		s.Buffering != o.Buffering ||
+		s.Position != o.Position ||
+		s.Duration != o.Duration ||
+		s.Volume != o.Volume ||
+		s.Muted != o.Muted ||
+		s.Speed != o.Speed ||
+		s.LoopMode != o.LoopMode ||
+		s.VideoMode != o.VideoMode ||
+		s.VideoReady != o.VideoReady ||
+		s.HasVideo != o.HasVideo ||
+		s.AudioQuality != o.AudioQuality ||
+		s.AudioQualityID != o.AudioQualityID ||
+		s.PreferredAudioID != o.PreferredAudioID ||
+		s.OfflinePlaying != o.OfflinePlaying ||
+		s.VideoQuality != o.VideoQuality ||
+		s.StatusText != o.StatusText ||
+		s.LastError != o.LastError {
+		return false
+	}
+	if (s.Track == nil) != (o.Track == nil) || (s.Track != nil && *s.Track != *o.Track) {
+		return false
+	}
+	return slices.Equal(s.Queue, o.Queue) &&
+		slices.Equal(s.AvailableQualities, o.AvailableQualities)
+}
+
 // RoomInterceptor 在加入「一起听」房间时拦截本地播控操作并交由房间同步引擎处理。
 // 返回 true 表示房间已接管（不再执行本地直接变更）；返回 false 表示回退本地单人执行。
 type RoomInterceptor interface {
@@ -106,6 +138,18 @@ type RemotePlaybackTarget struct {
 	LoopMode   LoopMode
 	ForceSeek  bool
 	DriftLimit time.Duration
+}
+
+// Equal 比较两份远端同步目标状态的全部字段。
+func (t RemotePlaybackTarget) Equal(o RemotePlaybackTarget) bool {
+	return t.Index == o.Index &&
+		t.Playing == o.Playing &&
+		t.Position == o.Position &&
+		t.Speed == o.Speed &&
+		t.LoopMode == o.LoopMode &&
+		t.ForceSeek == o.ForceSeek &&
+		t.DriftLimit == o.DriftLimit &&
+		slices.Equal(t.Queue, o.Queue)
 }
 
 // TrackDisplayFunc 将 B 站原始曲目解析为面向系统媒体控制（锁屏 / 通知栏 / 蓝牙车机）的展示标题、歌手与专辑信息。

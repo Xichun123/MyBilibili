@@ -717,6 +717,7 @@ func (a *App) renderDesktopCommentsPanel(pal Palette, textMain, textSub, textMut
 		attrs := []style.Attr{
 			style.Padding(4, 10),
 			style.Radius(12),
+			style.HitSlop(4),
 			style.Background(bg),
 			style.Cursor(style.CursorPointer),
 		}
@@ -801,6 +802,7 @@ func (a *App) renderDesktopCommentsPanel(pal Palette, textMain, textSub, textMut
 					btn := ui.Row().Key("cmt-rebind").Role(ui.RoleButton).Label("更换匹配的网易云歌曲").Style(
 						style.Padding(3, 8),
 						style.Radius(8),
+						style.HitSlop(4),
 						style.Gap(4),
 						style.Align(style.Center),
 						style.Background(colorWhite.Alpha(0.09)),
@@ -1012,14 +1014,14 @@ func (a *App) renderDesktopCommentCard(pal Palette, track bilibili.Track, item c
 		if truncated && !expanded {
 			displayText = folded
 		}
-		ui.Text(displayText).Style(style.FontSize(13.5), style.LineHeight(1.55), style.TextColor(textMain.Alpha(0.92)), style.Width(style.Fill))
+		ui.Text(displayText).Selectable().Style(style.FontSize(13.5), style.LineHeight(1.55), style.TextColor(textMain.Alpha(0.92)), style.Width(style.Fill))
 		if truncated {
 			lbl := "展开全文"
 			if expanded {
 				lbl = "收起"
 			}
 			ui.Row().Style(style.Align(style.Center)).Children(func() {
-				toggle := ui.Box().Key(fmt.Sprintf("desk-cmt-fold-%s", item.ID)).Style(style.Padding(2, 0), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(lbl)
+				toggle := ui.Box().Key(fmt.Sprintf("desk-cmt-fold-%s", item.ID)).Style(style.Padding(2, 0), style.HitSlop(4), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(lbl)
 				toggle.Children(func() {
 					ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(style.Hex("#FF7A93")), style.NoWrap(true))
 				})
@@ -1045,6 +1047,7 @@ func (a *App) renderDesktopCommentCard(pal Palette, track bilibili.Track, item c
 						Style(
 							style.Padding(3, 8),
 							style.Radius(10),
+							style.HitSlop(4),
 							style.Background(pal.Accent.Alpha(0.18)),
 							style.Hover(style.Background(pal.Accent.Alpha(0.28))),
 							style.Cursor(style.CursorPointer),
@@ -1072,7 +1075,7 @@ func (a *App) renderDesktopCommentCard(pal Palette, track bilibili.Track, item c
 			}
 			ui.Row().Style(style.Width(style.Fill), style.Padding(7, 10), style.Radius(8), style.Background(colorWhite.Alpha(0.045)), style.Gap(8)).Children(func() {
 				ui.Box().Style(style.Width(2), style.Height(style.Fill), style.Radius(1), style.Background(pal.Accent.Alpha(0.55)), style.NoShrink(true))
-				ui.Text(qText).Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(qColor), style.Grow(1), style.MinWidth(0))
+				ui.Text(qText).Selectable().Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(qColor), style.Grow(1), style.MinWidth(0))
 			})
 		}
 
@@ -1088,6 +1091,7 @@ func (a *App) renderDesktopCommentCard(pal Palette, track bilibili.Track, item c
 					Style(
 						style.Padding(4, 10),
 						style.Radius(8),
+						style.HitSlop(4),
 						style.Gap(4),
 						style.Align(style.Center),
 						style.Background(colorWhite.Alpha(0.065)),
@@ -1139,7 +1143,7 @@ func (a *App) renderDesktopFloorReplies(track bilibili.Track, parent comments.Co
 		case errMsg != "":
 			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 				ui.Text(errMsg).Style(style.FontSize(12), style.TextColor(textMuted))
-				retry := ui.Box().Key("desk-fl-retry-"+parent.ID).Style(style.Padding(2, 8), style.Radius(8), style.Background(colorWhite.Alpha(0.1)), style.Cursor(style.CursorPointer))
+				retry := ui.Box().Key("desk-fl-retry-"+parent.ID).Style(style.Padding(2, 8), style.Radius(8), style.HitSlop(4), style.Background(colorWhite.Alpha(0.1)), style.Cursor(style.CursorPointer))
 				retry.Children(func() {
 					ui.Text("重试").Style(style.FontSize(11), style.TextColor(textMain))
 				})
@@ -1178,7 +1182,7 @@ func (a *App) renderDesktopFloorReplies(track bilibili.Track, parent comments.Co
 					if rep.BeReplied != nil && !rep.BeReplied.Deleted && rep.BeReplied.Author != "" && rep.BeReplied.ID != parent.ID {
 						body = "回复 @" + rep.BeReplied.Author + "：" + body
 					}
-					ui.Text(body).Style(style.FontSize(12.5), style.LineHeight(1.45), style.TextColor(textMain.Alpha(0.86)), style.Padding(0, 0, 0, 26))
+					ui.Text(body).Selectable().Style(style.FontSize(12.5), style.LineHeight(1.45), style.TextColor(textMain.Alpha(0.86)), style.Padding(0, 0, 0, 26))
 				})
 			}
 			if hasMore {
@@ -1190,6 +1194,7 @@ func (a *App) renderDesktopFloorReplies(track bilibili.Track, parent comments.Co
 					moreBtn := ui.Box().Key("desk-fl-more-"+parent.ID).Role(ui.RoleButton).Label(moreLbl).Style(
 						style.Padding(4, 12),
 						style.Radius(10),
+						style.HitSlop(4),
 						style.Background(colorWhite.Alpha(0.08)),
 						style.Hover(style.Background(colorWhite.Alpha(0.14))),
 						style.Cursor(style.CursorPointer),
@@ -1415,7 +1420,7 @@ func (a *App) renderMobileCommentsSheet() {
 						if runtime.GOOS == "android" || runtime.GOOS == "ios" {
 							scrollPadR = 0
 						}
-						ui.ScrollView().Key(scrollKey).TrackScroll(a.scrollStateFor(scrollKey)).Style(style.Height(func() style.Length { return style.Px(getListH()) }), style.Width(style.Fill)).Children(func() {
+						ui.ScrollView().Key(scrollKey).KeyboardDismiss().TrackScroll(a.scrollStateFor(scrollKey)).Style(style.Height(func() style.Length { return style.Px(getListH()) }), style.Width(style.Fill)).Children(func() {
 							ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(0, scrollPadR, 16, 0)).Children(func() {
 								ui.Dynamic(func() {
 									a.commentsVer.Get()
@@ -1520,14 +1525,14 @@ func (a *App) renderMobileCommentCard(mp mobilePalette, track bilibili.Track, it
 		if truncated && !expanded {
 			displayText = folded
 		}
-		ui.Text(displayText).Style(style.FontSize(13.5), style.FontWeight(400), style.LineHeight(1.5), style.TextColor(mp.Text.Alpha(0.92)), style.Width(style.Fill))
+		ui.Text(displayText).Selectable().Style(style.FontSize(13.5), style.FontWeight(400), style.LineHeight(1.5), style.TextColor(mp.Text.Alpha(0.92)), style.Width(style.Fill))
 		if truncated {
 			lbl := "展开全文"
 			if expanded {
 				lbl = "收起"
 			}
 			ui.Row().Style(style.Align(style.Center)).Children(func() {
-				toggle := ui.Box().Key("mob-cmt-fold-"+item.ID).Style(style.Padding(2, 0), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(lbl)
+				toggle := ui.Box().Key("mob-cmt-fold-"+item.ID).Style(style.Padding(2, 0), style.HitSlop(6, 4), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(lbl)
 				toggle.Children(func() {
 					ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(style.Hex("#FF7A93")), style.NoWrap(true))
 				})
@@ -1568,14 +1573,14 @@ func (a *App) renderMobileCommentCard(mp mobilePalette, track bilibili.Track, it
 			}
 			ui.Row().Style(style.Width(style.Fill), style.Padding(6, 9), style.Radius(8), style.Background(colorWhite.Alpha(0.05)), style.Gap(7)).Children(func() {
 				ui.Box().Style(style.Width(2), style.Height(style.Fill), style.Radius(1), style.Background(mp.Accent.Alpha(0.55)), style.NoShrink(true))
-				ui.Text(qText).Style(style.FontSize(11.5), style.LineHeight(1.4), style.TextColor(qCol), style.Grow(1), style.MinWidth(0))
+				ui.Text(qText).Selectable().Style(style.FontSize(11.5), style.LineHeight(1.4), style.TextColor(qCol), style.Grow(1), style.MinWidth(0))
 			})
 		}
 
 		if item.ReplyCount > 0 || len(item.PreviewReplies) > 0 {
 			lbl := fmt.Sprintf("查看 %d 条回复", max(item.ReplyCount, len(item.PreviewReplies)))
 			ui.Row().Style(style.Align(style.Center)).Children(func() {
-				btn := ui.Row().Key("mob-cmt-fl-"+item.ID).Style(style.Height(26), style.Padding(0, 10), style.Radius(13), style.Background(colorWhite.Alpha(0.08)), style.Align(style.Center), style.Gap(4), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(lbl)
+				btn := ui.Row().Key("mob-cmt-fl-"+item.ID).Style(style.Height(26), style.Padding(0, 10), style.Radius(13), style.HitSlop(6, 4), style.Background(colorWhite.Alpha(0.08)), style.Align(style.Center), style.Gap(4), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(lbl)
 				btn.Children(func() {
 					ui.Text(lbl).Style(style.FontSize(11.5), style.TextColor(mp.TextSub), style.NoWrap(true))
 					ui.Icon(iconChevronRight).Style(style.Width(12), style.Height(12), style.TextColor(mp.TextMuted))
@@ -1615,7 +1620,7 @@ func (a *App) renderMobileFloorSubView(mp mobilePalette, floorID string, getList
 		flPadR = 0
 	}
 	scrollKey := "mob-fl-scroll-" + floorID
-	ui.ScrollView().Key(scrollKey).TrackScroll(a.scrollStateFor(scrollKey)).Style(style.Height(func() style.Length { return style.Px(getListH()) }), style.Width(style.Fill)).Children(func() {
+	ui.ScrollView().Key(scrollKey).KeyboardDismiss().TrackScroll(a.scrollStateFor(scrollKey)).Style(style.Height(func() style.Length { return style.Px(getListH()) }), style.Width(style.Fill)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(0, flPadR, 16, 0)).Children(func() {
 			ui.Dynamic(func() {
 				a.commentsVer.Get()
@@ -1665,7 +1670,7 @@ func (a *App) renderMobileFloorSubView(mp mobilePalette, floorID string, getList
 						ui.Text(parent.Author).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(mp.Text), style.SingleLine(true))
 						ui.Text("楼主").Style(style.FontSize(10.5), style.TextColor(mp.Accent), style.NoWrap(true))
 					})
-					ui.Text(parent.Content).Style(style.FontSize(13.5), style.LineHeight(1.5), style.TextColor(mp.Text))
+					ui.Text(parent.Content).Selectable().Style(style.FontSize(13.5), style.LineHeight(1.5), style.TextColor(mp.Text))
 				})
 
 				switch {
@@ -1706,7 +1711,7 @@ func (a *App) renderMobileFloorSubView(mp mobilePalette, floorID string, getList
 							if rep.BeReplied != nil && !rep.BeReplied.Deleted && rep.BeReplied.Author != "" && rep.BeReplied.ID != parent.ID {
 								body = "回复 @" + rep.BeReplied.Author + "：" + body
 							}
-							ui.Text(body).Style(style.FontSize(13), style.FontWeight(400), style.LineHeight(1.48), style.TextColor(mp.Text.Alpha(0.88)))
+							ui.Text(body).Selectable().Style(style.FontSize(13), style.FontWeight(400), style.LineHeight(1.48), style.TextColor(mp.Text.Alpha(0.88)))
 						})
 					}
 					if hasMore {

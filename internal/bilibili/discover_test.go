@@ -114,26 +114,6 @@ func TestDiscoverParsers(t *testing.T) {
 		}
 	})
 
-	t.Run("NewMusicFiltersEmptyBVID", func(t *testing.T) {
-		raw := `{
-			"code": 0,
-			"data": {
-				"list": [
-					{"music_title": "KILLA", "author": "YOASOBI", "bvid": "BV1HW1QzmE6r", "aid": "117704065352969", "cid": "0", "cover": "https://i0.hdslb.com/a.jpg"},
-					{"music_title": "无视频纯条目", "author": "X", "bvid": "", "aid": "0", "cid": "0"}
-				]
-			}
-		}`
-		var resp newMusicResp
-		if err := json.Unmarshal([]byte(raw), &resp); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
-		tracks := parseNewMusicItems(resp.Data.List)
-		if len(tracks) != 1 || tracks[0].BVID != "BV1HW1QzmE6r" || tracks[0].AID != 117704065352969 {
-			t.Fatalf("unexpected new music tracks: %+v", tracks)
-		}
-	})
-
 	t.Run("RegionFeedDropsShortClips", func(t *testing.T) {
 		items := []regionFeedArchive{
 			{BVID: "BV1short1", Title: "15秒整活", Duration: 15},

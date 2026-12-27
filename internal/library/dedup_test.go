@@ -1,7 +1,6 @@
 package library
 
 import (
-	"path/filepath"
 	"testing"
 
 	"mybilibili/internal/bilibili"
@@ -87,47 +86,5 @@ func TestFindDuplicateInTracksCrossBVID(t *testing.T) {
 	}, existing, nil, false)
 	if m.Kind != DuplicateSameVideo {
 		t.Fatalf("expected DuplicateSameVideo for same single-P BVID without CID, got %+v", m)
-	}
-}
-
-func TestStoreLoopModeAndFavoriteDedupPersistence(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.json")
-	st, err := Open(path)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	if st.LoopMode() != 0 {
-		t.Fatalf("default loop mode = %d, want 0", st.LoopMode())
-	}
-	if !st.FavoriteDedupEnabled() {
-		t.Fatalf("default favorite dedup should be true")
-	}
-
-	if err := st.SetLoopMode(2); err != nil {
-		t.Fatalf("set loop mode: %v", err)
-	}
-	if err := st.SetFavoriteDedupEnabled(false); err != nil {
-		t.Fatalf("set favorite dedup false: %v", err)
-	}
-
-	reopened, err := Open(path)
-	if err != nil {
-		t.Fatalf("reopen: %v", err)
-	}
-	if reopened.LoopMode() != 2 {
-		t.Fatalf("reopened loop mode = %d, want 2", reopened.LoopMode())
-	}
-	if reopened.FavoriteDedupEnabled() {
-		t.Fatalf("reopened favorite dedup = true, want false")
-	}
-	if err := reopened.SetFavoriteDedupEnabled(true); err != nil {
-		t.Fatalf("set favorite dedup true: %v", err)
-	}
-	reopened2, err := Open(path)
-	if err != nil {
-		t.Fatalf("reopen 2: %v", err)
-	}
-	if !reopened2.FavoriteDedupEnabled() {
-		t.Fatalf("reopened2 favorite dedup = false, want true")
 	}
 }

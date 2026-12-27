@@ -18,12 +18,11 @@ const test = base.extend<{}, { installed: void }>({
 });
 
 async function snap(app: { screenshot: (label?: string) => Promise<string> }, name: string) {
+  if (!auditDir) return;
   await new Promise((r) => setTimeout(r, 420));
   const path = await app.screenshot(name);
-  if (auditDir) {
-    mkdirSync(auditDir, { recursive: true });
-    copyFileSync(path, resolve(auditDir, `${name}.png`));
-  }
+  mkdirSync(auditDir, { recursive: true });
+  copyFileSync(path, resolve(auditDir, `${name}.png`));
 }
 
 test.describe('Android Mobile', { platforms: ['android'] }, () => {
@@ -48,9 +47,6 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
     await expect(screen.getByText('正在筛选多 P 歌单')).toBeHidden({ timeout: 20_000 });
     await expect(screen.getByRole('button', /合集|歌单|精选|神仙|分[pP]/).first()).toBeVisible({ timeout: 10_000 });
     await snap(app, '01b-discover-playlists-dark');
-    await screen.getByRole('button', '学习').tap();
-    await expect(screen.getByText('正在筛选多 P 歌单')).toBeHidden({ timeout: 20_000 });
-    await snap(app, '01c-discover-playlists-study-dark');
     await screen.getByRole('button', '热歌').tap();
     await expect(screen.getByRole('button', '播放全部')).toBeVisible({ timeout: 15_000 });
 
@@ -115,7 +111,7 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
     await screen.getByRole('button', '离线').tap();
     await snap(app, '07-library-offline');
 
-    // 4. 设置页一级清爽概览（深色）+ 二级子页验证防重开关与美化后的 GitHub 开源仓库卡片
+    // 4. 设置页一级清爽概览（深色）+ 二级子页验证防重开关
     await screen.getByText('设置').last().tap();
     await expect(screen.getByRole('button', '外观主题')).toBeVisible({ timeout: 8_000 });
     await snap(app, '08-settings-dark');
@@ -126,18 +122,6 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
     await mobDedup.tap();
     await snap(app, '08b-playback-dedup');
     await mobDedup.tap();
-
-    await screen.scrollTo('bottom');
-    const mobSmartTitle = screen.getByRole('switch', '自动精简 B 站视频标题');
-    await expect(mobSmartTitle).toBeVisible({ timeout: 5_000 });
-    await mobSmartTitle.tap();
-    await snap(app, '08b2-playback-smart-title');
-    await mobSmartTitle.tap();
-    await screen.getByRole('button', '返回设置').tap();
-
-    await screen.getByRole('button', '软件更新').tap();
-    await expect(screen.getByRole('button', 'GitHub 地址')).toBeVisible({ timeout: 8_000 });
-    await snap(app, '08c-update-github');
     await screen.getByRole('button', '返回设置').tap();
 
     // 未登录态验证登录底部抽屉（扫码 + 粘贴 Cookie 无状态串味）
@@ -165,16 +149,6 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
     await screen.getByText('发现').last().tap();
     await expect(screen.getByText('发现音乐').first()).toBeVisible({ timeout: 8_000 });
     await snap(app, '12-discover-light');
-
-    // 浅色主题下打开 Vaul 登录抽屉（仅未登录态）
-    if (needLogin) {
-      await screen.getByText('曲库').last().tap();
-      await expect(screen.getByRole('button', '立即登录')).toBeVisible({ timeout: 5_000 });
-      await screen.getByRole('button', '立即登录').tap();
-      await expect(screen.getByRole('button', '粘贴 Cookie')).toBeVisible({ timeout: 5_000 });
-      await snap(app, '12b-login-sheet-light');
-      await device.back();
-    }
 
     // 切回深色主题
     await screen.getByText('设置').last().tap();

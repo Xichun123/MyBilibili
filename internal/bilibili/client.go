@@ -826,11 +826,6 @@ func (c *Client) PageCount(ctx context.Context, bvid string) (int, error) {
 	return n, nil
 }
 
-// MusicRanking 获取 B 站音乐综合热歌榜第一页（兼容已有调用入口）。
-func (c *Client) MusicRanking(ctx context.Context) ([]Track, error) {
-	return c.MusicHotRank(ctx, 1)
-}
-
 // VideoDetail 获取视频详情、全部分 P 与关联合集信息。
 func (c *Client) VideoDetail(ctx context.Context, bvid string) (VideoDetail, error) {
 	bvid = ExtractBVID(bvid)
