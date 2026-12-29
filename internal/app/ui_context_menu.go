@@ -113,16 +113,6 @@ func (a *App) buildTrackContextMenu(m *ui.Menu, tr bilibili.Track, opts trackMen
 		})
 	}
 
-	if opts.localPlaylistID != "" {
-		plID := opts.localPlaylistID
-		m.Item("从当前歌单移除").Danger().OnClick(func() {
-			if err := a.store.RemoveTrackFromPlaylist(plID, tr.Key()); err == nil {
-				bumpSig(a.libraryVer)
-				a.showToast("已从歌单移除")
-			}
-		})
-	}
-
 	m.Separator()
 
 	m.Item("编辑歌名 / 歌手…").OnClick(func() {
@@ -132,17 +122,11 @@ func (a *App) buildTrackContextMenu(m *ui.Menu, tr bilibili.Track, opts trackMen
 		a.OpenEditTrackMeta(tr)
 	})
 
-	if pct, busy := a.downloadPct(tr.Key()); busy {
+	pct, downloadBusy := a.downloadPct(tr.Key())
+	isPinned := !downloadBusy && a.cacheMgr != nil && a.cacheMgr.IsPinned(tr.Key())
+	if downloadBusy {
 		m.Item(fmt.Sprintf("正在离线下载 (%d%%)", pct)).Disabled(true)
-	} else if a.cacheMgr != nil && a.cacheMgr.IsPinned(tr.Key()) {
-		m.Item("删除离线文件").Danger().OnClick(func() {
-			if a.cacheMgr != nil {
-				_ = a.cacheMgr.DeletePinned(tr.Key())
-			}
-			bumpSig(a.cacheVer)
-			a.showToast("已删除离线文件")
-		})
-	} else if !opts.inDownloads {
+	} else if !isPinned && !opts.inDownloads {
 		m.Item("离线下载").OnClick(func() {
 			a.DownloadTrack(tr)
 		})
@@ -180,12 +164,33 @@ func (a *App) buildTrackContextMenu(m *ui.Menu, tr bilibili.Track, opts trackMen
 		})
 	}
 
-	if opts.queueIndex >= 0 {
-		idx := opts.queueIndex
+	// 所有破坏性操作统一沉底，并用分隔线与常规菜单项隔离以防误触。
+	if opts.localPlaylistID != "" || isPinned || opts.queueIndex >= 0 {
 		m.Separator()
-		m.Item("从队列移除").Danger().OnClick(func() {
-			a.player.RemoveFromQueue(idx)
-		})
+		if opts.localPlaylistID != "" {
+			plID := opts.localPlaylistID
+			m.Item("从当前歌单移除").Danger().OnClick(func() {
+				if err := a.store.RemoveTrackFromPlaylist(plID, tr.Key()); err == nil {
+					bumpSig(a.libraryVer)
+					a.showToast("已从歌单移除")
+				}
+			})
+		}
+		if isPinned {
+			m.Item("删除离线文件").Danger().OnClick(func() {
+				if a.cacheMgr != nil {
+					_ = a.cacheMgr.DeletePinned(tr.Key())
+				}
+				bumpSig(a.cacheVer)
+				a.showToast("已删除离线文件")
+			})
+		}
+		if opts.queueIndex >= 0 {
+			idx := opts.queueIndex
+			m.Item("从队列移除").Danger().OnClick(func() {
+				a.player.RemoveFromQueue(idx)
+			})
+		}
 	}
 }
 
@@ -239,6 +244,7 @@ func (a *App) buildSidebarPlaylistContextMenu(m *ui.Menu, pl library.Playlist) {
 			a.openRenamePlaylist(latest)
 		}
 	})
+	m.Separator()
 	m.Item("删除歌单").Danger().OnClick(func() {
 		_ = a.store.DeletePlaylist(plID)
 		bumpSig(a.libraryVer)

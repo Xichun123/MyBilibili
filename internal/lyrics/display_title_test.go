@@ -77,3 +77,166 @@ func TestParseTrackDisplayTitleMultiPGenericPartFallback(t *testing.T) {
 		t.Fatalf("expected cleaned part title, got %+v", got2)
 	}
 }
+
+func assertBalancedBrackets(t *testing.T, s string) {
+	t.Helper()
+	var stack []rune
+	for _, r := range s {
+		switch r {
+		case '(', '（', '[', '【':
+			stack = append(stack, r)
+		case ')', '）', ']', '】':
+			if len(stack) == 0 || !bracketsMatch(stack[len(stack)-1], r) {
+				t.Fatalf("unbalanced closing bracket %q in %q", r, s)
+			}
+			stack = stack[:len(stack)-1]
+		}
+	}
+	if len(stack) > 0 {
+		t.Fatalf("unclosed left bracket(s) %q in %q", string(stack), s)
+	}
+}
+
+func TestParseDisplayTitleNoUnclosedBrackets(t *testing.T) {
+	cases := []struct {
+		name       string
+		raw        string
+		uploader   string
+		extraNoise []string
+		wantTitle  string
+		wantArtist string
+	}{
+		{
+			name:       "paren_with_trailing_live_tag",
+			raw:        "【4K无损】周杰伦 - 晴天 (叶惠美专辑官方高清现场版 Live)",
+			uploader:   "经典现场",
+			wantTitle:  "晴天 (叶惠美专辑官方高清现场版 Live)",
+			wantArtist: "周杰伦",
+		},
+		{
+			name:       "paren_with_inline_separator_noise",
+			raw:        "周杰伦 - 晴天 (叶惠美专辑官方高清现场版 - 官方MV)",
+			uploader:   "经典现场",
+			wantTitle:  "晴天 (叶惠美专辑官方高清现场版)",
+			wantArtist: "周杰伦",
+		},
+		{
+			name:       "en_remastered_version_in_paren",
+			raw:        "宇多田光 - First Love (2022 Remastered Ver.)",
+			uploader:   "日音收藏",
+			wantTitle:  "First Love (2022 Remastered Ver.)",
+			wantArtist: "宇多田光",
+		},
+		{
+			name:       "en_remastered_live_in_paren",
+			raw:        "Utada Hikaru - First Love (2022 Remastered Live)",
+			uploader:   "JPopArchive",
+			wantTitle:  "First Love (2022 Remastered Live)",
+			wantArtist: "Utada Hikaru",
+		},
+		{
+			name:       "en_remastered_sep_official_audio",
+			raw:        "Utada Hikaru - First Love (2022 Remastered - Official Audio)",
+			uploader:   "JPopArchive",
+			wantTitle:  "First Love (2022 Remastered)",
+			wantArtist: "Utada Hikaru",
+		},
+		{
+			name:       "taylors_version_preserved",
+			raw:        "Taylor Swift - Love Story (Taylor's Version)",
+			uploader:   "PopArchive",
+			wantTitle:  "Love Story (Taylor's Version)",
+			wantArtist: "Taylor Swift",
+		},
+		{
+			name:       "fullwidth_paren_with_live",
+			raw:        "周杰伦 - 晴天（叶惠美专辑官方高清现场版 Live）",
+			uploader:   "经典现场",
+			wantTitle:  "晴天（叶惠美专辑官方高清现场版 Live）",
+			wantArtist: "周杰伦",
+		},
+		{
+			name:       "square_bracket_with_remastered_ver",
+			raw:        "Utada Hikaru - First Love [2022 Remastered Ver.]",
+			uploader:   "JPopArchive",
+			wantTitle:  "First Love [2022 Remastered Ver.]",
+			wantArtist: "Utada Hikaru",
+		},
+		{
+			name:       "corner_bracket_with_year",
+			raw:        "周杰伦 - 晴天【叶惠美专辑 2003】",
+			uploader:   "周杰伦",
+			wantTitle:  "晴天【叶惠美专辑 2003】",
+			wantArtist: "周杰伦",
+		},
+		{
+			name:       "truncated_unclosed_cn_paren",
+			raw:        "周杰伦 - 晴天 (叶惠美专辑官方高清现场版",
+			uploader:   "周杰伦",
+			wantTitle:  "晴天 (Live)",
+			wantArtist: "周杰伦",
+		},
+		{
+			name:       "truncated_unclosed_en_paren",
+			raw:        "Utada Hikaru - First Love (2022 Remastered",
+			uploader:   "JPopArchive",
+			wantTitle:  "First Love",
+			wantArtist: "Utada Hikaru",
+		},
+		{
+			name:       "fallback_unclosed_paren",
+			raw:        "晴天 (叶惠美专辑官方高清现场版",
+			uploader:   "某UP主",
+			wantTitle:  "晴天",
+			wantArtist: "",
+		},
+		{
+			name:       "fallback_unclosed_en_paren",
+			raw:        "First Love (2022 Remastered",
+			uploader:   "某UP主",
+			wantTitle:  "First Love",
+			wantArtist: "",
+		},
+		{
+			name:       "extra_noise_strips_closing_paren",
+			raw:        "Utada Hikaru - First Love (2022 Remastered)",
+			uploader:   "JPopArchive",
+			extraNoise: []string{"Remastered)"},
+			wantTitle:  "First Love",
+			wantArtist: "Utada Hikaru",
+		},
+		{
+			name:       "unclosed_fullwidth_and_square_and_corner",
+			raw:        "晴天（现场版",
+			uploader:   "某UP主",
+			wantTitle:  "晴天",
+			wantArtist: "",
+		},
+		{
+			name:       "unclosed_square_bracket",
+			raw:        "First Love [2022 Remastered",
+			uploader:   "某UP主",
+			wantTitle:  "First Love",
+			wantArtist: "",
+		},
+		{
+			name:       "unclosed_corner_bracket",
+			raw:        "晴天【叶惠美专辑",
+			uploader:   "某UP主",
+			wantTitle:  "晴天",
+			wantArtist: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ParseDisplayTitle(tc.raw, tc.uploader, tc.extraNoise)
+			assertBalancedBrackets(t, got.Title)
+			assertBalancedBrackets(t, got.Artist)
+			if got.Title != tc.wantTitle || got.Artist != tc.wantArtist {
+				t.Fatalf("ParseDisplayTitle(%q) = Title:%q Artist:%q; want Title:%q Artist:%q",
+					tc.raw, got.Title, got.Artist, tc.wantTitle, tc.wantArtist)
+			}
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"mybilibili/internal/bilibili"
 )
@@ -206,8 +207,8 @@ func ParseDisplayTitle(rawTitle, uploader string, extraNoise []string) DisplayTi
 }
 
 func finalizeDisplayResult(orig string, res DisplayTitleResult) DisplayTitleResult {
-	res.Title = normalizeSpaces(res.Title)
-	res.Artist = normalizeSpaces(res.Artist)
+	res.Title = normalizeSpaces(stripUnbalancedBrackets(res.Title))
+	res.Artist = normalizeSpaces(stripUnbalancedBrackets(res.Artist))
 	if res.Title == "" {
 		res.Title = orig
 		res.Confident = false
@@ -330,6 +331,7 @@ func stripOnlyNoiseForFallback(orig string, extraNoise []string) string {
 	})
 	s = reDispInlineNoise.ReplaceAllString(s, " ")
 	s = cleanResidualPunct(s)
+	s = stripUnbalancedBrackets(s)
 	return trimEdgePunctuation(s)
 }
 
@@ -429,9 +431,9 @@ func pickCandidateFromClause(clause string, beforeQuote bool, uploader string) s
 	if c == "" {
 		return ""
 	}
-	// 引号后常见如 "陈奕迅 2003红馆现场" 或 "DAOKO × 米津玄师 2017"，取年份/噪声之前的部分
+	// 引号后常见如 "陈奕迅 2003红馆现场" 或 "DAOKO × 米津玄师 2017"，取顶层（非括号内）年份/噪声之前的部分
 	if !beforeQuote {
-		if idx := reDispYearOrTailMarker.FindStringIndex(c); idx != nil && idx[0] > 0 {
+		if idx := findTopLevelIndex(c, reDispYearOrTailMarker); idx != nil && idx[0] > 0 {
 			c = trimEdgePunctuation(c[:idx[0]])
 		}
 	}
@@ -577,7 +579,8 @@ func stripNoiseParensAndInline(s string) string {
 		return seg
 	})
 	s = reDispInlineNoise.ReplaceAllString(s, " ")
-	return cleanResidualPunct(s)
+	s = cleanResidualPunct(s)
+	return stripUnbalancedBrackets(s)
 }
 
 func extractFromSeparator(cleaned, orig, uploader, bracketArtistHint, versionTag string) (DisplayTitleResult, bool) {
@@ -658,28 +661,34 @@ func extractFromSeparator(cleaned, orig, uploader, bracketArtistHint, versionTag
 	}, true
 }
 
-// splitTitleBySeparator 按高优先级分隔符拆分标题，严格保护英文连字符词（如 Anti-Hero、Self-Control）。
+// splitTitleBySeparator 按高优先级分隔符在括号外（顶层）拆分标题，
+// 严格保护英文连字符词（如 Anti-Hero、Self-Control）及括号内的短语（避免切出未闭合左括号）。
 func splitTitleBySeparator(s string) []string {
-	// 1. 先尝试带空格或明确宽分隔符
+	// 1. 先尝试带空格或明确宽分隔符（仅在括号深度为 0 处切分）
 	for _, sep := range []string{" - ", " — ", " – ", " ｜ ", " | ", "｜", "|", " / "} {
-		if strings.Contains(s, sep) {
-			raw := strings.Split(s, sep)
-			out := make([]string, 0, len(raw))
-			for _, item := range raw {
-				if t := strings.TrimSpace(item); t != "" {
-					out = append(out, t)
-				}
-			}
-			if len(out) >= 2 {
-				return out
-			}
+		if parts := splitTopLevel(s, sep); len(parts) >= 2 {
+			return parts
 		}
 	}
 
-	// 2. 再尝试紧凑连字符（- / — / –），但仅在连字符至少一侧为非 ASCII 字母数字（如 CJK/假名/韩文）时拆分，
+	// 2. 再尝试紧凑连字符（- / — / –），同样限定在括号外，且仅在连字符至少一侧为非 ASCII 字母数字时拆分，
 	// 避免误拆 "Anti-Hero"、"Step-by-Step"、"B-Side"、"Hi-Res"。
 	runes := []rune(s)
+	depth := 0
 	for i, r := range runes {
+		if isOpenBracket(r) {
+			depth++
+			continue
+		}
+		if isCloseBracket(r) {
+			if depth > 0 {
+				depth--
+			}
+			continue
+		}
+		if depth > 0 {
+			continue
+		}
 		if r != '-' && r != '—' && r != '–' {
 			continue
 		}
@@ -695,6 +704,81 @@ func splitTitleBySeparator(s string) []string {
 		right := strings.TrimSpace(string(runes[i+1:]))
 		if left != "" && right != "" {
 			return []string{left, right}
+		}
+	}
+	return nil
+}
+
+func isOpenBracket(r rune) bool {
+	switch r {
+	case '(', '（', '[', '【', '《', '「', '『':
+		return true
+	}
+	return false
+}
+
+func isCloseBracket(r rune) bool {
+	switch r {
+	case ')', '）', ']', '】', '》', '」', '』':
+		return true
+	}
+	return false
+}
+
+func splitTopLevel(s, sep string) []string {
+	if !strings.Contains(s, sep) {
+		return nil
+	}
+	var out []string
+	depth := 0
+	start := 0
+	for i := 0; i < len(s); {
+		if depth == 0 && strings.HasPrefix(s[i:], sep) {
+			if item := strings.TrimSpace(s[start:i]); item != "" {
+				out = append(out, item)
+			}
+			i += len(sep)
+			start = i
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if isOpenBracket(r) {
+			depth++
+		} else if isCloseBracket(r) && depth > 0 {
+			depth--
+		}
+		i += sz
+	}
+	if item := strings.TrimSpace(s[start:]); item != "" {
+		out = append(out, item)
+	}
+	if len(out) < 2 {
+		return nil
+	}
+	return out
+}
+
+// findTopLevelIndex 返回正则在括号深度为 0（顶层）处的首个匹配区间，
+// 防止尾噪截断从括号内部腰斩留下未闭合左括号。
+func findTopLevelIndex(s string, re *regexp.Regexp) []int {
+	locs := re.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return nil
+	}
+	depth := 0
+	pos := 0
+	for _, loc := range locs {
+		for pos < loc[0] {
+			r, sz := utf8.DecodeRuneInString(s[pos:])
+			if isOpenBracket(r) {
+				depth++
+			} else if isCloseBracket(r) && depth > 0 {
+				depth--
+			}
+			pos += sz
+		}
+		if depth == 0 {
+			return loc
 		}
 	}
 	return nil
@@ -765,13 +849,13 @@ func hasASCIILetter(s string) bool {
 
 func trimTrailingTailNoise(s string) string {
 	s = strings.TrimSpace(s)
-	if idx := reDispYearOrTailMarker.FindStringIndex(s); idx != nil && idx[0] > 0 {
+	if idx := findTopLevelIndex(s, reDispYearOrTailMarker); idx != nil && idx[0] > 0 {
 		prefix := trimEdgePunctuation(s[:idx[0]])
 		if prefix != "" {
-			return prefix
+			return stripUnbalancedBrackets(prefix)
 		}
 	}
-	return trimEdgePunctuation(s)
+	return trimEdgePunctuation(stripUnbalancedBrackets(s))
 }
 
 func isPureNoiseSegment(s string) bool {
@@ -817,9 +901,104 @@ func isMostlyCJK(s string) bool {
 
 func cleanResidualPunct(s string) string {
 	s = normalizeSpaces(s)
+	s = cleanBracketInteriors(s)
 	s = reDispAdjacentSep.ReplaceAllString(s, "$1")
 	s = reDispSpaceBeforeCJKPunc.ReplaceAllString(s, "$1")
 	return normalizeSpaces(s)
+}
+
+// cleanBracketInteriors 清理行内去噪后残留在成对括号内部的首尾空格与孤立分隔符，并移除空括号。
+func cleanBracketInteriors(s string) string {
+	cleanSeg := func(seg string) string {
+		runes := []rune(seg)
+		if len(runes) < 2 {
+			return seg
+		}
+		open, closeBr := runes[0], runes[len(runes)-1]
+		inner := trimEdgePunctuation(string(runes[1 : len(runes)-1]))
+		if inner == "" {
+			return " "
+		}
+		return string(open) + inner + string(closeBr)
+	}
+	s = reDispParenSeg.ReplaceAllStringFunc(s, cleanSeg)
+	s = reDispBracketSeg.ReplaceAllStringFunc(s, cleanSeg)
+	return s
+}
+
+func bracketsMatch(open, closeBr rune) bool {
+	switch open {
+	case '(', '（':
+		return closeBr == ')' || closeBr == '）'
+	case '[':
+		return closeBr == ']'
+	case '【':
+		return closeBr == '】'
+	}
+	return false
+}
+
+// stripUnbalancedBrackets 清理残留的未闭合左括号（( / （ / [ / 【）及孤立右括号，
+// 当未闭合左括号前面已有有效主标题时裁去残缺尾段；若位于串首则仅移除孤立括号字符，绝不返回空串。
+func stripUnbalancedBrackets(s string) string {
+	if !strings.ContainsAny(s, "()（）[]【】") {
+		return s
+	}
+	runes := []rune(s)
+	type stackEntry struct {
+		idx int
+		ch  rune
+	}
+	var stack []stackEntry
+	drop := make([]bool, len(runes))
+
+	for i, r := range runes {
+		switch r {
+		case '(', '（', '[', '【':
+			stack = append(stack, stackEntry{idx: i, ch: r})
+		case ')', '）', ']', '】':
+			match := -1
+			for k := len(stack) - 1; k >= 0; k-- {
+				if bracketsMatch(stack[k].ch, r) {
+					match = k
+					break
+				}
+			}
+			if match >= 0 {
+				for k := match + 1; k < len(stack); k++ {
+					drop[stack[k].idx] = true
+				}
+				stack = stack[:match]
+			} else {
+				drop[i] = true
+			}
+		}
+	}
+
+	if len(stack) > 0 {
+		firstUnclosed := stack[0].idx
+		var prefix strings.Builder
+		for i := 0; i < firstUnclosed; i++ {
+			if !drop[i] {
+				prefix.WriteRune(runes[i])
+			}
+		}
+		if cleaned := trimEdgePunctuation(prefix.String()); cleaned != "" {
+			return cleaned
+		}
+		for _, e := range stack {
+			drop[e.idx] = true
+		}
+	}
+
+	var b strings.Builder
+	b.Grow(len(s))
+	for i, r := range runes {
+		if !drop[i] {
+			b.WriteRune(r)
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func normalizeSpaces(s string) string {

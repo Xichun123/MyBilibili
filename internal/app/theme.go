@@ -18,6 +18,12 @@ var (
 	lightPal = paletteFor(false)
 	darkPal  = paletteFor(true)
 
+	// 深色模式实心强调底色（白字主按钮、激活标签、开关 ON 态）：
+	// 满足白字对比度 >= 4.5:1（默认 4.98:1 / 悬停加深 5.90:1），与文本/图标用亮强调色分层。
+	darkSolidAccent        = style.Oklch(0.57, 0.21, 22)
+	darkSolidAccentHover   = style.Oklch(0.53, 0.21, 22)
+	darkSolidAccentPressed = style.Oklch(0.49, 0.21, 22)
+
 	// 包级 LightDark 语义色彩 token：共 29 对（远低于 MyGo 224 对上限），绘制期随窗口主题自动解析，0 响应式绑定。
 	tokCanvas           = style.LightDark(lightPal.Canvas, darkPal.Canvas)
 	tokSidebar          = style.LightDark(lightPal.Sidebar, darkPal.Sidebar)
@@ -49,8 +55,8 @@ var (
 	tokAccentHoverBg    = style.LightDark(lightPal.Accent.Alpha(0.10), darkPal.Accent.Alpha(0.10))
 	tokAccentPressBg    = style.LightDark(lightPal.Accent.Alpha(0.16), darkPal.Accent.Alpha(0.16))
 	tokAccentDim        = style.LightDark(lightPal.Accent.Alpha(0.55), darkPal.Accent.Alpha(0.55))
-	tokMultiPBorder     = style.LightDark(lightPal.TextSecondary.Alpha(0.38), darkPal.TextSecondary.Alpha(0.38))
-	tokMultiPText       = style.LightDark(lightPal.TextSecondary.Alpha(0.75), darkPal.TextSecondary.Alpha(0.75))
+	tokMultiPBorder     = style.LightDark(lightPal.Text.Alpha(0.48), darkPal.Text.Alpha(0.42))
+	tokMultiPText       = style.LightDark(lightPal.Text.Alpha(0.72), darkPal.Text.Alpha(0.72))
 
 	// 包级复用静态样式包（跨列表行、卡片、弹窗共享，主题切换零绑定重算）
 	deskCard14 = style.Of(
@@ -120,7 +126,7 @@ var (
 		style.Background(style.Transparent),
 		style.BorderColor(tokMultiPBorder),
 		style.TextColor(tokMultiPText),
-		style.Hover(style.BorderColor(tokMultiPText), style.TextColor(tokTextSecondary)),
+		style.Hover(style.BorderColor(tokMultiPText), style.TextColor(tokText)),
 	)
 	trackCardActiveBorderStyle = style.Of(
 		style.BorderWidth(1.5),
@@ -176,7 +182,7 @@ type Palette struct {
 
 func paletteFor(dark bool) Palette {
 	if dark {
-		accent := style.Oklch(0.67, 0.2, 22)
+		accent := style.Oklch(0.71, 0.18, 22)
 		return Palette{
 			Dark:          true,
 			Canvas:        style.Hex("#0F1014"),
@@ -192,16 +198,16 @@ func paletteFor(dark bool) Palette {
 			Hover:         style.RGBA(255, 255, 255, 0.075),
 			Press:         style.RGBA(255, 255, 255, 0.13),
 			Text:          style.Hex("#F5F5F8"),
-			TextSecondary: style.RGBA(235, 236, 245, 0.68),
-			TextMuted:     style.RGBA(225, 228, 240, 0.44),
+			TextSecondary: style.RGBA(235, 236, 245, 0.74),
+			TextMuted:     style.RGBA(225, 228, 240, 0.56),
 			Accent:        accent,
 			AccentSoft:    accent.Alpha(0.16),
-			AccentHover:   style.Oklch(0.72, 0.2, 22),
+			AccentHover:   style.Oklch(0.75, 0.17, 22),
 			BadgeBg:       style.RGBA(255, 255, 255, 0.09),
 			Danger:        style.Hex("#FF5C6C"),
 		}
 	}
-	accent := style.Oklch(0.60, 0.21, 24)
+	accent := style.Oklch(0.53, 0.20, 24)
 	return Palette{
 		Dark:          false,
 		Canvas:        style.Hex("#F4F5F8"),
@@ -217,40 +223,51 @@ func paletteFor(dark bool) Palette {
 		Hover:         style.RGBA(15, 23, 42, 0.055),
 		Press:         style.RGBA(15, 23, 42, 0.095),
 		Text:          style.Hex("#18181F"),
-		TextSecondary: style.RGBA(42, 44, 54, 0.72),
-		TextMuted:     style.RGBA(42, 44, 54, 0.48),
+		TextSecondary: style.RGBA(42, 44, 54, 0.78),
+		TextMuted:     style.RGBA(42, 44, 54, 0.68),
 		Accent:        accent,
 		AccentSoft:    accent.Alpha(0.11),
-		AccentHover:   style.Oklch(0.64, 0.21, 24),
+		AccentHover:   style.Oklch(0.49, 0.20, 24),
 		BadgeBg:       style.RGBA(15, 23, 42, 0.06),
-		Danger:        style.Hex("#D93F4C"),
+		Danger:        style.Hex("#C82333"),
 	}
 }
 
 func buildUITheme(dark bool) *ui.Theme {
+	pal := paletteFor(dark)
 	var t *ui.Theme
 	if dark {
 		t = ui.DarkTheme()
-		t.Background = style.Hex("#0F1014")
+		t.Background = pal.Canvas
 		t.Surface = style.Hex("#1F202A")
 		t.SurfaceHover = style.Hex("#282A37")
 		t.SurfacePressed = style.Hex("#313444")
 		t.Border = style.RGBA(255, 255, 255, 0.085)
-		t.Accent = style.Oklch(0.67, 0.2, 22)
-		t.AccentHover = style.Oklch(0.72, 0.2, 22)
-		t.AccentPressed = style.Oklch(0.59, 0.2, 22)
+		t.Text = pal.Text
+		t.TextMuted = pal.TextMuted
+		t.Accent = darkSolidAccent
+		t.AccentHover = darkSolidAccentHover
+		t.AccentPressed = darkSolidAccentPressed
 		t.AccentText = colorWhite
+		t.Danger = pal.Danger
+		t.Selection = pal.Accent.Alpha(0.32)
+		t.Focus = pal.Accent.Alpha(0.60)
 	} else {
 		t = ui.LightTheme()
-		t.Background = style.Hex("#F4F5F8")
-		t.Surface = style.Hex("#FFFFFF")
+		t.Background = pal.Canvas
+		t.Surface = pal.Card
 		t.SurfaceHover = style.Hex("#F1F2F6")
 		t.SurfacePressed = style.Hex("#E6E8EF")
 		t.Border = style.RGBA(15, 23, 42, 0.09)
-		t.Accent = style.Oklch(0.60, 0.21, 24)
-		t.AccentHover = style.Oklch(0.64, 0.21, 24)
-		t.AccentPressed = style.Oklch(0.54, 0.21, 24)
+		t.Text = pal.Text
+		t.TextMuted = pal.TextMuted
+		t.Accent = pal.Accent
+		t.AccentHover = pal.AccentHover
+		t.AccentPressed = style.Oklch(0.44, 0.20, 24)
 		t.AccentText = colorWhite
+		t.Danger = pal.Danger
+		t.Selection = pal.Accent.Alpha(0.24)
+		t.Focus = pal.Accent.Alpha(0.55)
 	}
 	t.Radius = 9
 	return t
@@ -381,8 +398,27 @@ func playButton(playing func() bool, size float32, color func() style.Color) ui.
 	return b
 }
 
+// opaqueColor 剥离基础色（含 LightDark 双态 token）自身携带的透明度，
+// 避免后续调用 Color.Alpha 发生乘法衰减导致文字或边框低于 WCAG 对比度。
+func opaqueColor(c style.Color) style.Color {
+	if l, d, ok := c.Pair(); ok {
+		if l.A > 0 {
+			l.A = 255
+		}
+		if d.A > 0 {
+			d.A = 255
+		}
+		return style.LightDark(l, d)
+	}
+	if c.A > 0 && !c.Themed() {
+		c.A = 255
+	}
+	return c
+}
+
 // pillBadge 复刻 MySpotify 的紧凑胶囊徽标按钮（MV、倍速、桌面歌词等开关）。
 func pillBadge(text, label string, on bool, color, ink style.Color, onClick func()) ui.Element {
+	base := opaqueColor(color)
 	b := ui.ButtonBase().Style(
 		style.Padding(3, 8, 3, 8),
 		style.Radius(6),
@@ -395,20 +431,26 @@ func pillBadge(text, label string, on bool, color, ink style.Color, onClick func
 	).FocusRing(false).Label(label).Tooltip(label)
 	if on {
 		b.Style(
-			style.BorderColor(color.Alpha(0.95)),
-			style.Background(color.Alpha(0.95)),
+			style.BorderColor(base.Alpha(0.95)),
+			style.Background(base.Alpha(0.95)),
 			style.TextColor(ink),
 		)
 	} else {
 		b.Style(
-			style.BorderColor(color.Alpha(0.38)),
+			style.BorderColor(base.Alpha(0.52)),
 			style.Background(style.Transparent),
-			style.TextColor(color.Alpha(0.75)),
-			style.Hover(style.BorderColor(color.Alpha(0.75)), style.TextColor(color)),
+			style.TextColor(base.Alpha(0.75)),
+			style.Hover(style.BorderColor(base.Alpha(0.80)), style.TextColor(base)),
 		)
 	}
 	b.Children(func() {
-		ui.Text(text).Style(style.FontSize(11), style.FontWeight(700), style.LetterSpacing(0.3), style.NoWrap(true))
+		ui.Text(text).Style(
+			style.FontSize(11),
+			style.FontWeight(700),
+			style.FontFeatures("tnum"),
+			style.LetterSpacing(0.3),
+			style.NoWrap(true),
+		)
 	})
 	if onClick != nil {
 		b.OnClick(onClick)
@@ -719,6 +761,12 @@ func deskSwitch(checked func() bool, label string, getPal func() Palette, onTogg
 		on := checked()
 		hov := hovered.Get()
 		if on {
+			if pal.Dark {
+				if hov {
+					return darkSolidAccentHover
+				}
+				return darkSolidAccent
+			}
 			if hov {
 				return pal.AccentHover
 			}
@@ -726,14 +774,14 @@ func deskSwitch(checked func() bool, label string, getPal func() Palette, onTogg
 		}
 		if hov {
 			if pal.Dark {
-				return pal.Text.Alpha(0.24)
+				return pal.Text.Alpha(0.44)
 			}
-			return style.RGBA(15, 23, 42, 0.22)
+			return style.RGBA(15, 23, 42, 0.56)
 		}
 		if pal.Dark {
-			return pal.Text.Alpha(0.18)
+			return pal.Text.Alpha(0.36)
 		}
-		return style.RGBA(15, 23, 42, 0.16)
+		return style.RGBA(15, 23, 42, 0.48)
 	}, ui.Animation{Duration: 150 * time.Millisecond})
 
 	b := ui.ButtonBase().Style(style.Width(42), style.Height(24), 
@@ -781,7 +829,18 @@ func deskChip(text string, active bool, pal Palette) ui.Element {
 		ui.Animate(&ui.Transition{Animation: ui.Snappy, Colors: true, Pose: true}),
 	).FocusRing(false).Label(text).Checked(active)
 	if active {
-		b.Style(style.Background(pal.Accent), style.TextColor(colorWhite), style.FontWeight(600))
+		bg := pal.Accent
+		hoverBg := pal.AccentHover
+		if pal.Dark {
+			bg = darkSolidAccent
+			hoverBg = darkSolidAccentHover
+		}
+		b.Style(
+			style.Background(bg),
+			style.TextColor(colorWhite),
+			style.FontWeight(600),
+			style.Hover(style.Background(hoverBg)),
+		)
 	} else {
 		b.Style(
 			style.Background(pal.SurfaceRaised),
@@ -818,7 +877,7 @@ func glassPill(text, label string, on bool, onClick func()) ui.Element {
 		)
 	}
 	b.Children(func() {
-		ui.Text(text).Style(style.FontSize(11.5), style.FontWeight(600), style.NoWrap(true))
+		ui.Text(text).Style(style.FontSize(11.5), style.FontWeight(600), style.FontFeatures("tnum"), style.NoWrap(true))
 	})
 	if onClick != nil {
 		b.OnClick(onClick)

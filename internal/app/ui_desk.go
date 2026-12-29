@@ -1,6 +1,7 @@
 package app
 
 import (
+	"math"
 	"runtime"
 	"sync"
 	"time"
@@ -43,6 +44,7 @@ func newDeskLyrics(a *App) *deskLyrics {
 		return d
 	}
 	wa := mygo.Screen.PrimaryDisplay().WorkArea
+	initH := deskWindowHeight(a.deskCfg.Peek().FontSize)
 	d.win = mygo.NewWindow(mygo.WindowOptions{
 		Title:         "桌面歌词",
 		Panel:         true,
@@ -53,9 +55,9 @@ func newDeskLyrics(a *App) *deskLyrics {
 		DisableResize: true,
 		StateKey:      "desk-lyrics",
 		X:             wa.X + (wa.Width-deskWidth)/2,
-		Y:             wa.Y + wa.Height - deskHeight - 28,
+		Y:             wa.Y + wa.Height - initH - 28,
 		Width:         deskWidth,
-		Height:        deskHeight,
+		Height:        initH,
 		Content:       ui.View(d.view),
 	})
 	d.win.OnClose(d.handleClose)
@@ -96,6 +98,7 @@ func (d *deskLyrics) setEnabled(on bool) {
 	d.shown = on
 	d.hover.Set(false)
 	if on {
+		d.syncWindowHeight(d.a.deskCfg.Peek().FontSize)
 		d.win.ShowInactive()
 		d.updatePointerState()
 		d.startPolling()
@@ -147,6 +150,72 @@ func abs32(v float32) float32 {
 		return -v
 	}
 	return v
+}
+
+// deskWindowHeight 根据桌面歌词字号动态计算窗口高度（44pt 预留 >= 180px 余量），
+// 避免大字号下双行歌词胶囊在固定高度窗口内纵向裁切。
+func deskWindowHeight(fontSize float32) int {
+	if fontSize < 18 {
+		fontSize = 28
+	}
+	subSize := max(float32(13), fontSize*0.56)
+	// 顶栏与内边距 58px + 胶囊内边距/行距/呼吸余量 26px + 主副双行 1.5x 字高
+	h := int(math.Ceil(float64(deskTopPad+12+deskBarH+6+26) + float64(fontSize)*1.5 + float64(subSize)*1.5))
+	if h < deskHeight {
+		return deskHeight
+	}
+	return h
+}
+
+func (d *deskLyrics) syncWindowHeight(fontSize float32) {
+	if d == nil || d.win == nil {
+		return
+	}
+	wantH := deskWindowHeight(fontSize)
+	b := d.win.Bounds()
+	if b.Height == wantH {
+		return
+	}
+	// 保持底边对齐，避免调大字号时歌词窗向下溢出屏幕工作区。
+	newY := b.Y + (b.Height - wantH)
+	wa := mygo.Screen.PrimaryDisplay().WorkArea
+	if newY < wa.Y {
+		newY = wa.Y
+	}
+	w := b.Width
+	if w <= 0 {
+		w = deskWidth
+	}
+	d.win.SetBounds(mygo.Rectangle{X: b.X, Y: newY, Width: w, Height: wantH})
+}
+
+// clampDeskLyricColor 将桌面歌词主色转换至 Oklch 并钳位亮度 L >= 0.84，
+// 保证暗蓝/深红/暗黑专辑封面在白色桌面壁纸上的高不透明暗底胶囊内依然清晰可读。
+func clampDeskLyricColor(c s.Color) s.Color {
+	dec := func(v uint8) float64 {
+		f := float64(v) / 255.0
+		if f <= 0.04045 {
+			return f / 12.92
+		}
+		return math.Pow((f+0.055)/1.055, 2.4)
+	}
+	r, g, b := dec(c.R), dec(c.G), dec(c.B)
+	l := math.Cbrt(0.4122214708*r + 0.5363325363*g + 0.0514459929*b)
+	m := math.Cbrt(0.2119034982*r + 0.6806995451*g + 0.1073969566*b)
+	sv := math.Cbrt(0.0883024619*r + 0.2817188376*g + 0.6299787005*b)
+
+	L := 0.2104542553*l + 0.7936177850*m - 0.0040720468*sv
+	a := 1.9779984951*l - 2.4285922050*m + 0.4505937099*sv
+	bv := 0.0259040371*l + 0.7827717662*m - 0.8086757660*sv
+	C := math.Hypot(a, bv)
+	H := math.Atan2(bv, a) * 180 / math.Pi
+	if H < 0 {
+		H += 360
+	}
+	if L < 0.84 {
+		L = 0.84
+	}
+	return s.Oklch(float32(L), float32(C), float32(H))
 }
 
 // updatePointerState 检测鼠标是否停留在桌面歌词窗或中央「解锁」按钮热区，动态切换点击穿透。
@@ -259,7 +328,7 @@ func (d *deskLyrics) view() {
 				accent = covAccent.Mix(colorWhite, 0.35)
 			}
 		}
-		return accent
+		return clampDeskLyricColor(accent)
 	}
 
 	fontSize := func() float32 {
@@ -269,6 +338,10 @@ func (d *deskLyrics) view() {
 		}
 		return sz
 	}
+
+	ui.Watch(fontSize, func(sz, _ float32) {
+		d.syncWindowHeight(sz)
+	})
 
 	ui.Column().Style(
 		s.Width(s.Fill),
@@ -312,7 +385,7 @@ func (d *deskLyrics) view() {
 						s.BorderWidth(1),
 						s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
 						s.Align(s.Center),
-						s.Gap(4),
+						s.Gap(8),
 					).DragWindow().Children(func() {
 						iconButton(iconPrev, 14, colorWhite, "上一首").Key("desk-prev").OnClick(func() {
 							d.a.player.Previous()
@@ -326,13 +399,14 @@ func (d *deskLyrics) view() {
 						iconButton(iconNext, 14, colorWhite, "下一首").Key("desk-next").OnClick(func() {
 							d.a.player.Next()
 						})
-						ui.Box().Style(s.Width(1), s.Height(14), s.Background(s.RGBA(255, 255, 255, 0.16)), s.Margin(0, 4, 0, 4))
+						ui.Box().Style(s.Width(1), s.Height(14), s.Background(s.RGBA(255, 255, 255, 0.16)))
 						iconButton(iconBack, 13, colorWhite.Alpha(0.85), "歌词提前 0.5 秒").Key("desk-back").OnClick(func() {
 							d.a.AdjustLyricOffset(-0.5)
 						})
 						iconButton(iconForward, 13, colorWhite.Alpha(0.85), "歌词延后 0.5 秒").Key("desk-fwd").OnClick(func() {
 							d.a.AdjustLyricOffset(0.5)
 						})
+						ui.Box().Style(s.Width(1), s.Height(14), s.Background(s.RGBA(255, 255, 255, 0.16)))
 						iconButton(iconLock, 14, colorWhite, "锁定穿透").Key("desk-lock").OnClick(func() {
 							d.a.SetDeskLocked(true)
 						})
@@ -344,14 +418,14 @@ func (d *deskLyrics) view() {
 			})
 		})
 
-		// 主歌词行（粗体高亮 + 深色投影保证任意桌面壁纸上清晰可读）
+		// 主/副歌词行：高不透明深色底板 + Oklch 亮度钳位，确保浅色壁纸与深色封面下皆高对比可读。
 		ui.DynamicOn(func() bool { return d.a.deskCfg.Get().Locked }, func(locked bool) {
 			dragArea := ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(4))
 			if !locked {
 				dragArea.DragWindow()
 			}
 			dragArea.Children(func() {
-				ui.Box().Style(s.Padding(4, 16), s.Radius(10), s.Background(s.RGBA(0, 0, 0, 0.42))).Children(func() {
+				ui.Box().Style(s.Padding(4, 16), s.Radius(10), s.Background(s.RGBA(12, 13, 18, 0.78))).Children(func() {
 					ui.Text(func() string { return linesMemo.Get().main }).Style(
 						s.FontSize(fontSize),
 						s.FontWeight(800),
@@ -361,7 +435,7 @@ func (d *deskLyrics) view() {
 					)
 				})
 				ui.Show(func() bool { return linesMemo.Get().sub != "" }, func() {
-					ui.Box().Style(s.Padding(2, 12), s.Radius(8), s.Background(s.RGBA(0, 0, 0, 0.34))).Children(func() {
+					ui.Box().Style(s.Padding(2, 12), s.Radius(8), s.Background(s.RGBA(12, 13, 18, 0.78))).Children(func() {
 						ui.Text(func() string { return linesMemo.Get().sub }).Style(
 							s.FontSize(func() float32 { return max(13, fontSize()*0.56) }),
 							s.FontWeight(600),
