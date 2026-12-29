@@ -260,35 +260,6 @@
     window.addEventListener("scroll", update, { passive: true });
   }
 
-  function initHeroStage() {
-    var tabs = document.querySelectorAll("[data-stage]");
-    if (!tabs.length) return;
-    function select(name) {
-      tabs.forEach(function (tab) {
-        var active = tab.getAttribute("data-stage") === name;
-        tab.setAttribute("aria-selected", active ? "true" : "false");
-        tab.setAttribute("tabindex", active ? "0" : "-1");
-        if (active && tab.scrollIntoView) {
-          tab.scrollIntoView({ block: "nearest", inline: "nearest" });
-        }
-        var panelId = tab.getAttribute("data-panel");
-        var panel = panelId && document.getElementById(panelId);
-        if (panel) {
-          panel.hidden = !active;
-          panel.classList.toggle("is-active", active);
-        }
-      });
-    }
-    tabs.forEach(function (tab) {
-      tab.addEventListener("click", function () {
-        select(tab.getAttribute("data-stage"));
-      });
-    });
-    wireTablistKeyboard(tabs, function (tab) {
-      select(tab.getAttribute("data-stage"));
-    });
-  }
-
   function initHomeQuickJoin() {
     var form = document.getElementById("home-join-form");
     var input = document.getElementById("home-room-code");
@@ -406,12 +377,23 @@
     var currentOS = client.os;
     var cachedGroups = null;
 
-    function selectOS(osKey) {
+    function selectOS(osKey, fromUser) {
       currentOS = osKey;
       osTabs.forEach(function (tab) {
         var active = tab.getAttribute("data-os") === osKey;
         tab.setAttribute("aria-selected", active ? "true" : "false");
         tab.setAttribute("tabindex", active ? "0" : "-1");
+        if (active) {
+          var parent = tab.parentElement;
+          var scrollable = parent && parent.scrollWidth > parent.clientWidth + 1;
+          if (scrollable) {
+            if (fromUser && tab.scrollIntoView) {
+              tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+            } else if (parent) {
+              parent.scrollLeft = Math.max(0, tab.offsetLeft - 8);
+            }
+          }
+        }
       });
       if (cachedGroups) {
         renderDownloadList(cachedGroups, osKey);
@@ -420,14 +402,14 @@
 
     osTabs.forEach(function (tab) {
       tab.addEventListener("click", function () {
-        selectOS(tab.getAttribute("data-os"));
+        selectOS(tab.getAttribute("data-os"), true);
       });
     });
     if (osTabs.length) {
       wireTablistKeyboard(osTabs, function (tab) {
-        selectOS(tab.getAttribute("data-os"));
+        selectOS(tab.getAttribute("data-os"), true);
       });
-      selectOS(currentOS);
+      selectOS(currentOS, false);
     }
 
     function load() {
@@ -520,11 +502,14 @@
     var manualInput = document.getElementById("join-manual-input");
     var manualErr = document.getElementById("join-manual-error");
     var codeValueEl = document.getElementById("join-code-value");
+    var codeHintEl = document.getElementById("join-code-hint");
     var trackLineEl = document.getElementById("join-track-line");
     var noticeEl = document.getElementById("join-inapp-notice");
+    var actionsEl = document.getElementById("join-actions");
     var openBtn = document.getElementById("join-open-app-btn");
     var copyBtn = document.getElementById("join-copy-btn");
     var feedbackEl = document.getElementById("join-feedback");
+    var switchManualBtn = document.getElementById("join-switch-manual-btn");
     var subtitleEl = document.getElementById("join-subtitle");
 
     var params = new URLSearchParams(window.location.search);
@@ -547,49 +532,9 @@
       return "mybilibili://room/" + encodeURIComponent(code);
     }
 
-    function showReady(code) {
-      activeCode = code;
-      if (manualForm) manualForm.hidden = true;
-      if (readyView) readyView.hidden = false;
-      if (codeValueEl) {
-        codeValueEl.setAttribute("aria-label", "房间号 " + code);
-        codeValueEl.innerHTML = "";
-        for (var i = 0; i < code.length; i++) {
-          var slot = document.createElement("span");
-          slot.className = "room-code-slot";
-          slot.textContent = code.charAt(i);
-          codeValueEl.appendChild(slot);
-        }
-      }
-      if (subtitleEl) subtitleEl.textContent = "好友邀请你一起听歌，打开客户端即可同步队列与进度。";
-      if (trackLineEl) {
-        if (trackTitle) {
-          trackLineEl.textContent = "正在播放：《" + trackTitle + "》";
-          trackLineEl.hidden = false;
-        } else {
-          trackLineEl.hidden = true;
-        }
-      }
-      if (noticeEl) {
-        noticeEl.hidden = !isInAppBrowser;
-      }
-      document.title = "房间 " + code + " · 加入一起听 · MyBilibili";
-    }
-
-    function showManual() {
-      if (readyView) readyView.hidden = true;
-      if (manualForm) manualForm.hidden = false;
-      if (subtitleEl) subtitleEl.textContent = "输入房间号或粘贴口令，生成一键加入卡片。";
-    }
-
-    if (activeCode) {
-      showReady(activeCode);
-    } else {
-      showManual();
-    }
-
     var feedbackTimer = null;
     var lastFeedbackText = "";
+    var codeHintTimer = null;
 
     function setFeedback(text, kind) {
       if (!feedbackEl) return;
@@ -610,10 +555,115 @@
       }
     }
 
+    function applyActionHierarchy() {
+      if (!actionsEl || !openBtn || !copyBtn) return;
+      if (isInAppBrowser) {
+        copyBtn.classList.remove("btn-secondary");
+        copyBtn.classList.add("btn-primary");
+        openBtn.classList.remove("btn-primary");
+        openBtn.classList.add("btn-secondary");
+        actionsEl.insertBefore(copyBtn, openBtn);
+      } else {
+        openBtn.classList.remove("btn-secondary");
+        openBtn.classList.add("btn-primary");
+        copyBtn.classList.remove("btn-primary");
+        copyBtn.classList.add("btn-secondary");
+        actionsEl.insertBefore(openBtn, copyBtn);
+      }
+    }
+
+    function showReady(code) {
+      activeCode = code;
+      if (manualForm) manualForm.hidden = true;
+      if (readyView) readyView.hidden = false;
+      if (codeHintEl) {
+        clearTimeout(codeHintTimer);
+        codeHintEl.textContent = "点击复制";
+        codeHintEl.classList.remove("is-copied");
+      }
+      if (codeValueEl) {
+        codeValueEl.setAttribute("aria-label", "房间号 " + code + "，点击复制");
+        codeValueEl.innerHTML = "";
+        for (var i = 0; i < code.length; i++) {
+          var slot = document.createElement("span");
+          slot.className = "room-code-slot";
+          slot.textContent = code.charAt(i);
+          codeValueEl.appendChild(slot);
+        }
+      }
+      if (subtitleEl) subtitleEl.textContent = "打开客户端即可同步当前队列与播放进度。";
+      if (trackLineEl) {
+        if (trackTitle) {
+          trackLineEl.textContent = "正在播放：《" + trackTitle + "》";
+          trackLineEl.hidden = false;
+        } else {
+          trackLineEl.hidden = true;
+        }
+      }
+      if (noticeEl) {
+        noticeEl.hidden = !isInAppBrowser;
+      }
+      applyActionHierarchy();
+      setFeedback("", "");
+      document.title = "房间 " + code + " · 加入一起听 · MyBilibili";
+    }
+
+    function showManual() {
+      if (readyView) readyView.hidden = true;
+      if (manualForm) manualForm.hidden = false;
+      if (subtitleEl) subtitleEl.textContent = "输入房间号或粘贴口令，生成一键加入卡片。";
+    }
+
+    function copyRoomCode() {
+      if (!activeCode) return;
+      copyText(activeCode)
+        .then(function () {
+          setFeedback("已复制房间号 " + activeCode, "success");
+          if (codeHintEl) {
+            clearTimeout(codeHintTimer);
+            codeHintEl.textContent = "已复制";
+            codeHintEl.classList.add("is-copied");
+            codeHintTimer = setTimeout(function () {
+              codeHintEl.textContent = "点击复制";
+              codeHintEl.classList.remove("is-copied");
+            }, 2400);
+          }
+        })
+        .catch(function () {
+          setFeedback("复制受限，请直接记下上方 6 位房间号：" + activeCode, "warn");
+        });
+    }
+
+    if (activeCode) {
+      showReady(activeCode);
+    } else {
+      showManual();
+    }
+
+    if (codeValueEl) {
+      codeValueEl.addEventListener("click", function () {
+        var sel = window.getSelection ? window.getSelection().toString() : "";
+        if (sel) return;
+        copyRoomCode();
+      });
+      codeValueEl.addEventListener("keydown", function (e) {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          copyRoomCode();
+        }
+      });
+      codeValueEl.addEventListener("copy", function (e) {
+        if (activeCode && e.clipboardData) {
+          e.clipboardData.setData("text/plain", activeCode);
+          e.preventDefault();
+        }
+      });
+    }
+
     if (openBtn) {
       openBtn.addEventListener("click", function () {
         if (!activeCode) return;
-        setFeedback("正在尝试唤起 MyBilibili… 若未自动打开，可点击下方复制口令手动加入。", "info");
+        setFeedback("正在尝试唤起 MyBilibili… 若未自动打开，可点击「复制邀请口令」手动加入。", "info");
         window.location.href = buildDeepLink(activeCode);
       });
     }
@@ -631,6 +681,17 @@
       });
     }
 
+    if (switchManualBtn) {
+      switchManualBtn.addEventListener("click", function () {
+        showManual();
+        if (manualErr) manualErr.textContent = "";
+        if (manualInput) {
+          manualInput.value = "";
+          manualInput.focus();
+        }
+      });
+    }
+
     if (manualForm && manualInput) {
       manualInput.addEventListener("input", function () {
         if (manualErr) manualErr.textContent = "";
@@ -643,6 +704,9 @@
           manualInput.focus();
           return;
         }
+        if (code !== activeCode) {
+          trackTitle = "";
+        }
         if (window.history && window.history.replaceState) {
           window.history.replaceState(null, "", "/join/" + encodeURIComponent(code));
         }
@@ -653,7 +717,6 @@
 
   initThemeToggle();
   initScrollHeader();
-  initHeroStage();
   initHomeQuickJoin();
   initDownloads();
   initJoinPage();
