@@ -4,14 +4,14 @@
 
 已完成基于 `frontend-design-craft` 的原生客户端（桌面 + 移动）全端 UI 设计审查与 Wave 1 整改落地（暂不动 `site/`）：
 - **全局视觉与对比度（`theme.go` / `ui_desk.go` / `ui_context_menu.go` / `display_title.go`）**：双主题 `TextMuted` 提升至 WCAG AA ≥ 4.5:1、修复品牌 `Accent` / `AccentHover` 对比度与悬停方向、`buildUITheme` 同步 `Selection`/`Focus`/`Danger` 消除 Tailwind 蓝泄漏、修复 `Color.Alpha` 乘法衰减（`tokMultiP*`/`pillBadge`）与 `deskSwitch` 关态轨道对比度；桌面悬浮歌词底板提至 `0.78` + Oklch 亮度钳位 `L >= 0.84` + 动态窗高与 `Gap(8)` 分隔；右键菜单 `.Danger()` 破坏性项统一沉底并加分隔线隔离；修复智能标题精简残留未闭合左括号并补充 17 项边界测试。
-- **桌面端主界面与共享弹窗（`ui_main.go` / `ui_pages.go` / `ui_nowplaying.go` / `ui_comments.go` / `ui_room.go` / `ui_import.go`）**：本地歌单删除接入 `DialogBase` 二次确认；修复 `960–1094px` 桌面全屏播放页右栏横溢（歌词工具折叠进「歌词调整」弹层）、修复浅色主题全屏播放页深黑滚动条与歌词区留白并移除冗余 `原视频：` 行；双端评论空降时间戳补 `Wrap(true)`；修正登录扫码「关闭」与防重「取消」主次颠倒；收口发现页/房间/导入/设置页多重 `PrimaryButton`、移除底栏冗余 `bar-lrc`、设置页收窄 `MaxWidth(840)`、侧栏顶部避让 macOS 交通灯、拆除一起听 5 层套娃与导入静态胶囊墙，并精简冗余副标题文案。
+- **桌面端主界面与共享弹窗（`ui_main.go` / `ui_pages.go` / `ui_nowplaying.go` / `ui_comments.go` / `ui_room.go` / `ui_import.go`）**：本地歌单删除接入 `DialogBase` 二次确认；修复 `960–1094px` 桌面全屏播放页右栏横溢（歌词工具折叠进「歌词调整」弹层）、修复浅色主题全屏播放页深黑滚动条与歌词区留白并移除冗余 `原视频：` 行；双端评论空降时间戳补 `Wrap(true)`；修正登录扫码「关闭」与防重「取消」主次颠倒；收口发现页/房间/导入/设置页多重 `PrimaryButton`、移除底栏冗余 `bar-lrc`、设置页收窄 `MaxWidth(840)`、侧栏顶部避让 macOS 交通灯、拆除一起听 5 层套娃与导入静态胶囊墙，精简冗余副标题文案，并将桌面/移动一起听房内面板的 `avatarVer` 订阅下沉至 `renderRoomAvatar` 局部 `ui.DynamicOn`（消除头像异步加载重建面板吞掉「退出房间」点击的竞态）。
 - **移动端方案 A、迷你条红心与触控人体工学（`app.go` / `icons.go` / `ui_mobile.go` / `ui_update.go` / `e2e/tests/android.e2e.ts`）**：移动色板 `TextMuted` 与实心强调按钮补齐 WCAG AA 对比度；曲目行右侧 3 键收口为方案 A 单枚 `44×44px` `⋯`（兼支持长按同开统一单曲操作底抽屉，已喜欢/已下载/下载进度移入副标题前缀，歌单移除与删单/删离线全面接入二次确认）；底部迷你播放条在播放键左侧新增快捷红心喜欢按钮，右侧收口为无碰撞双 `44×44px` 按钮（`[♡ 喜欢] + [▶/❚❚]`）并支持左右轻扫切歌及 `16px` 侧边安全边距；全系触控原语补足 `44×44px` 消除 `HitSlop` 断崖、两处进度条热区升至 `44px`、360/390px 歌词工具栏零裁切、底抽屉软键盘避让外移防压扁、`mobileSheetPalette()` 修复浅色播放页抽屉闪白、360px 移动更新弹窗防溢并精简双端 3 重 GitHub 套娃卡。
-- **已完成验证**：`go tool mygo vet .`（0 警告）、`go vet ./...`（通过）、`go tool mygo native check internal/androidmedia`（通过）、`go test -race -count=1 ./...`（全仓 17 个有测包全通过，含全部 `TestPerfBudget*` 及 25+ 新增回归测试）、`go tool mygo build -platform darwin/arm64 -skip-dmg -skip-notarize`（4.8s 产出最新 `.app`）、macOS 真窗口 E2E（`npm run test:mac`，**2/2 passed，15.42s**）、16 张 2x 桌面/移动深浅双主题 After 实渲染截图全检通过；未验项：本机无 Android SDK，Android APK 与真机 E2E 待 CI/真机复测。
+- **已完成验证**：`go tool mygo vet .`（0 警告）、`go vet ./...`（通过）、`go tool mygo native check internal/androidmedia`（通过）、`go test -race -count=1 ./...`（全仓 17 个有测包全通过，含全部 `TestPerfBudget*`、房间头像零重建测试 `TestRoomAvatarUpdateDoesNotRebuildControls` 及新增 25+ 回归测试）、`go tool mygo build -platform darwin/arm64 -skip-dmg -skip-notarize`（4.8s 产出最新 `.app`）、macOS 真窗口 E2E（`npm run test:mac`，**2/2 passed，15.42s**）、16 张 2x 桌面/移动深浅双主题 After 实渲染截图全检通过；未验项：本机无 Android SDK，Android APK 与真机 E2E 待 CI/真机复测。
 
 ## 下一步与阻塞
 
 1. **当前阻塞**：无。
-2. **下一步**：等待用户确认是否继续推进剩余精细打磨（含将 `ui_room.go:721` `avatarVer` 订阅下沉至头像局部防异步回包吞点）、同步改造官网 `site/`、覆盖安装本机 `.app` 或推送发版。
+2. **下一步**：等待用户确认是否继续推进剩余精细打磨、同步改造官网 `site/`、覆盖安装本机 `.app` 或推送发版。
 3. **后续候选（未批准，不自动开工）**：
    - Android 横屏全屏手势快进与日常听歌细节打磨。
    - 桌面端与手机端 WebDAV 双向合并同步的实机联动复测。

@@ -2,12 +2,15 @@ package app
 
 import (
 	"context"
+	"image"
+	"image/color"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"mybilibili/internal/comments"
 	"mybilibili/internal/room"
 	"mybilibili/internal/roomproto"
 	"mybilibili/internal/roomserver"
@@ -136,4 +139,130 @@ func TestRoomJoinViaClipboardDeepLinkAndSearch(t *testing.T) {
 		t.Fatalf("plain 6-letter word should search normally, modal=%v page=%v", guestApp.roomModalOpen.Peek(), guestApp.page.Peek())
 	}
 	assertCleanReactivity(t, desk)
+}
+
+func makeTestAvatarBitmap() *ui.Bitmap {
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	c := color.RGBA{R: 0xFB, G: 0x72, B: 0x99, A: 0xFF}
+	for y := 0; y < 8; y++ {
+		for x := 0; x < 8; x++ {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	return ui.NewBitmap(img)
+}
+
+func TestRoomAvatarUpdateDoesNotRebuildControls(t *testing.T) {
+	const avatarURL = "https://i0.hdslb.com/bfs/face/room-avatar-regression.jpg"
+
+	for _, tc := range []struct {
+		name   string
+		width  float32
+		height float32
+	}{
+		{name: "Desktop", width: 1280, height: 800},
+		{name: "Mobile", width: 390, height: 844},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := roomserver.NewHub(roomserver.Config{MaxRoomMembers: 8})
+			srv := httptest.NewServer(hub)
+			defer srv.Close()
+			defer hub.Close()
+
+			hostApp := newTestApp(t)
+			hostApp.roomServerOverride = srv.URL
+			guestApp := newTestApp(t)
+			guestApp.roomServerOverride = srv.URL
+
+			code, err := hostApp.room.CreateRoom(context.Background(), srv.URL, "Ω房主", avatarURL, roomproto.ControlModeFree)
+			if err != nil {
+				t.Fatalf("CreateRoom: %v", err)
+			}
+			if _, err := guestApp.room.JoinRoom(context.Background(), srv.URL, code, "Ψ听众", ""); err != nil {
+				t.Fatalf("JoinRoom: %v", err)
+			}
+
+			tt := ui.NewTester(hostApp.View, tc.width, tc.height)
+			defer tt.Close()
+
+			waitCondition(t, 3*time.Second, func() bool {
+				return len(hostApp.room.Snapshot().Members) == 2
+			})
+
+			hostApp.OpenRoomModal()
+			tt.Frame()
+			tt.Advance(400 * time.Millisecond)
+			tt.Frame()
+
+			if !tt.HasText(code) {
+				t.Fatalf("expected active room code %s visible, texts=%q", code, tt.Texts())
+			}
+			if !tt.HasExactText("Ω") || !tt.HasExactText("Ψ") {
+				t.Fatalf("expected fallback avatar initials visible before bitmap load, texts=%q", tt.Texts())
+			}
+
+			leaveRect, ok := tt.Find("退出房间")
+			if !ok {
+				t.Fatalf("expected 退出房间 button visible, texts=%q", tt.Texts())
+			}
+			leavePt := ui.Point{X: leaveRect.X + leaveRect.W/2, Y: leaveRect.Y + leaveRect.H/2}
+
+			// 1. 与当前房间成员无关的 avatarVer 递增不应重建任何节点。
+			beforeUnrelated := tt.Stats()
+			beforeUnrelatedRemakes := len(tt.Remakes())
+			bumpSig(hostApp.avatarVer)
+			tt.Frame()
+			if made := tt.Stats().Made - beforeUnrelated.Made; made != 0 {
+				t.Fatalf("unrelated avatarVer bump rebuilt %d node(s), remakes=%+v", made, tt.Remakes()[beforeUnrelatedRemakes:])
+			}
+			if remakes := tt.Remakes()[beforeUnrelatedRemakes:]; len(remakes) != 0 {
+				t.Fatalf("unrelated avatarVer bump triggered remakes: %+v", remakes)
+			}
+
+			// 2. 模拟用户按下「退出房间」的瞬间异步头像下载完成并递增 avatarVer：
+			// 仅更新该成员头像节点，不得重建 room-leave-btn 导致松手时点击被吞。
+			tt.Press(leavePt, 0)
+			tt.Frame()
+
+			beforeLoad := tt.Stats()
+			beforeLoadRemakes := len(tt.Remakes())
+			normURL := comments.NormalizeAvatarURL(avatarURL)
+			hostApp.avatarMu.Lock()
+			hostApp.avatars[normURL] = makeTestAvatarBitmap()
+			hostApp.avatarOrder = append(hostApp.avatarOrder, normURL)
+			hostApp.avatarMu.Unlock()
+			bumpSig(hostApp.avatarVer)
+			tt.Frame()
+
+			if tt.HasExactText("Ω") {
+				t.Fatalf("expected host fallback avatar initial Ω replaced by bitmap image")
+			}
+			if !tt.HasExactText("Ψ") {
+				t.Fatalf("expected avatar-less guest fallback initial Ψ to remain intact")
+			}
+			loadRemakes := tt.Remakes()[beforeLoadRemakes:]
+			if len(loadRemakes) != 1 {
+				t.Fatalf("expected exactly 1 local avatar remake on bitmap load, got %d: %+v", len(loadRemakes), loadRemakes)
+			}
+			if made := tt.Stats().Made - beforeLoad.Made; made > 2 {
+				t.Fatalf("expected only local avatar node created (<=2), got Made=%d, remakes=%+v", made, loadRemakes)
+			}
+
+			// 3. 已加载头像后再次递增 avatarVer（如其他头像完成）仍不应重建任何节点。
+			beforeRepeat := tt.Stats()
+			bumpSig(hostApp.avatarVer)
+			tt.Frame()
+			if made := tt.Stats().Made - beforeRepeat.Made; made != 0 {
+				t.Fatalf("subsequent avatarVer bump rebuilt %d node(s) while avatar bitmap unchanged", made)
+			}
+
+			// 4. 松开指针完成点击：「退出房间」仍必须生效，证明按钮未在 avatarVer 更新时被销毁重建。
+			tt.Release(leavePt)
+			tt.Frame()
+			if hostApp.room.Snapshot().Active() {
+				t.Fatalf("expected 退出房间 click to survive mid-press avatarVer update and leave room")
+			}
+			assertCleanReactivity(t, tt)
+		})
+	}
 }

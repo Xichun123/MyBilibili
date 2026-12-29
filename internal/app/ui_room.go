@@ -720,7 +720,6 @@ func (a *App) renderDesktopRoomLobbyBody() {
 func (a *App) renderDesktopRoomActiveBody() {
 	ui.Dynamic(func() {
 		a.roomVer.Get()
-		a.avatarVer.Get()
 		pal := a.palette()
 		if a.room == nil {
 			return
@@ -887,29 +886,43 @@ func (a *App) renderDesktopRoomActiveBody() {
 }
 
 func (a *App) renderRoomAvatar(m roomproto.Member, size float32) {
-	var bmp *ui.Bitmap
-	if m.AvatarURL != "" {
-		bmp = a.getCommentAvatar(m.AvatarURL)
+	renderFallback := func() {
+		ui.Box().Style(
+			s.Width(size),
+			s.Height(size),
+			s.Radius(size/2),
+			s.Background(memberBadgeColor(m.ID)),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.NoShrink(true),
+		).Children(func() {
+			ui.Text(memberInitial(m.Nickname)).Style(
+				s.FontSize(size*0.44),
+				s.FontWeight(700),
+				s.TextColor(colorWhite),
+				s.NoWrap(true),
+			)
+		})
 	}
-	if bmp != nil {
-		ui.Image(bmp).Fit(ui.Cover).Style(s.Width(size), s.Height(size), s.Radius(size/2), s.NoShrink(true))
+	avatarURL := strings.TrimSpace(m.AvatarURL)
+	if avatarURL == "" {
+		renderFallback()
 		return
 	}
-	ui.Box().Style(
-		s.Width(size),
-		s.Height(size),
-		s.Radius(size/2),
-		s.Background(memberBadgeColor(m.ID)),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.NoShrink(true),
-	).Children(func() {
-		ui.Text(memberInitial(m.Nickname)).Style(
-			s.FontSize(size*0.44),
-			s.FontWeight(700),
-			s.TextColor(colorWhite),
-			s.NoWrap(true),
-		)
+	ui.DynamicOn(func() *ui.Bitmap {
+		a.avatarVer.Get()
+		return a.getCommentAvatar(avatarURL)
+	}, func(bmp *ui.Bitmap) {
+		if bmp != nil {
+			ui.Image(bmp).Fit(ui.Cover).Style(
+				s.Width(size),
+				s.Height(size),
+				s.Radius(size/2),
+				s.NoShrink(true),
+			)
+			return
+		}
+		renderFallback()
 	})
 }
 
@@ -1140,7 +1153,6 @@ func (a *App) renderMobileRoomLobbyBody() {
 func (a *App) renderMobileRoomActiveBody() {
 	ui.Dynamic(func() {
 		a.roomVer.Get()
-		a.avatarVer.Get()
 		mp := a.mobileRoomPalette()
 		if a.room == nil {
 			return
