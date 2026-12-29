@@ -264,3 +264,56 @@ func TestMobileAndroidDeltaUpdateWorkflow(t *testing.T) {
 		t.Fatalf("expected HandleResume to unlock systemPending on domestic ROMs without cancel broadcast")
 	}
 }
+
+func TestMobileUpdateModalNarrow360AndLandscapeBounds(t *testing.T) {
+	a := newTestApp(t)
+	info := &updater.ReleaseInfo{
+		CurrentVersion: "0.1.14",
+		LatestVersion:  "0.1.15",
+		HasUpdate:      true,
+		CanSelfInstall: true,
+		ReleaseNotes:   "- 优化移动端界面体验\n- 修复若干窄屏裁切问题\n- 提升列表流畅度",
+	}
+	a.dataMu.Lock()
+	a.updateInfo = info
+	a.dataMu.Unlock()
+	a.updateModalOpen.Set(true)
+
+	tt := ui.NewTester(a.View, 360, 780)
+	tt.Frame()
+
+	for _, lbl := range []string{"稍后再说", "忽略此版本", "发布页"} {
+		btn, ok := tt.AccessByRole(ui.RoleButton, lbl)
+		if !ok {
+			t.Fatalf("360px update modal missing button %q", lbl)
+		}
+		if btn.Bounds.X < 0 || btn.Bounds.X+btn.Bounds.W > 360 || btn.Bounds.W < btn.UnclippedBounds.W-0.5 {
+			t.Fatalf("360px update modal button %q clipped: bounds=%+v unclipped=%+v", lbl, btn.Bounds, btn.UnclippedBounds)
+		}
+		if lbl == "忽略此版本" && btn.Bounds.W < 76 {
+			t.Fatalf("360px 忽略此版本 button too narrow to render 5 chars without clip: w=%.1f", btn.Bounds.W)
+		}
+	}
+
+	// 横屏短视口（< 720 保持移动态）下更新弹窗不得越出安全区边界
+	tt.Resize(680, 360)
+	tt.SetInsets(24, 0, 20, 0)
+	tt.Frame()
+	dlg, ok := tt.AccessByRole(ui.RoleDialog, "")
+	if !ok {
+		for _, item := range tt.AccessAll() {
+			if item.Role == ui.RoleDialog {
+				dlg = item
+				ok = true
+				break
+			}
+		}
+	}
+	if !ok {
+		t.Fatalf("expected RoleDialog for mobile update modal in landscape")
+	}
+	if dlg.Bounds.H > 360-24-20-30 {
+		t.Fatalf("landscape mobile update modal exceeded safe viewport max height: bounds=%+v", dlg.Bounds)
+	}
+	assertCleanReactivity(t, tt)
+}

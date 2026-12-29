@@ -110,10 +110,15 @@ type App struct {
 	selectedPlaylist     *ui.Signal[string]
 	nowPlayingOpen       *ui.Signal[bool]
 	nowPlayingTab        *ui.Signal[int]    // 0 歌词, 1 评论, 2 待播队列
-	mobileLibTab         *ui.Signal[int]    // 0 喜欢, 1 B站收藏, 2 歌单, 3 离线, 4 历史
-	mobileSettingsSub    *ui.Signal[string] // "" 概览 | "appearance" | "playback" | "cache" | "webdav" | "update"
-	mobileNPLyrics       *ui.Signal[bool]
-	mobileNewPlSheetOpen *ui.Signal[bool]
+	mobileLibTab           *ui.Signal[int]    // 0 喜欢, 1 B站收藏, 2 歌单, 3 离线, 4 历史
+	mobileSettingsSub      *ui.Signal[string] // "" 概览 | "appearance" | "playback" | "cache" | "webdav" | "update"
+	mobileNPLyrics         *ui.Signal[bool]
+	mobileNewPlSheetOpen   *ui.Signal[bool]
+	mobileTrackSheetOpen   *ui.Signal[bool]
+	mobileTrackSheetTarget *ui.Signal[*mobileTrackSheetContext]
+	mobileTrackRemoveArm   *ui.Signal[bool]
+	mobileConfirmOpen      *ui.Signal[bool]
+	mobileConfirmPending   *ui.Signal[*mobileConfirmContext]
 	lastBarStyle         mygo.BarStyle
 	discoverTab        *ui.Signal[DiscoverTab]
 	discoverRefreshing *ui.Signal[bool]
@@ -451,10 +456,15 @@ func New(opts Options) (*App, error) {
 		selectedPlaylist:      ui.NewSignal(""),
 		nowPlayingOpen:        ui.NewSignal(false),
 		nowPlayingTab:         ui.NewSignal(0),
-		mobileLibTab:          ui.NewSignal(0),
-		mobileSettingsSub:     ui.NewSignal(""),
-		mobileNPLyrics:        ui.NewSignal(false),
-		mobileNewPlSheetOpen:  ui.NewSignal(false),
+		mobileLibTab:           ui.NewSignal(0),
+		mobileSettingsSub:      ui.NewSignal(""),
+		mobileNPLyrics:         ui.NewSignal(false),
+		mobileNewPlSheetOpen:   ui.NewSignal(false),
+		mobileTrackSheetOpen:   ui.NewSignal(false),
+		mobileTrackSheetTarget: ui.NewSignalFunc[*mobileTrackSheetContext](nil, nil),
+		mobileTrackRemoveArm:   ui.NewSignal(false),
+		mobileConfirmOpen:      ui.NewSignal(false),
+		mobileConfirmPending:   ui.NewSignalFunc[*mobileConfirmContext](nil, nil),
 		discoverTab:           ui.NewSignal(initialDiscoverTab),
 		discoverRefreshing:    ui.NewSignal(false),
 		playlistCat:           ui.NewSignal(bilibili.PlaylistCatFeatured),
