@@ -58,7 +58,7 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
 
     await searchInput.pressSequentially('Beyond');
     await screen.getByRole('button', '搜索').first().tap();
-    await expect(screen.getByRole('button', '离线下载').first()).toBeVisible({ timeout: 15_000 });
+    await expect(screen.getByRole('button', '更多操作').first()).toBeVisible({ timeout: 15_000 });
     await snap(app, '03-search-results');
 
     await screen.getByRole('button', '歌单').tap();
@@ -75,7 +75,7 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
     }
     await screen.scrollTo('top');
     await screen.getByRole('button', '单曲').tap();
-    await expect(screen.getByRole('button', '离线下载').first()).toBeVisible({ timeout: 10_000 });
+    await expect(screen.getByRole('button', '更多操作').first()).toBeVisible({ timeout: 10_000 });
 
     // 3. 音乐库各单行横向胶囊子标签
     await screen.getByText('曲库').last().tap();
