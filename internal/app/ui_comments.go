@@ -894,7 +894,11 @@ func (a *App) renderDesktopCommentsPanel(pal Palette, textMain, textSub, textMut
 
 			default:
 				scrollKey := fmt.Sprintf("desk-cmt-scroll-%s-%s-%s", fk.trackKey, fk.source, fk.sort)
-				ui.ScrollView().Key(scrollKey).TrackScroll(a.scrollStateFor(scrollKey)).Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+				ui.ScrollView().Key(scrollKey).ScrollbarStyle(ui.ScrollbarStyle{
+					Thumb:  colorWhite.Alpha(0.24),
+					Hover:  colorWhite.Alpha(0.42),
+					Active: colorWhite.Alpha(0.56),
+				}).TrackScroll(a.scrollStateFor(scrollKey)).Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 					ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.Padding(0, 12, 16, 0)).Children(func() {
 						ui.Dynamic(func() {
 							a.commentsVer.Get()
@@ -974,11 +978,11 @@ func (a *App) renderDesktopCommentCard(pal Palette, track bilibili.Track, item c
 			ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(10)).Children(func() {
 				a.renderCommentAvatar(item.AvatarURL, item.Author, 30, colorWhite.Alpha(0.14), textMain)
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-						ui.Text(item.Author).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(textMain), style.SingleLine(true))
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+						ui.Text(item.Author).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(textMain), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 						if item.Pinned {
-							ui.Box().Style(style.Padding(1, 6), style.Radius(6), style.Background(pal.Accent.Alpha(0.22))).Children(func() {
-								ui.Text("UP主置顶").Style(style.FontSize(10), style.FontWeight(600), style.TextColor(style.Hex("#FF7A93")), style.NoWrap(true))
+							ui.Box().Style(style.Padding(1, 6), style.Radius(6), style.Background(pal.Accent.Alpha(0.22)), style.NoShrink(true)).Children(func() {
+								ui.Text("UP主置顶").Style(style.FontSize(10), style.FontWeight(600), style.TextColor(pal.AccentHover), style.NoWrap(true))
 							})
 						}
 					})
@@ -1014,7 +1018,7 @@ func (a *App) renderDesktopCommentCard(pal Palette, track bilibili.Track, item c
 		if truncated && !expanded {
 			displayText = folded
 		}
-		ui.Text(displayText).Selectable().Style(style.FontSize(13.5), style.LineHeight(1.55), style.TextColor(textMain.Alpha(0.92)), style.Width(style.Fill))
+		ui.Text(displayText).Selectable().Style(style.FontSize(13.5), style.LineHeight(1.65), style.TextColor(textMain.Alpha(0.92)), style.Width(style.Fill))
 		if truncated {
 			lbl := "展开全文"
 			if expanded {
@@ -1023,7 +1027,7 @@ func (a *App) renderDesktopCommentCard(pal Palette, track bilibili.Track, item c
 			ui.Row().Style(style.Align(style.Center)).Children(func() {
 				toggle := ui.Box().Key(fmt.Sprintf("desk-cmt-fold-%s", item.ID)).Style(style.Padding(2, 0), style.HitSlop(4), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(lbl)
 				toggle.Children(func() {
-					ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(style.Hex("#FF7A93")), style.NoWrap(true))
+					ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(pal.AccentHover), style.NoWrap(true))
 				})
 				toggle.OnClick(func() {
 					a.dataMu.Lock()
@@ -1039,7 +1043,7 @@ func (a *App) renderDesktopCommentCard(pal Palette, track bilibili.Track, item c
 
 		// B 站评论可点击空降时间戳胶囊
 		if len(item.Timestamps) > 0 {
-			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 				for ti, ts := range item.Timestamps {
 					ti, ts := ti, ts
 					pill := ui.Box().Key(fmt.Sprintf("desk-cmt-ts-%s-%d", item.ID, ti)).
@@ -1053,7 +1057,7 @@ func (a *App) renderDesktopCommentCard(pal Palette, track bilibili.Track, item c
 							style.Cursor(style.CursorPointer),
 						)
 					pill.Children(func() {
-						ui.Text("空降 "+ts.Label).Style(style.FontSize(11), style.FontFeatures("tnum"), style.FontWeight(600), style.TextColor(style.Hex("#FF7A93")), style.NoWrap(true))
+						ui.Text("空降 "+ts.Label).Style(style.FontSize(11), style.FontFeatures("tnum"), style.FontWeight(600), style.TextColor(pal.AccentHover), style.NoWrap(true))
 					})
 					pill.OnClick(func() {
 						a.player.Seek(time.Duration(ts.Seconds) * time.Second)
@@ -1159,7 +1163,7 @@ func (a *App) renderDesktopFloorReplies(track bilibili.Track, parent comments.Co
 					ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(6)).Children(func() {
 						ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(6)).Children(func() {
 							a.renderCommentAvatar(rep.AvatarURL, rep.Author, 20, colorWhite.Alpha(0.12), textMain)
-							ui.Text(rep.Author).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(textMain), style.SingleLine(true))
+							ui.Text(rep.Author).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(textMain), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 							meta := rep.TimeStr
 							if rep.IPLocation != "" {
 								if meta != "" {
@@ -1168,7 +1172,7 @@ func (a *App) renderDesktopFloorReplies(track bilibili.Track, parent comments.Co
 								meta += rep.IPLocation
 							}
 							if meta != "" {
-								ui.Text(meta).Style(style.FontSize(10.5), style.TextColor(textMuted), style.SingleLine(true))
+								ui.Text(meta).Style(style.FontSize(10.5), style.TextColor(textMuted), style.SingleLine(true), style.NoShrink(true))
 							}
 						})
 						if cnt := comments.FormatCount(rep.LikedCount); cnt != "" {
@@ -1200,7 +1204,7 @@ func (a *App) renderDesktopFloorReplies(track bilibili.Track, parent comments.Co
 						style.Cursor(style.CursorPointer),
 					)
 					moreBtn.Children(func() {
-						ui.Text(moreLbl).Style(style.FontSize(11.5), style.TextColor(style.Hex("#FF7A93")), style.NoWrap(true))
+						ui.Text(moreLbl).Style(style.FontSize(11.5), style.TextColor(darkPal.AccentHover), style.NoWrap(true))
 					})
 					moreBtn.OnClick(func() {
 						if !loadingMore {
@@ -1487,11 +1491,11 @@ func (a *App) renderMobileCommentCard(mp mobilePalette, track bilibili.Track, it
 			ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(8)).Children(func() {
 				a.renderCommentAvatar(item.AvatarURL, item.Author, 28, colorWhite.Alpha(0.12), mp.Text)
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-					ui.Row().Style(style.Align(style.Center), style.Gap(5)).Children(func() {
-						ui.Text(item.Author).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(mp.Text), style.SingleLine(true))
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(5)).Children(func() {
+						ui.Text(item.Author).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(mp.Text), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 						if item.Pinned {
-							ui.Box().Style(style.Padding(1, 5), style.Radius(5), style.Background(mp.Accent.Alpha(0.22))).Children(func() {
-								ui.Text("置顶").Style(style.FontSize(9.5), style.FontWeight(600), style.TextColor(style.Hex("#FF7A93")), style.NoWrap(true))
+							ui.Box().Style(style.Padding(1, 5), style.Radius(6), style.Background(mp.Accent.Alpha(0.22)), style.NoShrink(true)).Children(func() {
+								ui.Text("置顶").Style(style.FontSize(9.5), style.FontWeight(600), style.TextColor(darkPal.AccentHover), style.NoWrap(true))
 							})
 						}
 					})
@@ -1534,7 +1538,7 @@ func (a *App) renderMobileCommentCard(mp mobilePalette, track bilibili.Track, it
 			ui.Row().Style(style.Align(style.Center)).Children(func() {
 				toggle := ui.Box().Key("mob-cmt-fold-"+item.ID).Style(style.Padding(2, 0), style.HitSlop(6, 4), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(lbl)
 				toggle.Children(func() {
-					ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(style.Hex("#FF7A93")), style.NoWrap(true))
+					ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(darkPal.AccentHover), style.NoWrap(true))
 				})
 				toggle.OnClick(func() {
 					a.dataMu.Lock()
@@ -1549,10 +1553,10 @@ func (a *App) renderMobileCommentCard(mp mobilePalette, track bilibili.Track, it
 		}
 
 		if len(item.Timestamps) > 0 {
-			ui.Row().Style(style.Gap(6)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 				for ti, ts := range item.Timestamps {
 					ti, ts := ti, ts
-					mobActionPill(nil, "空降 "+ts.Label, mp.Accent.Alpha(0.20), style.Hex("#FF7A93"), 24).
+					mobActionPill(nil, "空降 "+ts.Label, mp.Accent.Alpha(0.20), darkPal.AccentHover, 24).
 						Key(fmt.Sprintf("mob-cmt-ts-%s-%d", item.ID, ti)).
 						OnClick(func() {
 							a.player.Seek(time.Duration(ts.Seconds) * time.Second)
@@ -1665,10 +1669,10 @@ func (a *App) renderMobileFloorSubView(mp mobilePalette, floorID string, getList
 
 				// 原主评论卡片
 				ui.Column().Style(style.Width(style.Fill), style.Padding(10, 12), style.Radius(12), style.Background(mp.SurfaceRaised), style.Gap(6)).Children(func() {
-					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
 						a.renderCommentAvatar(parent.AvatarURL, parent.Author, 26, colorWhite.Alpha(0.12), mp.Text)
-						ui.Text(parent.Author).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(mp.Text), style.SingleLine(true))
-						ui.Text("楼主").Style(style.FontSize(10.5), style.TextColor(mp.Accent), style.NoWrap(true))
+						ui.Text(parent.Author).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(mp.Text), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+						ui.Text("楼主").Style(style.FontSize(10.5), style.TextColor(mp.Accent), style.NoWrap(true), style.NoShrink(true))
 					})
 					ui.Text(parent.Content).Selectable().Style(style.FontSize(13.5), style.LineHeight(1.5), style.TextColor(mp.Text))
 				})
@@ -1695,9 +1699,9 @@ func (a *App) renderMobileFloorSubView(mp mobilePalette, floorID string, getList
 							ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(6)).Children(func() {
 								ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(6)).Children(func() {
 									a.renderCommentAvatar(rep.AvatarURL, rep.Author, 22, colorWhite.Alpha(0.12), mp.Text)
-									ui.Text(rep.Author).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mp.Text), style.SingleLine(true))
+									ui.Text(rep.Author).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mp.Text), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 									if rep.TimeStr != "" {
-										ui.Text(rep.TimeStr).Style(style.FontSize(10.5), style.TextColor(mp.TextMuted), style.SingleLine(true))
+										ui.Text(rep.TimeStr).Style(style.FontSize(10.5), style.TextColor(mp.TextMuted), style.SingleLine(true), style.NoShrink(true))
 									}
 								})
 								if cnt := comments.FormatCount(rep.LikedCount); cnt != "" {

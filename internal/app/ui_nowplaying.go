@@ -30,11 +30,19 @@ func (a *App) renderNowPlaying(getVideo func() player.VideoInstance) {
 
 func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 	c := ui.Current()
-	// 正在播放页恒为深色沉浸画布，统一使用深色高对比度强调色，避免浅色主题下高亮偏暗
+	// 正在播放页恒为深色沉浸画布，统一使用深色高对比度强调色与浅色滚动条，避免浅色主题下高亮偏暗或出现黑色滚动条
 	npPal := paletteFor(true)
+	npTheme := buildUITheme(true)
 	textMain := colorWhite
 	textSub := s.RGBA(235, 238, 245, 0.78)
 	textMuted := s.RGBA(220, 226, 238, 0.52)
+
+	lyricToolsOpen := ui.NewSignal(false)
+	ui.Watch(a.nowPlayingTab.Get, func(tab, _ int) {
+		if tab != 0 && lyricToolsOpen.Peek() {
+			lyricToolsOpen.Set(false)
+		}
+	})
 
 	type npBackdrop struct {
 		blurBmp *ui.Bitmap
@@ -97,11 +105,12 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 			s.Left(0),
 			s.Right(0),
 			s.Bottom(0),
+			s.Background(s.Transparent),
 		}
 		if !a.isHeadless {
 			fgAttrs = append(fgAttrs, s.Enter(s.Y(20), s.Scale(0.985), s.Opacity(0.6)), ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}}))
 		}
-		ui.Column().Key("desk-np-fg").Style(fgAttrs...).Children(func() {
+		ui.Themed(npTheme).Key("desk-np-fg").Style(fgAttrs...).Children(func() {
 			// 顶栏（兼做窗口拖拽区，自动避让 macOS 红黄绿交通灯与 Windows/Linux 窗口按钮）
 			ui.Row().Style(
 				s.Width(s.Fill),
@@ -231,9 +240,43 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 			})
 
 			// 主体双栏：左封面（或封面位小窗视频）+ 播控，右自动居中滚动歌词 / 评论 / 待播队列
-			ui.Row().Style(s.Grow(1), s.Width(s.Fill), s.Padding(14, 34, 24, 34), s.Gap(40), s.Align(s.Stretch)).Children(func() {
+			leftColW := ui.NewMemo(func() float32 {
+				w := c.Size().Get().Width
+				if w <= 0 {
+					return 410
+				}
+				return min(float32(410), max(float32(310), w*0.35))
+			})
+			coverW := ui.NewMemo(func() float32 {
+				return min(float32(360), max(float32(280), leftColW.Get()-36))
+			})
+			coverH := ui.NewMemo(func() float32 {
+				return coverW.Get() * 248 / 360
+			})
+			compactNP := ui.NewMemo(func() bool {
+				w := c.Size().Get().Width
+				return w > 0 && w < 1100
+			})
+
+			ui.Row().Style(
+				s.Grow(1),
+				s.Width(s.Fill),
+				s.Padding(func() s.Edges {
+					if compactNP.Get() {
+						return s.Edges{Top: 12, Right: 26, Bottom: 22, Left: 26}
+					}
+					return s.Edges{Top: 14, Right: 34, Bottom: 24, Left: 34}
+				}),
+				s.Gap(func() float32 {
+					if compactNP.Get() {
+						return 24
+					}
+					return 40
+				}),
+				s.Align(s.Stretch),
+			).Children(func() {
 				// 左栏
-				ui.Column().Style(s.Width(410), s.Height(s.Fill), s.Justify(s.Center), s.Align(s.Center), s.Gap(18)).Children(func() {
+				ui.Column().Style(s.Width(leftColW.Get), s.NoShrink(true), s.Height(s.Fill), s.Justify(s.Center), s.Align(s.Center), s.Gap(18)).Children(func() {
 					// 封面位 / 内嵌小窗视频槽位：常规音频态保留外框并借助 ContentTransition 丝滑淡入切歌封面，仅在封面小窗视频开关时切换分支
 					coverVideoOn := ui.NewMemo(func() bool {
 						a.playerVer.Get()
@@ -249,8 +292,8 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 						return nil
 					})
 					ui.Box().Key("desk-np-cover").Style(
-						s.Width(360),
-						s.Height(248),
+						s.Width(coverW.Get),
+						s.Height(coverH.Get),
 						s.Radius(18),
 						s.Overflow(s.Clip),
 						s.Background(s.Hex("#14151a")),
@@ -334,13 +377,11 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 						}
 						return ""
 					})
-					curOrigCaption := ui.NewMemo(func() string {
+					curTooltip := ui.NewMemo(func() string {
 						a.playerVer.Get()
 						a.titleMetaVer.Get()
 						if tr := a.player.Snapshot().Track; tr != nil {
-							if m := a.resolveTrackDisplayRaw(*tr); m.IsSimplified && m.OriginalTitle != "" {
-								return "原视频：" + m.OriginalTitle
-							}
+							return a.trackTooltip(*tr)
 						}
 						return ""
 					})
@@ -358,9 +399,9 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 					})
 
 					ui.Show(hasTrack.Get, func() {
-						ui.Column().Style(s.Width(s.Fill), s.MaxWidth(360), s.Gap(5)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.MaxWidth(coverW.Get), s.Gap(5)).Children(func() {
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Tooltip(curTooltip.Get).Children(func() {
 									titleEl := ui.Text(curTitle.Get).Style(s.FontSize(20), s.FontWeight(800), s.TextColor(textMain), s.MaxLines(2)).Selectable()
 									subEl := ui.Text(curSubtitle.Get).Style(s.FontSize(13), s.TextColor(textSub), s.SingleLine(true)).Selectable()
 									if !a.isHeadless {
@@ -404,31 +445,11 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 									})
 								})
 							})
-							ui.Show(func() bool { return curOrigCaption.Get() != "" }, func() {
-								origBtn := ui.ButtonBase().Key("np-orig-title").FocusRing(false).
-									Label(curOrigCaption.Get).
-									Tooltip(curOrigCaption.Get).
-									Style(s.Width(s.Fill), s.Cursor(s.CursorPointer), s.Justify(s.Start), s.Align(s.Start))
-								origBtn.Children(func() {
-									ui.Text(curOrigCaption.Get).Style(
-										s.Width(s.Fill),
-										s.TextAlign(s.Start),
-										s.FontSize(11.5),
-										s.TextColor(s.RGBA(230, 236, 248, 0.72)),
-										s.MaxLines(2),
-									)
-								})
-								origBtn.OnClick(func() {
-									if tr := a.player.Snapshot().Track; tr != nil {
-										a.OpenEditTrackMeta(*tr)
-									}
-								})
-							})
 						})
 					})
 
 					// 自绘进度条
-					ui.Column().Style(s.Width(s.Fill), s.MaxWidth(360), s.Gap(6)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.MaxWidth(coverW.Get), s.Gap(6)).Children(func() {
 						scrubber(
 							func() time.Duration {
 								a.playerVer.Get()
@@ -490,8 +511,8 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 				})
 
 				// 右栏：自动居中滚动歌词 / 双源评论 / 待播队列
-				ui.Column().Style(s.Grow(1), s.Height(s.Fill), s.Gap(12)).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Fill), s.Gap(12)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 						queueCount := ui.NewMemo(func() int {
 							a.playerVer.Get()
 							return len(a.player.Snapshot().Queue)
@@ -514,29 +535,110 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 							a.playerVer.Get()
 							return a.nowPlayingTab.Get() == 0 && a.player.Snapshot().Track != nil
 						}, func() {
-							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-								glassPill("-0.5s", "歌词提前 0.5 秒 ([)", false, func() {
-									a.AdjustLyricOffset(-0.5)
-								}).Key("np-lrc-minus")
-								ui.Text(func() string {
-									a.lyricsVer.Get()
-									a.dataMu.RLock()
-									off := a.lyricOffset
-									a.dataMu.RUnlock()
-									return fmt.Sprintf("%+.1fs", off)
-								}).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(textMuted), s.NoWrap(true))
-								glassPill("+0.5s", "歌词延后 0.5 秒 (])", false, func() {
-									a.AdjustLyricOffset(0.5)
-								}).Key("np-lrc-plus")
-								glassPill("B站字幕", "切换为 B 站原视频自带字幕", false, func() {
-									a.SwitchToBilibiliSubtitle()
-								}).Key("np-lrc-bili")
-								glassPill("手搜歌词", "手动搜索并更换歌词", false, func() {
-									if tr := a.player.Snapshot().Track; tr != nil {
-										a.OpenLyricSearchModal(*tr)
-									}
-								}).Key("np-lrc-search")
+							toolsBtn := ui.ButtonBase().Key("np-lrc-tools").FocusRing(false).
+								Label("歌词调整").
+								Tooltip("歌词时间轴偏移、B 站字幕与手动搜索歌词").
+								Style(
+									s.Padding(5, 11),
+									s.Radius(999),
+									s.HitSlop(4),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Cursor(s.CursorPointer),
+									s.Dynamic(func() s.Attr {
+										if lyricToolsOpen.Get() {
+											return s.Of(s.Background(colorWhite.Alpha(0.94)), s.TextColor(colorInk))
+										}
+										return s.Of(
+											s.Background(colorWhite.Alpha(0.11)),
+											s.TextColor(colorWhite.Alpha(0.86)),
+											s.Hover(s.Background(colorWhite.Alpha(0.20)), s.TextColor(colorWhite)),
+										)
+									}),
+									ui.Animate(&ui.Transition{Animation: ui.Snappy, Colors: true}),
+								)
+							toolsBtn.Children(func() {
+								ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+									ui.Text(func() string {
+										a.lyricsVer.Get()
+										a.dataMu.RLock()
+										off := a.lyricOffset
+										a.dataMu.RUnlock()
+										if off != 0 {
+											return fmt.Sprintf("歌词调整 (%+.1fs)", off)
+										}
+										return "歌词调整"
+									}).Style(s.FontSize(11.5), s.FontWeight(600), s.FontFeatures("tnum"), s.NoWrap(true))
+									ui.Icon(iconDown).Style(s.Width(11), s.Height(11))
+								})
 							})
+							toolsBtn.OnClick(func() {
+								lyricToolsOpen.Set(!lyricToolsOpen.Peek())
+							})
+
+							ui.PopoverBase(toolsBtn, lyricToolsOpen, func(panel ui.Element) {
+								panel.Key("np-lrc-tools-pop").Label("歌词调整面板").Style(
+									s.Width(244),
+									s.Padding(12),
+									s.Radius(12),
+									s.Gap(10),
+									s.Background(s.Hex("#1F212B")),
+									s.BorderWidth(0.5),
+									s.BorderColor(s.RGBA(255, 255, 255, 0.12)),
+									s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: -4, Color: s.RGBA(0, 0, 0, 0.42)}),
+								)
+
+								ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+									ui.Text("时间轴偏移").Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(textMuted))
+									ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(6)).Children(func() {
+										glassPill("-0.5s", "歌词提前 0.5 秒 ([)", false, func() {
+											a.AdjustLyricOffset(-0.5)
+										}).Key("np-lrc-minus")
+										ui.Text(func() string {
+											a.lyricsVer.Get()
+											a.dataMu.RLock()
+											off := a.lyricOffset
+											a.dataMu.RUnlock()
+											return fmt.Sprintf("%+.1fs", off)
+										}).Style(s.FontSize(12.5), s.FontWeight(700), s.FontFeatures("tnum"), s.TextColor(textMain), s.NoWrap(true))
+										glassPill("+0.5s", "歌词延后 0.5 秒 (])", false, func() {
+											a.AdjustLyricOffset(0.5)
+										}).Key("np-lrc-plus")
+									})
+								})
+
+								ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(s.RGBA(255, 255, 255, 0.08)))
+
+								popAction := func(key, title, desc string, onClick func()) {
+									btn := ui.ButtonBase().Key(key).FocusRing(false).Label(title).Tooltip(desc).Style(
+										s.Width(s.Fill),
+										s.Padding(8, 10),
+										s.Radius(8),
+										s.Cursor(s.CursorPointer),
+										s.Background(s.Transparent),
+										s.Hover(s.Background(colorWhite.Alpha(0.10))),
+									)
+									btn.Children(func() {
+										ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
+											ui.Text(title).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(textMain), s.SingleLine(true))
+											ui.Text(desc).Style(s.FontSize(11), s.TextColor(textMuted), s.SingleLine(true))
+										})
+									})
+									btn.OnClick(onClick)
+								}
+								ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+									popAction("np-lrc-bili", "B站字幕", "切换为 B 站原视频自带字幕", func() {
+										lyricToolsOpen.Set(false)
+										a.SwitchToBilibiliSubtitle()
+									})
+									popAction("np-lrc-search", "手搜歌词", "手动搜索并更换歌词", func() {
+										lyricToolsOpen.Set(false)
+										if tr := a.player.Snapshot().Track; tr != nil {
+											a.OpenLyricSearchModal(*tr)
+										}
+									})
+								})
+							}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 8, SwallowOutside: true})
 						})
 					})
 
@@ -554,6 +656,12 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 			})
 		})
 	})
+}
+
+var npDarkScrollbarStyle = ui.ScrollbarStyle{
+	Thumb:  colorWhite.Alpha(0.24),
+	Hover:  colorWhite.Alpha(0.42),
+	Active: colorWhite.Alpha(0.56),
 }
 
 func (a *App) renderLyricsPanel(textMain, textSub, textMuted s.Color) {
@@ -634,13 +742,20 @@ func (a *App) renderLyricsPanel(textMain, textSub, textMuted s.Color) {
 		if doc == nil || len(doc.Lines) == 0 {
 			ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Justify(s.Center), s.Align(s.Center), s.Gap(10)).Children(func() {
 				ui.Text("暂未自动匹配到滚动歌词").Style(s.FontSize(17), s.FontWeight(s.Bold), s.TextColor(textMain))
-				ui.Text("可以点击右上角「手搜歌词」精确匹配，或直接切看原视频画面里的内嵌歌词").Style(s.FontSize(13), s.TextColor(textMuted))
+				ui.Text("可手动搜索匹配歌词，或直接切看原视频画面").Style(s.FontSize(13), s.TextColor(textMuted))
 				ui.Show(func() bool {
 					a.playerVer.Get()
 					return a.player.Snapshot().Track != nil
 				}, func() {
-					ui.PrimaryButton("切看原视频画面").Key("lrc-empty-mv").OnClick(func() {
-						a.setVideoModeWithWindow(player.VideoTheater)
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						glassPill("手搜歌词", "手动搜索并更换歌词", false, func() {
+							if tr := a.player.Snapshot().Track; tr != nil {
+								a.OpenLyricSearchModal(*tr)
+							}
+						}).Key("lrc-empty-search")
+						ui.PrimaryButton("切看原视频画面").Key("lrc-empty-mv").OnClick(func() {
+							a.setVideoModeWithWindow(player.VideoTheater)
+						})
 					})
 				})
 			})
@@ -648,10 +763,10 @@ func (a *App) renderLyricsPanel(textMain, textSub, textMuted s.Color) {
 		}
 
 		rowEls = make(map[int]ui.Element, len(doc.Lines))
-		ui.Textf("歌词来源：%s · 点击任意一句可跳转进度", doc.Source).Style(s.FontSize(11), s.TextColor(textMuted))
+		ui.Textf("来源：%s", doc.Source).Style(s.FontSize(11.5), s.TextColor(textMuted), s.Padding(0, 0, 4, 14))
 
-		ui.ScrollView().Key("np-lyrics-scroll").Style(s.Grow(1), s.Width(s.Fill)).TrackScroll(a.lyricScroll).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.ScrollView().Key("np-lyrics-scroll").ScrollbarStyle(npDarkScrollbarStyle).Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill), s.Margin(4, 0, 6, 0)).TrackScroll(a.lyricScroll).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(16, 12, 16, 0), s.Gap(8)).Children(func() {
 				// 顶部留白，使开头几句也能自然居中
 				ui.Box().Style(s.Height(110))
 
@@ -688,6 +803,7 @@ func (a *App) renderLyricsPanel(textMain, textSub, textMuted s.Color) {
 								}
 								return 18
 							}),
+							s.LineHeight(1.45),
 							s.FontWeight(func() s.Weight {
 								if isAct() {
 									return 800
@@ -784,7 +900,7 @@ func (a *App) renderNowPlayingQueue(pal Palette, textMain, textMuted s.Color) {
 			a.player.PlayAt(it.Index)
 		})
 	}).RowHeight(60)
-	qList.Key("np-queue-list").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill))
+	qList.Key("np-queue-list").ScrollbarStyle(npDarkScrollbarStyle).Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill))
 }
 
 // renderVideoStage 沉浸视频剧场 / 全屏模式：

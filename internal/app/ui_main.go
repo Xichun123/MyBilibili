@@ -38,6 +38,11 @@ type playTickState struct {
 	interval time.Duration
 }
 
+type desktopDeletePlState struct {
+	open *ui.Signal[bool]
+	id   *ui.Signal[string]
+}
+
 // View 构建 MySpotify 风格的 MyGo 1.0 保留式响应式界面。
 func (a *App) View() {
 	c := ui.Current()
@@ -72,6 +77,10 @@ func (a *App) View() {
 	// - 开启原视频期间同时响应 playTick（100ms 起播对齐 / 250ms 稳态防漂移，兼容桌面与 Android）
 	//   及桌面端 ui.VideoPlayer 的 Ready/Buffering/Err 信号，确保首帧到达即刻揭幕。
 	videoInst := ui.NewSignal[player.VideoInstance](nil)
+	deletePlConfirm := &desktopDeletePlState{
+		open: ui.NewSignal(false),
+		id:   ui.NewSignal(""),
+	}
 	type videoSyncKey struct {
 		playerVer int
 		playTick  int
@@ -216,7 +225,7 @@ func (a *App) View() {
 		a.dataMu.Unlock()
 	})
 
-	a.registerShortcuts(c)
+	a.registerShortcuts(c, deletePlConfirm)
 
 	shell := ui.NewMemo(func() shellKind {
 		mobile := isMobile()
@@ -261,7 +270,7 @@ func (a *App) View() {
 							return a.palette().Border
 						}))
 						ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill), style.Overflow(style.Clip)).Children(func() {
-							a.renderMainContent()
+							a.renderMainContent(deletePlConfirm)
 						})
 					})
 					a.renderPlayerBar()
@@ -277,6 +286,7 @@ func (a *App) View() {
 			a.renderAddToPlaylistModal()
 			a.renderDesktopDedupModal()
 			a.renderRenamePlaylistModal()
+			a.renderDesktopDeletePlaylistModal(deletePlConfirm)
 			a.renderDesktopEditTrackMetaModal()
 			a.renderDesktopImportSwapModal()
 			a.renderDesktopRoomModal()
@@ -310,7 +320,7 @@ func (a *App) View() {
 	})
 }
 
-func (a *App) registerShortcuts(c *ui.Context) {
+func (a *App) registerShortcuts(c *ui.Context, deletePlConfirm *desktopDeletePlState) {
 	// MyGo 全局快捷键内置 leavesToText 自动避让机制：任意 TextInput / TextArea 聚焦时，
 	// 字母、数字、空格与标点键（Space / M / L / [ / ]）会自动放行给输入法与文本录入；
 	// 回调内再以 c.FocusTakesText() 兜底，确保所有输入框（含直达栏与弹窗表单）均不会被误拦截。
@@ -366,21 +376,22 @@ func (a *App) registerShortcuts(c *ui.Context) {
 		if c.FocusTakesText() {
 			return
 		}
-		a.handleEscapeOrBack(c)
+		a.handleEscapeOrBack(c, deletePlConfirm)
 	}
 	// 仅在存在可退出的弹层/播放页/二级页/非首页标签时挂载 Escape/Back 快捷键：
 	// 当移动端位于首页（发现）且无任何覆盖层时自动卸载，使 MyGo 通知 Android SetBackAvailable(false)，
 	// 让系统返回手势/返回键正常退出到桌面（同时保留后台音频播放与 Android 13+ 预测性返回动画）。
 	ui.Show(func() bool {
-		return a.canHandleEscapeOrBack(c)
+		return a.canHandleEscapeOrBack(c, deletePlConfirm)
 	}, func() {
 		ui.Shortcut(0, ui.KeyEscape, handleEscape)
 		ui.Shortcut(0, ui.KeyBack, handleEscape)
 	})
 }
 
-func (a *App) canHandleEscapeOrBack(c *ui.Context) bool {
-	if a.loginModalOpen.Get() ||
+func (a *App) canHandleEscapeOrBack(c *ui.Context, deletePlConfirm *desktopDeletePlState) bool {
+	if (deletePlConfirm != nil && deletePlConfirm.open.Get()) ||
+		a.loginModalOpen.Get() ||
 		a.roomModalOpen.Get() ||
 		a.dedupModalOpen.Get() ||
 		a.mobileLoopSheetOpen.Get() ||
@@ -423,7 +434,12 @@ func (a *App) canHandleEscapeOrBack(c *ui.Context) bool {
 	return false
 }
 
-func (a *App) handleEscapeOrBack(c *ui.Context) {
+func (a *App) handleEscapeOrBack(c *ui.Context, deletePlConfirm *desktopDeletePlState) {
+	if deletePlConfirm != nil && deletePlConfirm.open.Peek() {
+		deletePlConfirm.open.Set(false)
+		deletePlConfirm.id.Set("")
+		return
+	}
 	if a.loginModalOpen.Peek() {
 		a.CloseLoginModal()
 		return
@@ -592,15 +608,20 @@ func (a *App) renderSidebar() {
 		style.Height(style.Fill),
 		style.Background(func() style.Color { return a.palette().Sidebar }),
 	).Children(func() {
-		// 顶部标题栏拖拽区（适配 macOS 红黄绿交通灯）
+		// 顶部标题栏拖拽区（避让 macOS hidden-inset 红黄绿交通灯）
 		ui.Row().Style(
 			style.Width(style.Fill),
-			style.Height(func() float32 {
-				return max(float32(42), c.TitleBar().Get().Height)
+			style.Dynamic(func() style.Attr {
+				tb := c.TitleBar().Get()
+				leftPad := max(float32(16), tb.Left+10)
+				h := max(float32(42), max(tb.Height, tb.Bottom))
+				return style.Of(
+					style.Height(h),
+					style.Padding(0, 16, 0, leftPad),
+				)
 			}),
 			style.NoShrink(true),
-			style.Padding(0, 16, 4, 16),
-			style.Align(style.End),
+			style.Align(style.Center),
 		).DragWindow().Children(func() {
 			ui.Text("MyBilibili").Style(
 				style.FontSize(16),
@@ -642,15 +663,8 @@ func (a *App) renderSidebar() {
 				a.navItem(PageHistory, iconHistory, "最近播放", nil)
 				a.navItem(PageSettings, iconSettings, "外观与设置", nil)
 
-				ui.Box().Style(
-					style.Width(style.Fill),
-					style.Height(1),
-					style.Background(func() style.Color { return a.palette().Border }),
-					style.Margin(10, 8, 8, 8),
-				)
-
 				// 我的歌单
-				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Padding(2, 6, 6, 10)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Padding(16, 6, 6, 10)).Children(func() {
 					ui.Text("我的歌单").Style(
 						style.FontSize(11),
 						style.FontWeight(700),
@@ -1133,7 +1147,7 @@ func (a *App) renderPlayerBar() {
 		c := ui.Current()
 		narrowBar := ui.NewMemo(func() bool {
 			w := c.Size().Get().Width
-			return w > 0 && w < 940
+			return w > 0 && w < 1020
 		})
 		ui.Box().Style(
 			style.Width(style.Fill),
@@ -1397,7 +1411,7 @@ func (a *App) renderPlayerBar() {
 				})
 			})
 
-			// 右区：MV 开关、桌面歌词开关、全屏歌词、音质标、倍速、竖直音量弹窗、待播队列
+			// 右区：MV 开关、桌面歌词开关、音质标、倍速、竖直音量弹窗、一起听、待播队列
 			ui.Row().Style(
 				style.MinWidth(func() float32 {
 					if narrowBar.Get() {
@@ -1410,7 +1424,7 @@ func (a *App) renderPlayerBar() {
 				style.Justify(style.End),
 				style.Gap(func() float32 {
 					if narrowBar.Get() {
-						return 2
+						return 4
 					}
 					return 6
 				}),
@@ -1446,21 +1460,6 @@ func (a *App) renderPlayerBar() {
 						a.SetDeskEnabled(!a.deskCfg.Peek().Enabled)
 					})
 				}
-
-				ui.Show(func() bool {
-					a.playerVer.Get()
-					return a.player.Snapshot().Track != nil
-				}, func() {
-					iconButtonDyn(
-						func() *ui.SVG { return iconLyrics },
-						16,
-						func() style.Color { return a.palette().TextSecondary },
-						func() string { return "全屏播放与歌词" },
-					).Key("bar-lrc").OnClick(func() {
-						a.nowPlayingOpen.Set(true)
-						a.nowPlayingTab.Set(0)
-					})
-				})
 
 				ui.Show(func() bool {
 					a.playerVer.Get()
@@ -2173,15 +2172,14 @@ func (a *App) renderLoginModal() {
 		cardAttrs := []style.Attr{
 			style.Width(func() float32 {
 				winW := c.Size().Get().Width
-				if winW > 0 && winW-28 < 396 {
+				if winW > 0 && winW-28 < 404 {
 					return max(float32(280), winW-28)
 				}
-				return 396
+				return 404
 			}),
-			style.Padding(22),
-			style.Align(style.Center),
+			style.Padding(24),
 			style.Gap(14),
-			deskCard18,
+			deskCard16,
 			style.Shadow(style.BoxShadow{X: 0, Y: 20, Blur: 56, Spread: -8, Color: style.RGBA(0, 0, 0, 0.36)}),
 		}
 		if !a.isHeadless {
@@ -2193,9 +2191,19 @@ func (a *App) renderLoginModal() {
 		}
 		panel.Key("desk-login-card").Style(cardAttrs...)
 
-		ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(4)).Children(func() {
-			ui.Text("登录 B 站账号").Style(style.FontSize(18), style.FontWeight(800), style.TextColor(func() style.Color { return a.palette().Text }))
-			ui.Text("登录后同步个人收藏夹、订阅合集、稍后再看与高音质").Style(style.FontSize(12), style.TextColor(func() style.Color { return a.palette().TextMuted }), style.TextAlign(style.Center))
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Start), style.Gap(8)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Text("登录 B 站账号").Style(style.FontSize(17), style.FontWeight(800), style.TextColor(func() style.Color { return a.palette().Text }))
+				ui.Text("同步个人收藏夹、订阅合集、稍后再看与高音质").Style(style.FontSize(12), style.TextColor(func() style.Color { return a.palette().TextMuted }))
+			})
+			iconButtonDyn(
+				func() *ui.SVG { return iconClose },
+				15,
+				func() style.Color { return a.palette().TextSecondary },
+				func() string { return "关闭登录弹窗" },
+			).Key("login-modal-close").Tooltip("关闭").Style(style.Margin(-2, -6, 0, 0)).OnClick(func() {
+				a.CloseLoginModal()
+			})
 		})
 
 		deskSpringSegmented(
@@ -2218,19 +2226,21 @@ func (a *App) renderLoginModal() {
 					status := a.loginStatus
 					a.dataMu.RUnlock()
 
-					ui.Box().Style(style.Width(200), style.Height(200), style.Radius(14), style.Background(colorWhite), style.Padding(10), style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 16, Spread: 0, Color: style.RGBA(0, 0, 0, 0.08)})).Children(func() {
-						if qr != nil {
-							ui.Image(qr).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill))
-						} else {
-							ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-								loadingNotice("正在加载二维码…", style.Hex("#333333"), lightPal.Accent)
-							})
-						}
+					ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(12)).Children(func() {
+						ui.Box().Style(style.Width(200), style.Height(200), style.Radius(14), style.Background(colorWhite), style.Padding(10), style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 16, Spread: 0, Color: style.RGBA(0, 0, 0, 0.08)})).Children(func() {
+							if qr != nil {
+								ui.Image(qr).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill))
+							} else {
+								ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+									loadingNotice("正在加载二维码…", style.Hex("#333333"), lightPal.Accent)
+								})
+							}
+						})
+
+						ui.Text(status).Style(style.FontSize(12.5), style.TextColor(pal.Accent), style.TextAlign(style.Center))
 					})
 
-					ui.Text(status).Style(style.FontSize(12.5), style.TextColor(pal.Accent), style.TextAlign(style.Center))
-
-					ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.Center)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true), style.Justify(style.End)).Children(func() {
 						if qrURL != "" && !a.isHeadless {
 							ui.Button("复制扫码链接").Key("qr-copy").OnClick(func() {
 								mygo.Clipboard.WriteText(qrURL)
@@ -2240,16 +2250,16 @@ func (a *App) renderLoginModal() {
 						ui.Button("刷新二维码").Key("qr-refresh").OnClick(func() {
 							a.OpenLoginModal()
 						})
-						ui.PrimaryButton("关闭").Key("qr-close").OnClick(func() {
+						ui.Button("关闭").Key("qr-close").OnClick(func() {
 							a.CloseLoginModal()
 						})
 					})
 				})
 			} else {
-				ui.Text("在浏览器登录 bilibili.com 后复制 Cookie 或 SESSDATA 粘贴到下方：").Style(
-					style.FontSize(12),
+				ui.Text("在浏览器登录 bilibili.com 后，复制 Cookie 或 SESSDATA 粘贴到下方：").Style(
+					style.FontSize(12.5),
+					style.LineHeight(1.6),
 					style.TextColor(func() style.Color { return a.palette().TextSecondary }),
-					style.TextAlign(style.Center),
 				)
 				inp := ui.TextInput(a.cookieInput).
 					Placeholder("SESSDATA=...; bili_jct=...; DedeUserID=...").
@@ -2272,18 +2282,18 @@ func (a *App) renderLoginModal() {
 					a.dataMu.RUnlock()
 
 					if cookieStatus != "" {
-						ui.Text(cookieStatus).Style(style.FontSize(12.5), style.TextColor(pal.Accent), style.TextAlign(style.Center))
+						ui.Text(cookieStatus).Style(style.FontSize(12.5), style.TextColor(pal.Accent))
 					}
-					ui.Row().Style(style.Gap(8)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8)).Children(func() {
+						ui.Button("关闭").Key("cookie-close").OnClick(func() {
+							a.CloseLoginModal()
+						})
 						lbl := "验证并登录"
 						if cookieBusy {
 							lbl = "校验中…"
 						}
 						ui.PrimaryButton(lbl).Key("cookie-submit").Disabled(cookieBusy).OnClick(func() {
 							a.LoginWithCookie(a.cookieInput.Peek())
-						})
-						ui.Button("关闭").Key("cookie-close").OnClick(func() {
-							a.CloseLoginModal()
 						})
 					})
 				})
@@ -2480,7 +2490,7 @@ func (a *App) renderAddToPlaylistModal() {
 				15,
 				func() style.Color { return a.palette().TextSecondary },
 				func() string { return "关闭" },
-			).Key("desk-addpl-close").OnClick(func() {
+			).Key("desk-addpl-close").Style(style.Margin(0, -6, 0, 0)).OnClick(func() {
 				a.addToPlModalOpen.Set(false)
 			})
 		})
@@ -2617,19 +2627,16 @@ func (a *App) renderDesktopDedupModal() {
 					ui.Box().Style(style.Width(34), style.Height(34), style.Radius(10), style.Background(pal.AccentSoft), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
 						ui.Icon(iconShieldCheck).Style(style.Width(18), style.Height(18), style.TextColor(pal.Accent))
 					})
-					ui.Column().Style(style.Gap(1)).Children(func() {
-						ui.Text("检测到同名收藏").Style(style.FontSize(16), style.FontWeight(700), style.TextColor(pal.Text))
-						ui.Text("收藏单曲防重模式已开启").Style(style.FontSize(11.5), style.TextColor(pal.TextMuted))
-					})
+					ui.Text("检测到同名收藏").Style(style.FontSize(16), style.FontWeight(700), style.TextColor(pal.Text))
 				})
-				iconButton(iconClose, 16, pal.TextMuted, "关闭").Key("dedup-close").OnClick(func() {
+				iconButton(iconClose, 16, pal.TextMuted, "关闭").Key("dedup-close").Style(style.Margin(0, -6, 0, 0)).OnClick(func() {
 					a.CancelDedupCollect()
 				})
 			})
 
 			ui.Text(destName+"中已有不同视频源的同名歌曲，是否仍要收藏？").Style(
 				style.FontSize(13),
-				style.LineHeight(1.5),
+				style.LineHeight(1.65),
 				style.TextColor(pal.TextSecondary),
 			)
 
@@ -2672,11 +2679,11 @@ func (a *App) renderDesktopDedupModal() {
 			})
 
 			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8), style.Padding(2, 0, 0, 0)).Children(func() {
-				ui.Button("仍然收藏").Key("dedup-confirm").OnClick(func() {
-					a.ConfirmDedupCollect()
-				})
-				ui.PrimaryButton("取消").Key("dedup-cancel").OnClick(func() {
+				ui.Button("取消").Key("dedup-cancel").OnClick(func() {
 					a.CancelDedupCollect()
+				})
+				ui.PrimaryButton("仍然收藏").Key("dedup-confirm").OnClick(func() {
+					a.ConfirmDedupCollect()
 				})
 			})
 		})
@@ -2767,6 +2774,115 @@ func (a *App) renderRenamePlaylistModal() {
 			})
 			ui.PrimaryButton("保存").Key("renamepl-save").OnClick(func() {
 				a.submitRenamePlaylist()
+			})
+		})
+	})
+}
+
+// renderDesktopDeletePlaylistModal 桌面端删除本地歌单二次确认弹窗（防误点永久删库）。
+func (a *App) renderDesktopDeletePlaylistModal(st *desktopDeletePlState) {
+	if st == nil {
+		return
+	}
+	c := ui.Current()
+	closeModal := func() {
+		st.open.Set(false)
+		st.id.Set("")
+	}
+
+	ui.DialogBase(st.open, func(backdrop, panel ui.Element) {
+		ui.Watch(func() bool {
+			a.libraryVer.Get()
+			id := st.id.Get()
+			if id == "" {
+				return false
+			}
+			_, ok := a.playlistByID(id)
+			return ok
+		}, func(ok, _ bool) {
+			if !ok {
+				closeModal()
+			}
+		})
+
+		backdrop.Style(style.Background(tokOverlay))
+
+		cardAttrs := []style.Attr{
+			style.Width(func() float32 {
+				winW := c.Size().Get().Width
+				if winW > 0 && winW-32 < 400 {
+					return max(float32(280), winW-32)
+				}
+				return 400
+			}),
+			style.Padding(24),
+			style.Gap(14),
+			deskCard16,
+			style.Shadow(style.BoxShadow{X: 0, Y: 20, Blur: 56, Spread: -8, Color: style.RGBA(0, 0, 0, 0.34)}),
+		}
+		if !a.isHeadless {
+			cardAttrs = append(cardAttrs,
+				style.Enter(style.Y(14), style.Scale(0.96), style.Opacity(0.45)),
+				style.Exit(style.Y(10), style.Scale(0.96), style.Opacity(0)),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Spring: vaulSheetSpring}, Pose: true, Opacity: true}),
+			)
+		}
+		panel.Key("desk-delpl-card").Label("删除歌单确认").Style(cardAttrs...)
+
+		ui.Dynamic(func() {
+			a.libraryVer.Get()
+			id := st.id.Get()
+			pl, ok := a.playlistByID(id)
+			if !ok {
+				return
+			}
+			pal := a.palette()
+
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+					ui.Box().Style(style.Width(34), style.Height(34), style.Radius(10), style.Background(pal.Danger.Alpha(0.14)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+						ui.Icon(iconTrash).Style(style.Width(17), style.Height(17), style.TextColor(pal.Danger))
+					})
+					ui.Text("删除歌单").Style(style.FontSize(16), style.FontWeight(700), style.TextColor(pal.Text))
+				})
+				iconButtonDyn(
+					func() *ui.SVG { return iconClose },
+					15,
+					func() style.Color { return a.palette().TextSecondary },
+					func() string { return "关闭" },
+				).Key("delpl-close").Style(style.Margin(0, -6, 0, 0)).OnClick(closeModal)
+			})
+
+			ui.Text(fmt.Sprintf("确定永久删除歌单「%s」（共 %d 首）吗？此操作无法撤销。", pl.Name, len(pl.Tracks))).Style(
+				style.FontSize(13),
+				style.LineHeight(1.65),
+				style.TextColor(pal.TextSecondary),
+			)
+
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8), style.Padding(2, 0, 0, 0)).Children(func() {
+				ui.Button("取消").Key("delpl-cancel").OnClick(closeModal)
+				confirmBtn := ui.ButtonBase().Key("delpl-confirm").Role(ui.RoleButton).Label("确认删除").Style(
+					style.Height(32),
+					style.Padding(0, 14),
+					style.Radius(9),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Cursor(style.CursorPointer),
+					style.Background(pal.Danger),
+					style.Hover(style.Background(pal.Danger.Alpha(0.88))),
+					style.Pressed(style.Scale(0.97)),
+					ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond}, Colors: true}),
+				).FocusRing(false)
+				confirmBtn.Children(func() {
+					ui.Text("确认删除").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(colorWhite), style.NoWrap(true))
+				})
+				confirmBtn.OnClick(func() {
+					_ = a.store.DeletePlaylist(id)
+					closeModal()
+					bumpSig(a.libraryVer)
+					a.page.Set(PageDiscover)
+					a.showToast("已删除歌单")
+				})
 			})
 		})
 	})

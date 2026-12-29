@@ -14,7 +14,7 @@ import (
 	"mybilibili/internal/player"
 )
 
-func (a *App) renderMainContent() {
+func (a *App) renderMainContent(deletePlConfirm *desktopDeletePlState) {
 	c := ui.Current()
 
 	scrollKey := ui.NewMemo(func() string {
@@ -69,30 +69,38 @@ func (a *App) renderMainContent() {
 					case PageFavorites:
 						a.renderTrackCollectionPage(
 							func() string { return "我喜欢的音乐" },
-							func() string { return "所有点亮红心的歌曲都保存在这里" },
+							func() string {
+								a.libraryVer.Get()
+								return fmt.Sprintf("共 %d 首", len(a.store.Favorites()))
+							},
 							func() []bilibili.Track {
 								a.libraryVer.Get()
 								return a.store.Favorites()
 							},
 							"",
+							nil,
 						)
 					case PageBiliFolders:
 						a.renderBiliFoldersPage()
 					case PageDownloads:
 						a.renderDownloadsPage()
 					case PagePlaylist:
-						a.renderLocalPlaylistPage()
+						a.renderLocalPlaylistPage(deletePlConfirm)
 					case PageImport:
 						a.renderImportPage()
 					case PageHistory:
 						a.renderTrackCollectionPage(
 							func() string { return "最近播放" },
-							func() string { return "自动记录最近听过的 100 首曲目" },
+							func() string {
+								a.libraryVer.Get()
+								return fmt.Sprintf("共 %d 首", len(a.store.History()))
+							},
 							func() []bilibili.Track {
 								a.libraryVer.Get()
 								return a.store.History()
 							},
 							"",
+							nil,
 						)
 					case PageVideoDetail:
 						a.renderVideoDetailPage()
@@ -150,7 +158,7 @@ func (a *App) renderDiscoverPage() {
 				a.RunSearch(q)
 			})
 		inp.Key("direct-bv").Style(s.Grow(1))
-		ui.PrimaryButton("直达 / 搜索").Key("direct-bv-go").OnClick(func() {
+		ui.Button("直达 / 搜索").Key("direct-bv-go").OnClick(func() {
 			q := a.directLinkInput.Peek()
 			a.directLinkInput.Set("")
 			a.RunSearch(q)
@@ -835,7 +843,12 @@ func (a *App) renderSearchPage() {
 				})
 			})
 		case strings.HasPrefix(st, "err:"):
-			ui.Text(strings.TrimPrefix(st, "err:")).Style(s.FontSize(14), s.TextColor(tokDanger))
+			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 0), s.Gap(10), s.Align(s.Start)).Children(func() {
+				ui.Text(strings.TrimPrefix(st, "err:")).Style(s.FontSize(14), s.TextColor(tokDanger))
+				ui.Button("重新搜索").Key("search-tr-retry").OnClick(func() {
+					a.RunSearch(a.searchInput.Peek())
+				})
+			})
 		case st == "empty_playlists":
 			ui.Text("输入歌手、曲风或场景，单独筛选 B 站多 P 歌单（如“王力宏”“粤语”“学习”）").Style(s.FontSize(14), s.TextColor(tokTextMuted))
 		case strings.HasPrefix(st, "empty_playlists_searched:"):
@@ -967,7 +980,7 @@ func (a *App) renderDownloadsPage() {
 				for _, it := range items {
 					totalBytes += it.Size
 				}
-				return fmt.Sprintf("共 %d 首 · 占用 %s · 永久保留不被自动清理，无网也能直接播放", len(items), formatBytes(totalBytes))
+				return fmt.Sprintf("共 %d 首 · 占用 %s · 永久保留不被自动清理", len(items), formatBytes(totalBytes))
 			}).Style(pageSubheadingStyle)
 		})
 		ui.Show(hasItems.Get, func() {
@@ -1093,7 +1106,7 @@ func (a *App) renderDownloadsPage() {
 	})
 }
 
-func (a *App) renderTrackCollectionPage(getTitle, getSubtitle func() string, getTracks func() []bilibili.Track, playlistID string) {
+func (a *App) renderTrackCollectionPage(getTitle, getSubtitle func() string, getTracks func() []bilibili.Track, playlistID string, deletePlConfirm *desktopDeletePlState) {
 	items := indexedTracksMemo(getTracks)
 	hasTracks := ui.NewMemo(func() bool { return len(items.Get()) > 0 })
 
@@ -1102,7 +1115,7 @@ func (a *App) renderTrackCollectionPage(getTitle, getSubtitle func() string, get
 			ui.Text(getTitle).Style(pageHeadingStyle)
 			ui.Text(getSubtitle).Style(pageSubheadingStyle)
 		})
-		ui.Row().Style(s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Show(hasTracks.Get, func() {
 				ui.PrimaryButton("播放全部").Key("col-play-all-" + playlistID).OnClick(func() {
 					tracks := extractTracks(items.Peek())
@@ -1120,7 +1133,29 @@ func (a *App) renderTrackCollectionPage(getTitle, getSubtitle func() string, get
 						a.openRenamePlaylist(pl)
 					}
 				})
-				ui.Button("删除歌单").Key("del-pl-" + playlistID).OnClick(func() {
+				delBtn := ui.ButtonBase().Key("del-pl-" + playlistID).Role(ui.RoleButton).Label("删除歌单").FocusRing(false).Style(
+					s.Height(32),
+					s.Padding(0, 12),
+					s.Radius(9),
+					s.Margin(0, 0, 0, 6),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Cursor(s.CursorPointer),
+					s.Background(s.Transparent),
+					s.BorderWidth(1),
+					s.BorderColor(tokBorder),
+					s.TextColor(tokDanger),
+					s.Hover(s.Background(tokHover), s.BorderColor(tokDanger)),
+				)
+				delBtn.Children(func() {
+					ui.Text("删除歌单").Style(s.FontSize(13), s.FontWeight(500), s.NoWrap(true))
+				})
+				delBtn.OnClick(func() {
+					if deletePlConfirm != nil {
+						deletePlConfirm.id.Set(playlistID)
+						deletePlConfirm.open.Set(true)
+						return
+					}
 					_ = a.store.DeletePlaylist(playlistID)
 					bumpSig(a.libraryVer)
 					a.page.Set(PageDiscover)
@@ -1138,7 +1173,7 @@ func (a *App) renderTrackCollectionPage(getTitle, getSubtitle func() string, get
 	})
 }
 
-func (a *App) renderLocalPlaylistPage() {
+func (a *App) renderLocalPlaylistPage(deletePlConfirm *desktopDeletePlState) {
 	selID := a.selectedPlaylist.Peek()
 	exists := ui.NewMemo(func() bool {
 		a.libraryVer.Get()
@@ -1173,6 +1208,7 @@ func (a *App) renderLocalPlaylistPage() {
 				return nil
 			},
 			selID,
+			deletePlConfirm,
 		)
 	})
 }
@@ -1195,10 +1231,7 @@ func (a *App) renderBiliFoldersPage() {
 		a.dataMu.RUnlock()
 
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(16)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-				ui.Text("B 站收藏与合集").Style(s.FontSize(26), s.FontWeight(800), s.LetterSpacing(-0.3), s.TextColor(pal.Text))
-				ui.Text("直接把 B 站收藏夹、订阅合集和稍后再看当作歌单播放").Style(s.FontSize(13), s.TextColor(pal.TextMuted))
-			})
+			ui.Text("B 站收藏与合集").Style(s.FontSize(26), s.FontWeight(800), s.LetterSpacing(-0.3), s.TextColor(pal.Text))
 			if user != nil {
 				iconButton(iconRefresh, 16, pal.TextSecondary, "刷新账号内容").Key("bf-refresh").OnClick(func() {
 					go a.RefreshAccount()
@@ -1249,7 +1282,7 @@ func (a *App) renderBiliFoldersPage() {
 					a.LoadBiliFolder(cand[0].ID, cand[0].Title, cand[0].IsSeason, true)
 				}
 			}
-		}).Style(s.Width(440))
+		}).Style(s.Width(s.Fill), s.MaxWidth(440))
 
 		if tab == 2 {
 			toViewSub := fmt.Sprintf("共 %d 条视频", len(toView))
@@ -1258,6 +1291,7 @@ func (a *App) renderBiliFoldersPage() {
 				func() string { return toViewSub },
 				func() []bilibili.Track { return toView },
 				"",
+				nil,
 			)
 			return
 		}
@@ -1357,10 +1391,10 @@ func (a *App) renderVideoDetailPage() {
 					func() s.Color { return a.palette().TextMuted },
 				)
 			})
-			ui.Column().Style(s.Grow(1), s.Gap(8)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(func() {
 				ui.Text(d.Title).Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(pal.Text), s.MaxLines(2)).Selectable()
-				ui.Textf("UP 主：%s · 共 %d 个分 P · %s", d.Artist, len(tracks), d.BVID).Style(s.FontSize(13), s.TextColor(pal.TextMuted)).Selectable()
-				ui.Row().Style(s.Gap(10)).Children(func() {
+				ui.Textf("UP 主：%s · 共 %d 个分 P · %s", d.Artist, len(tracks), d.BVID).Style(s.FontSize(13), s.FontFeatures("tnum"), s.TextColor(pal.TextMuted)).Selectable()
+				ui.Row().Style(s.Gap(10), s.Wrap(true)).Children(func() {
 					ui.PrimaryButton("播放全部").Key("det-play-all").OnClick(func() {
 						a.player.PlayQueue(tracks, 0)
 					})
@@ -1546,19 +1580,13 @@ func (a *App) renderTrackList(items *ui.Memo[[]indexedTrack], localPlaylistID st
 func (a *App) renderSettingsPage() {
 	c := ui.Current()
 	ui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(1200), s.Gap(20)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Text("外观与设置").Style(
-					s.FontSize(26),
-					s.FontWeight(800),
-					s.LetterSpacing(-0.3),
-					s.TextColor(func() s.Color { return a.palette().Text }),
-				)
-				ui.Text("主题外观、音质偏好、桌面悬浮歌词、缓存空间与多端同步").Style(
-					s.FontSize(13),
-					s.TextColor(func() s.Color { return a.palette().TextMuted }),
-				)
-			})
+		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(840), s.Gap(28)).Children(func() {
+			ui.Text("外观与设置").Style(
+				s.FontSize(26),
+				s.FontWeight(800),
+				s.LetterSpacing(-0.3),
+				s.TextColor(func() s.Color { return a.palette().Text }),
+			)
 
 			// 1. B 站账号置顶卡（含真实圆形头像与大会员徽标）
 			ui.Dynamic(func() {
@@ -1594,15 +1622,14 @@ func (a *App) renderSettingsPage() {
 						})
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
 							if user != nil {
-								ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-									ui.Text(user.Name).Style(s.FontSize(16), s.FontWeight(700), s.TextColor(pal.Text), s.SingleLine(true))
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+									ui.Text(user.Name).Style(s.FontSize(16), s.FontWeight(700), s.TextColor(pal.Text), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 									if user.VIPLabel != "" {
-										ui.Box().Style(s.Padding(2, 7), s.Radius(6), s.Background(pal.AccentSoft)).Children(func() {
+										ui.Box().Style(s.Padding(2, 7), s.Radius(6), s.Background(pal.AccentSoft), s.NoShrink(true)).Children(func() {
 											ui.Text(user.VIPLabel).Style(s.FontSize(10.5), s.FontWeight(700), s.TextColor(pal.Accent), s.NoWrap(true))
 										})
 									}
 								})
-								ui.Text("已启用个人收藏夹同步与账号对应高音质").Style(s.FontSize(12.5), s.TextColor(pal.TextMuted), s.SingleLine(true))
 							} else {
 								ui.Text("游客模式").Style(s.FontSize(16), s.FontWeight(700), s.TextColor(pal.Text))
 								ui.Text("可直接搜索和试听；登录后同步收藏夹并解锁大会员高音质").Style(s.FontSize(12.5), s.TextColor(pal.TextSecondary))
@@ -1801,10 +1828,10 @@ func (a *App) renderSettingsPage() {
 					s.Gap(14),
 					deskCard16,
 				).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(16)).Children(func() {
-						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(12), s.Wrap(true)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(220), s.Gap(2)).Children(func() {
 							ui.Text("默认偏好音质").Style(s.FontSize(14), s.FontWeight(600), s.TextColor(func() s.Color { return a.palette().Text }))
-							ui.Text("「自动最高」在原视频支持且账号有权限时优先播放 Hi-Res 无损，播放时可随时单曲切换").Style(
+							ui.Text("「自动最高」优先 Hi-Res 无损，播放时可随时单曲切换").Style(
 								s.FontSize(12),
 								s.TextColor(func() s.Color { return a.palette().TextMuted }),
 							)
@@ -1828,7 +1855,7 @@ func (a *App) renderSettingsPage() {
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(16)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 							ui.Text("原视频（MV）叠加歌词").Style(s.FontSize(14), s.FontWeight(600), s.TextColor(func() s.Color { return a.palette().Text }))
-							ui.Text("B 站许多 MV 画面自带内嵌字幕，默认关闭以避免重影；观看 MV 时可按 L 键随时开关").Style(
+							ui.Text("默认关闭以避免与 MV 内嵌字幕重影（L 键切换）").Style(
 								s.FontSize(12),
 								s.TextColor(func() s.Color { return a.palette().TextMuted }),
 							)
@@ -1843,7 +1870,7 @@ func (a *App) renderSettingsPage() {
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(16)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 							ui.Text("收藏单曲防重模式").Style(s.FontSize(14), s.FontWeight(600), s.TextColor(func() s.Color { return a.palette().Text }))
-							ui.Text("点红心或加入歌单时自动检测不同 BV 号的同名歌曲并提醒确认，避免重复收藏").Style(
+							ui.Text("收藏或加歌单时检测不同 BV 号的同名歌曲并提醒").Style(
 								s.FontSize(12),
 								s.TextColor(func() s.Color { return a.palette().TextMuted }),
 							)
@@ -1858,7 +1885,7 @@ func (a *App) renderSettingsPage() {
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(16)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 							ui.Text("自动精简 B 站视频标题").Style(s.FontSize(14), s.FontWeight(600), s.TextColor(func() s.Color { return a.palette().Text }))
-							ui.Text("去除画质标签与冗长文案，在列表、播放条、托盘与系统锁屏中直接展示歌名与歌手（悬停或右键可查看原视频标题并手动编辑）").Style(
+							ui.Text("去除画质标签与冗长文案，悬停或右键可查看原视频标题").Style(
 								s.FontSize(12),
 								s.TextColor(func() s.Color { return a.palette().TextMuted }),
 							)
@@ -1968,7 +1995,7 @@ func (a *App) renderSettingsPage() {
 
 						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(func() s.Color { return a.palette().Border }))
 
-						ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(16)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(12), s.Wrap(true)).Children(func() {
 							ui.Text("第二行显示内容").Style(s.FontSize(14), s.FontWeight(600), s.TextColor(func() s.Color { return a.palette().Text }))
 							deskSpringSegmented("set-desk-trans", []string{"优先显示翻译", "显示下一句"}, func() int {
 								if a.deskCfg.Get().ShowTrans {
@@ -2086,8 +2113,8 @@ func (a *App) renderSettingsPage() {
 
 					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(func() s.Color { return a.palette().Border }))
 
-					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(16)).Children(func() {
-						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(12), s.Wrap(true)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(220), s.Gap(2)).Children(func() {
 							ui.Text("临时缓存上限").Style(s.FontSize(14), s.FontWeight(600), s.TextColor(func() s.Color { return a.palette().Text }))
 							ui.Text("超出上限自动淘汰最久未听曲目，永不清理手动下载的离线歌曲").Style(s.FontSize(12), s.TextColor(func() s.Color { return a.palette().TextMuted }))
 						})
@@ -2176,7 +2203,7 @@ func (a *App) renderWebDAVSettingsCard() {
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(16)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 					ui.Text("开启自动同步").Style(s.FontSize(14), s.FontWeight(600), s.TextColor(func() s.Color { return a.palette().Text }))
-					ui.Text("同步自建歌单、我喜欢的音乐、最近播放、自定义歌名与歌词偏移（兼容坚果云、Alist、Nextcloud、NAS；绝不上传 B 站登录态）").Style(
+					ui.Text("同步自建歌单、喜欢、历史、自定义歌名与歌词偏移（不上传 B 站登录态）").Style(
 						s.FontSize(12),
 						s.TextColor(func() s.Color { return a.palette().TextMuted }),
 					)
@@ -2242,7 +2269,7 @@ func (a *App) renderWebDAVSettingsCard() {
 					if busy {
 						syncLbl = "正在同步…"
 					}
-					ui.PrimaryButton(syncLbl).Key("wd-sync").Disabled(busy).OnClick(func() {
+					ui.Button(syncLbl).Key("wd-sync").Disabled(busy).OnClick(func() {
 						a.RunWebDAVSync("sync", false)
 					})
 					ui.Button("测试连接").Key("wd-test").Disabled(busy).OnClick(func() {

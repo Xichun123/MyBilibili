@@ -11,6 +11,9 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"mybilibili/internal/bilibili"
+	"mybilibili/internal/comments"
+	"mybilibili/internal/lyrics"
 	"mybilibili/internal/plimport"
 )
 
@@ -265,4 +268,243 @@ func TestMobileHomeReleasesBackToSystem(t *testing.T) {
 		t.Fatalf("HandleSuspend must disarm exit confirm")
 	}
 	assertCleanReactivity(t, tt)
+}
+
+func TestDesktopDeletePlaylistRequiresConfirmation(t *testing.T) {
+	a := newTestApp(t)
+	tracks := makeSyntheticTracks(2)
+	pl, err := a.store.CreatePlaylist("夜跑精选", tracks)
+	if err != nil {
+		t.Fatalf("CreatePlaylist: %v", err)
+	}
+	bumpSig(a.libraryVer)
+	a.selectedPlaylist.Set(pl.ID)
+	a.page.Set(PagePlaylist)
+
+	tt := ui.NewTester(a.View, 1220, 780)
+	defer tt.Close()
+	tt.Frame()
+
+	// 首次点击「删除歌单」只弹确认框，不得立刻删库
+	if err := tt.Click("删除歌单"); err != nil {
+		t.Fatalf("click 删除歌单: %v", err)
+	}
+	tt.Frame()
+	if _, ok := a.playlistByID(pl.ID); !ok {
+		t.Fatalf("playlist must not be deleted before confirmation")
+	}
+	if !tt.HasText("确认删除") {
+		t.Fatalf("expected delete confirmation dialog with 确认删除, texts=%q", tt.Texts())
+	}
+
+	// 点击「取消」保留歌单并关闭弹窗
+	if err := tt.Click("取消"); err != nil {
+		t.Fatalf("click 取消: %v", err)
+	}
+	tt.Frame()
+	if _, ok := a.playlistByID(pl.ID); !ok {
+		t.Fatalf("playlist must remain after cancel")
+	}
+	if tt.HasText("确认删除") {
+		t.Fatalf("expected confirmation dialog closed after cancel")
+	}
+
+	// 按 Escape 同样取消删除
+	if err := tt.Click("删除歌单"); err != nil {
+		t.Fatalf("re-click 删除歌单: %v", err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if _, ok := a.playlistByID(pl.ID); !ok || tt.HasText("确认删除") {
+		t.Fatalf("Escape must dismiss confirmation without deleting playlist")
+	}
+
+	// 点击「确认删除」才真正删除并返回发现页
+	if err := tt.Click("删除歌单"); err != nil {
+		t.Fatalf("click 删除歌单 for confirm: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("确认删除"); err != nil {
+		t.Fatalf("click 确认删除: %v", err)
+	}
+	tt.Frame()
+	if _, ok := a.playlistByID(pl.ID); ok {
+		t.Fatalf("expected playlist deleted after confirmation")
+	}
+	if a.page.Peek() != PageDiscover {
+		t.Fatalf("expected navigation back to PageDiscover after delete, got %v", a.page.Peek())
+	}
+	assertCleanReactivity(t, tt)
+}
+
+func TestDesktopNowPlayingNarrowLayoutAndLyricToolsPopover(t *testing.T) {
+	a := newTestApp(t)
+	tr := bilibili.Track{
+		BVID:     "BV1NP960001",
+		CID:      20001,
+		Title:    "【4K无损修复】周杰伦《晴天》官方MV完整版",
+		Artist:   "怀旧音乐馆",
+		Duration: 269,
+		Page:     1,
+	}
+	a.player.SetCallbacks(nil, nil)
+	a.player.PlayQueue([]bilibili.Track{tr}, 0)
+	bumpSig(a.playerVer)
+
+	lines := make([]lyrics.Line, 20)
+	for i := range lines {
+		lines[i] = lyrics.Line{
+			Time: time.Duration(i*5) * time.Second,
+			Text: "故事的小黄花 从出生那年就飘着",
+		}
+	}
+	a.dataMu.Lock()
+	a.lyricDoc = &lyrics.Document{Source: "网易云歌词", Lines: lines}
+	a.dataMu.Unlock()
+	bumpSig(a.lyricsVer)
+
+	a.darkMode.Set(false)
+	a.themePref.Set("light")
+	a.nowPlayingOpen.Set(true)
+	a.nowPlayingTab.Set(0)
+
+	const winW float32 = 960
+	tt := ui.NewTester(a.View, winW, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	// 精简标题下方不再重复输出「原视频：…」行；来源文案精简为「来源：…」
+	if tt.HasText("原视频：") {
+		t.Fatalf("expected redundant 原视频： caption removed from desktop now-playing")
+	}
+	if !tt.HasText("来源：网易云歌词") {
+		t.Fatalf("expected simplified lyric source label, texts=%q", tt.Texts())
+	}
+
+	// 960px 最小桌面宽度下，右栏分段器与「歌词调整」触发钮均不得超出右边界
+	for _, label := range []string{"显示待播队列", "歌词调整"} {
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("expected control %q visible at 960px", label)
+		}
+		if r.X+r.W > winW+0.5 {
+			t.Fatalf("control %q overflows right edge at 960px: rect=%+v", label, r)
+		}
+	}
+
+	// 展开「歌词调整」弹出面板：偏移微调 + B站字幕 + 手搜歌词全部可达
+	if err := tt.Click("歌词调整"); err != nil {
+		t.Fatalf("click 歌词调整: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("歌词延后 0.5 秒 (])"); err != nil {
+		t.Fatalf("click +0.5s in popover: %v", err)
+	}
+	tt.Frame()
+	a.dataMu.RLock()
+	off := a.lyricOffset
+	a.dataMu.RUnlock()
+	if off != 0.5 {
+		t.Fatalf("lyricOffset = %v, want 0.5", off)
+	}
+	if !tt.HasText("B站字幕") {
+		t.Fatalf("expected B站字幕 inside lyric tools popover")
+	}
+	if err := tt.Click("手搜歌词"); err != nil {
+		t.Fatalf("click 手搜歌词 in popover: %v", err)
+	}
+	tt.Frame()
+	if !a.lyricModalOpen.Peek() {
+		t.Fatalf("expected 手搜歌词 to open lyric search modal")
+	}
+	a.lyricModalOpen.Set(false)
+	tt.Frame()
+	assertCleanReactivity(t, tt)
+}
+
+func TestCommentTimestampsWrapOnDesktopAndMobile(t *testing.T) {
+	timestamps := []comments.TimestampRef{
+		{Label: "00:15", Seconds: 15},
+		{Label: "00:42", Seconds: 42},
+		{Label: "01:10", Seconds: 70},
+		{Label: "01:38", Seconds: 98},
+		{Label: "02:05", Seconds: 125},
+		{Label: "02:33", Seconds: 153},
+		{Label: "03:01", Seconds: 181},
+		{Label: "03:29", Seconds: 209},
+		{Label: "03:57", Seconds: 237},
+		{Label: "04:20", Seconds: 260},
+	}
+
+	for _, tc := range []struct {
+		name   string
+		width  float32
+		height float32
+		mobile bool
+	}{
+		{name: "Desktop960", width: 960, height: 720, mobile: false},
+		{name: "Mobile390", width: 390, height: 844, mobile: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := seedCommentsTestApp(t)
+			a.dataMu.Lock()
+			a.commentSource = comments.SourceBilibili
+			a.commentItems = []comments.Comment{
+				{
+					ID:         "ts-many",
+					Source:     comments.SourceBilibili,
+					Author:     "超长昵称测试用户名称非常非常非常非常非常非常非常长",
+					Content:    "合集空降指路，十个高能片段",
+					TimeStr:    "2025-01-01",
+					Pinned:     true,
+					Timestamps: timestamps,
+				},
+			}
+			a.dataMu.Unlock()
+			bumpSig(a.commentsVer)
+			if tc.mobile {
+				a.commentSheetOpen.Set(true)
+			}
+
+			tt := ui.NewTester(a.View, tc.width, tc.height)
+			defer tt.Close()
+			tt.Frame()
+
+			minY := float32(1e9)
+			maxY := float32(-1)
+			for _, ts := range timestamps {
+				r, ok := tt.Find("空降 " + ts.Label)
+				if !ok {
+					t.Fatalf("timestamp pill %q not found", ts.Label)
+				}
+				if r.X+r.W > tc.width+0.5 {
+					t.Fatalf("timestamp pill %q overflows viewport %.0f: rect=%+v", ts.Label, tc.width, r)
+				}
+				if r.Y < minY {
+					minY = r.Y
+				}
+				if r.Y > maxY {
+					maxY = r.Y
+				}
+			}
+			if maxY <= minY+10 {
+				t.Fatalf("expected 10 timestamp pills to wrap onto multiple lines, minY=%.1f maxY=%.1f", minY, maxY)
+			}
+			assertCleanReactivity(t, tt)
+		})
+	}
+}
+
+func TestMobileRoomPaletteFollowsDarkNowPlaying(t *testing.T) {
+	a := newTestApp(t)
+	a.darkMode.Set(false)
+	a.nowPlayingOpen.Set(true)
+	if !a.mobileRoomPalette().Dark {
+		t.Fatalf("expected dark mobile room palette when opened over dark Now Playing in light mode")
+	}
+	a.nowPlayingOpen.Set(false)
+	if a.mobileRoomPalette().Dark {
+		t.Fatalf("expected light mobile room palette when Now Playing is closed in light mode")
+	}
 }

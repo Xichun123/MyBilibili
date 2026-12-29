@@ -881,7 +881,7 @@ func (a *App) renderImportPage() {
 					})
 					ui.Text("导入外部歌单").Style(pageHeadingStyle)
 				})
-				ui.Text("支持网易云、QQ 音乐、酷狗、酷我、汽水、Spotify、Apple Music 分享链接与文本 / CSV / M3U 文件").Style(pageSubheadingStyle)
+				ui.Text("支持主流音乐平台分享链接、酷狗码及 TXT / CSV / M3U 文件").Style(pageSubheadingStyle)
 			})
 			if src != nil {
 				ui.Button("更换来源").Key("import-reset").OnClick(func() {
@@ -908,7 +908,7 @@ func (a *App) renderImportPage() {
 					ui.Text(det.Summary).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.SingleLine(true))
 				})
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.PrimaryButton("立即识别导入").Key("import-clip-use").OnClick(func() {
+					ui.Button("立即识别导入").Key("import-clip-use").OnClick(func() {
 						a.importInput.Set(clip)
 						a.importClipDetected.Set("")
 						a.ParseImportInput("")
@@ -954,24 +954,17 @@ func (a *App) renderDesktopImportInputCard(pal Palette, parsing bool, parseErr s
 		})
 
 		ta := ui.TextArea(a.importInput).
-			Placeholder("直接粘贴网易云 / QQ 音乐 / 酷狗 / 酷我 / 汽水 / Spotify / Apple Music 分享文案或链接、酷狗码；\n或每行输入一首「歌名 - 歌手」…").
+			Placeholder("粘贴网易云 / QQ 音乐 / Spotify / Apple Music 等分享链接或酷狗码；\n或每行输入一首「歌名 - 歌手」…").
 			Lines(4, 7)
 		ta.Key("import-input").Label("歌单链接或曲目文本").Style(s.Width(s.Fill))
 
-		// 实时输入识别状态与渐进式选项（仅在有歧义或纯文本时出现）
+		// 实时输入识别状态与渐进式选项（仅在有输入时显露，避免静态徽章墙）
 		ui.Dynamic(func() {
 			raw := a.importInput.Get()
 			swapOn := a.importSwapArtist.Get()
 			curPlat := a.importNumericPlat.Get()
 			det := plimport.DetectInput(raw)
 			if det.Kind == plimport.InputEmpty {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
-					for _, tag := range []string{"网易云音乐", "QQ 音乐", "汽水音乐", "酷狗 / 酷狗码", "酷我音乐", "Spotify", "Apple Music", "TXT / CSV / M3U"} {
-						ui.Box().Style(s.Padding(3, 9), s.Radius(999), s.Background(pal.SurfaceRaised)).Children(func() {
-							ui.Text(tag).Style(s.FontSize(11.5), s.TextColor(pal.TextSecondary), s.NoWrap(true))
-						})
-					}
-				})
 				return
 			}
 
@@ -1171,7 +1164,7 @@ func (a *App) renderDesktopImportWorkspace(
 						})
 					} else {
 						if st.Pending > 0 {
-							ui.PrimaryButton(fmt.Sprintf("继续匹配 (%d)", st.Pending)).Key("import-resume").OnClick(func() {
+							ui.Button(fmt.Sprintf("继续匹配 (%d)", st.Pending)).Key("import-resume").OnClick(func() {
 								a.StartImportMatching(false)
 							})
 						}
@@ -1611,7 +1604,7 @@ func (a *App) renderDesktopImportSwapModal() {
 									ui.Button("分P").Key(fmt.Sprintf("imp-cand-parts-%d", i)).OnClick(func() {
 										a.ExpandImportSwapParts(cand)
 									})
-									ui.PrimaryButton("选用").Key(fmt.Sprintf("imp-cand-pick-%d", i)).OnClick(func() {
+									ui.Button("选用").Key(fmt.Sprintf("imp-cand-pick-%d", i)).OnClick(func() {
 										a.SelectImportSwapTrack(cand.Track)
 									})
 								})
