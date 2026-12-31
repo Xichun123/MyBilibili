@@ -894,11 +894,7 @@ func (a *App) renderDesktopCommentsPanel(pal Palette, textMain, textSub, textMut
 
 			default:
 				scrollKey := fmt.Sprintf("desk-cmt-scroll-%s-%s-%s", fk.trackKey, fk.source, fk.sort)
-				ui.ScrollView().Key(scrollKey).ScrollbarStyle(ui.ScrollbarStyle{
-					Thumb:  colorWhite.Alpha(0.24),
-					Hover:  colorWhite.Alpha(0.42),
-					Active: colorWhite.Alpha(0.56),
-				}).TrackScroll(a.scrollStateFor(scrollKey)).Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+				ui.ScrollView().Key(scrollKey).TrackScroll(a.scrollStateFor(scrollKey)).Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 					ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.Padding(0, 12, 16, 0)).Children(func() {
 						ui.Dynamic(func() {
 							a.commentsVer.Get()

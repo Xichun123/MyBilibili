@@ -60,3 +60,21 @@ func TestTrayPopoverVibrancyAndSystemThemeNoCycle(t *testing.T) {
 		})
 	}
 }
+
+func TestTrayVolumeSliderHandlesPointerCancel(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(func() {
+		a.renderTrayPopover(func(trayOpenTarget) {}, func() {})
+	}, trayPanelWidth, trayPanelMaxHeight)
+	defer tt.Close()
+	tt.Frame()
+
+	r, ok := tt.Find("音量")
+	if !ok {
+		t.Fatalf("tray volume slider not found")
+	}
+	tt.Press(ui.Point{X: r.X + r.W*0.5, Y: r.Y + r.H/2}, 0)
+	tt.CancelPress()
+	tt.Frame()
+	assertCleanReactivity(t, tt)
+}

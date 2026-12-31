@@ -190,7 +190,7 @@ jobs:
             echo "::error::Missing MYGO_UPDATER_PRIVATE_KEY secret; refusing to publish unsigned update manifests"
             exit 1
           fi
-          if [ "${{ matrix.name }}" = "Windows" ]; then
+          if [ "${{ matrix.name }}" != "Android" ]; then
             export GOFLAGS="${GOFLAGS:+$GOFLAGS }-tags=mygo_nowebview"
           fi
           go tool mygo build -platform "${{ matrix.platform }}" -version "$VERSION"

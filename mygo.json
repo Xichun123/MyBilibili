@@ -18,13 +18,7 @@
     "splash": "#0E0F12",
     "disableNavigationBarContrast": true,
     "receiveSharedText": true,
-    "permissions": [
-      "FOREGROUND_SERVICE",
-      "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
-      "WAKE_LOCK",
-      "REQUEST_INSTALL_PACKAGES",
-      "UPDATE_PACKAGES_WITHOUT_USER_ACTION"
-    ],
+    "cleartextLocalhost": true,
     "adaptiveIcon": {
       "foreground": "resources/icon.png",
       "background": "#0E0F12"

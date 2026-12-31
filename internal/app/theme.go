@@ -269,8 +269,64 @@ func buildUITheme(dark bool) *ui.Theme {
 		t.Selection = pal.Accent.Alpha(0.24)
 		t.Focus = pal.Accent.Alpha(0.55)
 	}
+	t.MenuHighlight = t.SurfaceHover
+	t.MenuHighlightText = t.Text
 	t.Radius = 9
 	return t
+}
+
+var (
+	npDarkScrollbarStyle = ui.ScrollbarStyle{
+		Thumb:  colorWhite.Alpha(0.24),
+		Hover:  colorWhite.Alpha(0.42),
+		Active: colorWhite.Alpha(0.56),
+	}
+
+	npDarkUITheme    = buildNPDarkTheme()
+	lightSwitchTheme = buildSwitchTheme(false)
+	darkSwitchTheme  = buildSwitchTheme(true)
+)
+
+func buildNPDarkTheme() *ui.Theme {
+	t := buildUITheme(true)
+	t.ScrollbarStyle = npDarkScrollbarStyle
+	return t
+}
+
+// npDarkTheme 返回深色沉浸播放页与评论面板共用的局部主题（含浅色半透明滚动条与嵌套弹层深色配色）。
+func npDarkTheme() *ui.Theme {
+	return npDarkUITheme
+}
+
+// buildSwitchTheme 为原生 ui.Switch 提供满足 WCAG >= 3:1 非文本对比度的关闭态轨道 Border 令牌：
+// ui.Switch 内部用 Border.Mix(Text, 0.15) 绘制关闭态轨道，局部覆写 Border 为 #9EA2AE（浅色，
+// 混合后对白卡/白钮约 3.31:1）与 #60626E（深色，混合后对暗卡约 3.89:1、对白钮约 4.39:1）。
+func buildSwitchTheme(dark bool) *ui.Theme {
+	t := buildUITheme(dark)
+	if dark {
+		t.Border = style.Hex("#60626E")
+	} else {
+		t.Border = style.Hex("#9EA2AE")
+	}
+	return t
+}
+
+// appSwitch 封装原生 ui.Switch，保留 RoleSwitch 无障碍语义、Space 键切换与 OnChange 用户编辑回调，
+// 并通过局部 ui.Themed 保障浅/深色卡片上关闭态轨道的 WCAG >= 3:1 对比度。
+func (a *App) appSwitch(on *ui.Signal[bool], label string, onChange func()) ui.Element {
+	var sw ui.Element
+	ui.Themed(func() *ui.Theme {
+		if a.darkMode.Get() {
+			return darkSwitchTheme
+		}
+		return lightSwitchTheme
+	}).Style(style.Background(style.Transparent), style.NoShrink(true)).Children(func() {
+		sw = ui.Switch(on, "").Label(label).Tooltip(label).Style(style.Cursor(style.CursorPointer))
+		if onChange != nil {
+			sw.OnChange(onChange)
+		}
+	})
+	return sw
 }
 
 // roundButton 复刻 MySpotify 的无边框圆形图标按钮：悬停时浮现柔和圆形底色，按下时轻弹缩放。
@@ -510,6 +566,8 @@ func scrubber(
 				held.Set(false)
 				seekTo(valSig.Peek())
 			}
+		case ui.PointerCancel:
+			held.Set(false)
 		}
 	})
 	sl.OnChange(func() {
@@ -616,7 +674,8 @@ func formatSeconds(sec int) string {
 	return formatDuration(time.Duration(sec) * time.Second)
 }
 
-// deskSpringSegmented 桌面端弹簧滑动分段控件（Motion Primitives / Apple 分段胶囊质感）。
+// deskSpringSegmented 桌面端弹簧滑动分段控件（基于原生 ui.SegmentedBase，提供 RoleRadioGroup/RoleRadio、
+// 方向键与 Home/End 漫游焦点、OnChange 用户事件，同时保留弹簧滑块胶囊与深色毛玻璃质感）。
 // glass=true 用于全屏深色播放页顶栏的毛玻璃分段切换；a11yLabels 可选覆盖各段无障碍标签。
 func deskSpringSegmented(
 	keyPrefix string,
@@ -642,12 +701,20 @@ func deskSpringSegmented(
 		return idx
 	}
 
-	at := ui.AnimateTo(func() float32 { return float32(clampIdx()) }, segPillSpring)
+	selectedSig := ui.NewSignal(0)
+	ui.Watch(clampIdx, func(idx, _ int) {
+		if selectedSig.Peek() != idx {
+			selectedSig.Set(idx)
+		}
+	})
+
+	at := ui.AnimateTo(func() float32 { return float32(selectedSig.Get()) }, segPillSpring)
 
 	var curPal Palette
+	seg := ui.SegmentedBase(selectedSig)
 	// 使用等列宽 Grid（repeat(n, 1fr)）代替 Flex Row，保证自适应宽度下各分段也严格等宽，
 	// 避免字数不等时按钮实际边界与按 innerW/n 绘制的选中胶囊及分隔线错位。
-	track := ui.Box().Key(keyPrefix+"-track").Style(
+	track := seg.Group.Key(keyPrefix+"-track").Style(
 		style.Columns(style.Repeat(n, style.Fr(1))),
 		style.Height(34),
 		style.Padding(3),
@@ -660,6 +727,11 @@ func deskSpringSegmented(
 			return getPal().SurfaceRaised
 		}),
 	)
+	if onSelect != nil {
+		track.OnChange(func() {
+			onSelect(selectedSig.Peek())
+		})
+	}
 
 	ui.Effect(func() {
 		curPal = getPal()
@@ -699,6 +771,35 @@ func deskSpringSegmented(
 		p.Fill(pillR, pillBg, 7.5)
 	})
 
+	var segStyle style.Attr
+	if glass {
+		segStyle = style.Of(
+			style.Width(style.Fill),
+			style.Height(style.Fill),
+			style.Padding(0, 12),
+			style.Radius(7.5),
+			style.Justify(style.Center),
+			style.Cursor(style.CursorPointer),
+			style.TextColor(colorWhite.Alpha(0.72)),
+			style.FontWeight(500),
+			style.Hover(style.TextColor(colorWhite.Alpha(0.92))),
+			style.Checked(style.TextColor(colorWhite), style.FontWeight(700)),
+		)
+	} else {
+		segStyle = style.Of(
+			style.Width(style.Fill),
+			style.Height(style.Fill),
+			style.Padding(0, 12),
+			style.Radius(7.5),
+			style.Justify(style.Center),
+			style.Cursor(style.CursorPointer),
+			style.TextColor(tokTextSecondary),
+			style.FontWeight(500),
+			style.Hover(style.TextColor(tokText)),
+			style.Checked(style.TextColor(tokText), style.FontWeight(700)),
+		)
+	}
+
 	track.Children(func() {
 		for i, lbl := range labels {
 			idx := i
@@ -706,113 +807,14 @@ func deskSpringSegmented(
 			if i < len(a11yLabels) && a11yLabels[i] != "" {
 				aria = a11yLabels[i]
 			}
-			isActive := func() bool { return clampIdx() == idx }
-			seg := ui.ButtonBase().Key(fmt.Sprintf("%s-%d", keyPrefix, idx)).
-				Style(
-					style.Width(style.Fill),
-					style.Height(style.Fill),
-					style.Padding(0, 12),
-					style.Radius(7.5),
-					style.Align(style.Center),
-					style.Justify(style.Center),
-					style.Cursor(style.CursorPointer),
-					style.Dynamic(func() style.Attr {
-						pal := getPal()
-						if isActive() {
-							fg := pal.Text
-							if glass {
-								fg = colorWhite
-							}
-							return style.Of(style.TextColor(fg), style.FontWeight(700))
-						}
-						fg, hfg := pal.TextSecondary, pal.Text
-						if glass {
-							fg, hfg = colorWhite.Alpha(0.72), colorWhite.Alpha(0.92)
-						}
-						return style.Of(
-							style.TextColor(fg),
-							style.FontWeight(500),
-							style.Hover(style.TextColor(hfg)),
-						)
-					}),
-				).FocusRing(false).Label(aria).Checked(isActive)
-			if onSelect != nil {
-				seg.OnClick(func() { onSelect(idx) })
-			}
-			seg.Children(func() {
+			item := seg.Segment().Key(fmt.Sprintf("%s-%d", keyPrefix, idx)).
+				Style(segStyle).FocusRing(false).Label(aria)
+			item.Children(func() {
 				ui.Text(lbl).Style(style.FontSize(12.5), style.NoWrap(true))
 			})
 		}
 	})
 	return track
-}
-
-// deskSwitch 桌面端 macOS 风格弹簧拨动开关，带平滑圆点位移动画与无障碍状态标签。
-func deskSwitch(checked func() bool, label string, getPal func() Palette, onToggle func()) ui.Element {
-	hovered := ui.NewSignal(false)
-	pos := ui.AnimateTo(func() float32 {
-		if checked() {
-			return 1
-		}
-		return 0
-	}, segPillSpring)
-	bg := ui.AnimateColorTo(func() style.Color {
-		pal := getPal()
-		on := checked()
-		hov := hovered.Get()
-		if on {
-			if pal.Dark {
-				if hov {
-					return darkSolidAccentHover
-				}
-				return darkSolidAccent
-			}
-			if hov {
-				return pal.AccentHover
-			}
-			return pal.Accent
-		}
-		if hov {
-			if pal.Dark {
-				return pal.Text.Alpha(0.44)
-			}
-			return style.RGBA(15, 23, 42, 0.56)
-		}
-		if pal.Dark {
-			return pal.Text.Alpha(0.36)
-		}
-		return style.RGBA(15, 23, 42, 0.48)
-	}, ui.Animation{Duration: 150 * time.Millisecond})
-
-	b := ui.ButtonBase().Style(style.Width(42), style.Height(24), 
-		style.Radius(12),
-		style.NoShrink(true),
-		style.Cursor(style.CursorPointer),
-	).FocusRing(false).Label(label).Tooltip(label).Checked(checked)
-
-	b.OnHover(func(in bool) { hovered.Set(in) })
-	if onToggle != nil {
-		b.OnClick(onToggle)
-	}
-
-	ui.Effect(func() {
-		_ = pos.Get()
-		_ = bg.Get()
-		b.Repaint()
-	})
-
-	b.Draw(func(p *ui.Painter, r ui.Rect) {
-		p.Fill(r, bg.Peek(), r.H/2)
-		const pad float32 = 2.5
-		knobD := r.H - pad*2
-		travel := r.W - pad*2 - knobD
-		kx := r.X + pad + travel*pos.Peek()
-		ky := r.Y + pad
-		knob := ui.Rect{X: kx, Y: ky, W: knobD, H: knobD}
-		p.Shadow(knob, knobD/2, 0, 1, 3, 0, style.RGBA(0, 0, 0, 0.22))
-		p.Fill(knob, colorWhite, knobD/2)
-	})
-	return b
 }
 
 // deskChip 桌面端轻盈圆角胶囊标签（用于搜索历史、收藏夹筛选等）。

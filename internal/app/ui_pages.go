@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"mybilibili/internal/bilibili"
+	"mybilibili/internal/library"
 	"mybilibili/internal/player"
 )
 
@@ -1579,6 +1580,16 @@ func (a *App) renderTrackList(items *ui.Memo[[]indexedTrack], localPlaylistID st
 
 func (a *App) renderSettingsPage() {
 	c := ui.Current()
+	deskEnabledSig := ui.NewSignal(a.deskCfg.Peek().Enabled)
+	deskLockedSig := ui.NewSignal(a.deskCfg.Peek().Locked)
+	ui.Watch(a.deskCfg.Get, func(cfg, _ library.DeskSettings) {
+		if deskEnabledSig.Peek() != cfg.Enabled {
+			deskEnabledSig.Set(cfg.Enabled)
+		}
+		if deskLockedSig.Peek() != cfg.Locked {
+			deskLockedSig.Set(cfg.Locked)
+		}
+	})
 	ui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(840), s.Gap(28)).Children(func() {
 			ui.Text("外观与设置").Style(
@@ -1860,8 +1871,8 @@ func (a *App) renderSettingsPage() {
 								s.TextColor(func() s.Color { return a.palette().TextMuted }),
 							)
 						})
-						deskSwitch(a.mvLyricsVisible.Get, "原视频（MV）叠加歌词", a.palette, func() {
-							a.SetMVLyricsVisible(!a.mvLyricsVisible.Peek())
+						a.appSwitch(a.mvLyricsVisible, "原视频（MV）叠加歌词", func() {
+							a.SetMVLyricsVisible(a.mvLyricsVisible.Peek())
 						}).Key("set-mv-lyrics")
 					})
 
@@ -1875,8 +1886,8 @@ func (a *App) renderSettingsPage() {
 								s.TextColor(func() s.Color { return a.palette().TextMuted }),
 							)
 						})
-						deskSwitch(a.favoriteDedup.Get, "收藏单曲防重模式", a.palette, func() {
-							a.SetFavoriteDedupEnabled(!a.favoriteDedup.Peek())
+						a.appSwitch(a.favoriteDedup, "收藏单曲防重模式", func() {
+							a.SetFavoriteDedupEnabled(a.favoriteDedup.Peek())
 						}).Key("set-fav-dedup")
 					})
 
@@ -1890,8 +1901,8 @@ func (a *App) renderSettingsPage() {
 								s.TextColor(func() s.Color { return a.palette().TextMuted }),
 							)
 						})
-						deskSwitch(a.smartTitleClean.Get, "自动精简 B 站视频标题", a.palette, func() {
-							a.SetSmartTitleCleanEnabled(!a.smartTitleClean.Peek())
+						a.appSwitch(a.smartTitleClean, "自动精简 B 站视频标题", func() {
+							a.SetSmartTitleCleanEnabled(a.smartTitleClean.Peek())
 						}).Key("set-smart-title")
 					})
 				})
@@ -1917,8 +1928,8 @@ func (a *App) renderSettingsPage() {
 								ui.Text("开启桌面悬浮歌词").Style(s.FontSize(14), s.FontWeight(600), s.TextColor(func() s.Color { return a.palette().Text }))
 								ui.Text("置顶透明悬浮窗，悬停显示播控并支持自由拖拽位置").Style(s.FontSize(12), s.TextColor(func() s.Color { return a.palette().TextMuted }))
 							})
-							deskSwitch(func() bool { return a.deskCfg.Get().Enabled }, "桌面悬浮歌词", a.palette, func() {
-								a.SetDeskEnabled(!a.deskCfg.Peek().Enabled)
+							a.appSwitch(deskEnabledSig, "桌面悬浮歌词", func() {
+								a.SetDeskEnabled(deskEnabledSig.Peek())
 							}).Key("set-desk-en")
 						})
 
@@ -1929,8 +1940,8 @@ func (a *App) renderSettingsPage() {
 								ui.Text("锁定鼠标穿透").Style(s.FontSize(14), s.FontWeight(600), s.TextColor(func() s.Color { return a.palette().Text }))
 								ui.Text("锁定后鼠标可直接穿透歌词窗操作底层窗口，悬停中央热区可随时解锁").Style(s.FontSize(12), s.TextColor(func() s.Color { return a.palette().TextMuted }))
 							})
-							deskSwitch(func() bool { return a.deskCfg.Get().Locked }, "锁定鼠标穿透", a.palette, func() {
-								a.SetDeskLocked(!a.deskCfg.Peek().Locked)
+							a.appSwitch(deskLockedSig, "锁定鼠标穿透", func() {
+								a.SetDeskLocked(deskLockedSig.Peek())
 							}).Key("set-desk-lock")
 						})
 
@@ -2208,8 +2219,8 @@ func (a *App) renderWebDAVSettingsCard() {
 						s.TextColor(func() s.Color { return a.palette().TextMuted }),
 					)
 				})
-				deskSwitch(a.webdavAutoSync.Get, "WebDAV 自动同步", a.palette, func() {
-					a.ToggleWebDAVAutoSync()
+				a.appSwitch(a.webdavAutoSync, "WebDAV 自动同步", func() {
+					a.SetWebDAVAutoSync(a.webdavAutoSync.Peek())
 				}).Key("wd-auto")
 			})
 

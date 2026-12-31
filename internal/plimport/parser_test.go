@@ -77,6 +77,11 @@ func TestParseTextCSVAndM3U(t *testing.T) {
 		if err != nil || len(swapped.Tracks) != 1 || swapped.Tracks[0].Title != "晴天" || swapped.Tracks[0].Artist != "周杰伦" {
 			t.Fatalf("swap failed: %+v err=%v", swapped, err)
 		}
+
+		fullWidth, err := ParseTextPlaylist("Faded － Alan Walker", ParseOptions{})
+		if err != nil || len(fullWidth.Tracks) != 1 || fullWidth.Tracks[0].Title != "Faded" || fullWidth.Tracks[0].Artist != "Alan Walker" {
+			t.Fatalf("full-width hyphen parse failed: %+v err=%v", fullWidth, err)
+		}
 	})
 
 	t.Run("CSVWithBOM", func(t *testing.T) {

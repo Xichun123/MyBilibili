@@ -12,7 +12,6 @@ import (
 	"github.com/egoist/mygo/plugins/loading"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/mobile"
 
 	"mybilibili/internal/bilibili"
 	"mybilibili/internal/library"
@@ -391,18 +390,34 @@ func mobSegmentedControl(keyPrefix string, labels []string, activeIdx func() int
 		return idx
 	}
 
+	sel := ui.NewSignal(0)
+	ui.Watch(clampedIdx, func(v, _ int) {
+		sel.Set(v)
+	})
+	segSel := ui.NewSelector[int](sel)
+
 	at := ui.AnimateTo(func() float32 {
-		return float32(clampedIdx())
+		return float32(sel.Get())
 	}, segPillSpring)
 
+	parts := ui.SegmentedBase(sel)
 	var curMP mobilePalette
-	track := ui.Row().Key(keyPrefix+"-track").Style(
+	track := parts.Group.Key(keyPrefix+"-track").Style(
 		style.Width(style.Fill),
 		style.Height(44),
 		style.Padding(3),
 		style.Radius(22),
 		style.Background(func() style.Color { return getMP().SurfaceRaised }),
 	)
+	track.OnChange(func() {
+		if onSelect == nil {
+			return
+		}
+		if runtime.GOOS == "android" || runtime.GOOS == "ios" {
+			mygo.Haptics.Selection()
+		}
+		onSelect(sel.Peek())
+	})
 	ui.Effect(func() {
 		curMP = getMP()
 		_ = at.Get()
@@ -434,9 +449,10 @@ func mobSegmentedControl(keyPrefix string, labels []string, activeIdx func() int
 		for i, lbl := range labels {
 			idx := i
 			text := lbl
-			seg := ui.ButtonBase().Key(fmt.Sprintf("%s-%d", keyPrefix, idx)).Style(
+			seg := parts.Segment().Key(fmt.Sprintf("%s-%d", keyPrefix, idx)).Style(
 				style.Grow(1),
 				style.Basis(0),
+				style.MinWidth(0),
 				style.Height(style.Fill),
 				style.Radius(19),
 				style.HitSlop(3, 0),
@@ -448,29 +464,20 @@ func mobSegmentedControl(keyPrefix string, labels []string, activeIdx func() int
 				ui.Text(text).Style(
 					style.FontSize(13),
 					style.FontWeight(func() style.Weight {
-						if clampedIdx() == idx {
+						if segSel.Is(idx) {
 							return 700
 						}
 						return 500
 					}),
 					style.TextColor(func() style.Color {
 						mp := getMP()
-						if clampedIdx() == idx {
+						if segSel.Is(idx) {
 							return mp.Text
 						}
 						return mp.TextSub
 					}),
 					style.NoWrap(true),
 				)
-			})
-			seg.OnClick(func() {
-				if onSelect == nil {
-					return
-				}
-				if runtime.GOOS == "android" || runtime.GOOS == "ios" {
-					mygo.Haptics.Selection()
-				}
-				onSelect(idx)
 			})
 		}
 	})
@@ -541,7 +548,7 @@ func mobScrubber(
 
 	sl := ui.SliderBase(valSig, 0.0, func() float64 {
 		return max(getDur().Seconds(), 1)
-	}).Style(
+	}).DragAxis().Style(
 		style.Height(height),
 		style.Cursor(style.CursorPointer),
 	).FocusRing(false).Label("播放进度")
@@ -557,6 +564,8 @@ func mobScrubber(
 				held.Set(false)
 				seekTo(valSig.Peek())
 			}
+		case ui.PointerCancel:
+			held.Set(false)
 		}
 	})
 	sl.OnChange(func() {
@@ -1082,7 +1091,6 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 				mobActionPill(nil, "前往", mp.Accent, colorWhite, 28).Key("mob-direct-go").OnClick(func() {
 					q := strings.TrimSpace(a.directLinkInput.Peek())
 					if q != "" {
-						c.Blur()
 						a.directLinkInput.Set("")
 						a.RunSearch(q)
 					}
@@ -1095,7 +1103,6 @@ func (a *App) renderMobileDiscoverPage(padH float32) {
 	mobSegmentedControl("mob-disc-tab", mobileDiscoverTabLabels, func() int {
 		return int(a.discoverTab.Get())
 	}, a.mobilePalette, func(idx int) {
-		c.Blur()
 		a.SelectDiscoverTab(DiscoverTab(idx))
 	})
 
@@ -1569,7 +1576,6 @@ func (a *App) renderMobileSearchPage(scrollState *ui.ScrollState) {
 		ui.Dynamic(func() {
 			mp := a.mobilePalette()
 			mobActionPill(nil, "搜索", mp.Accent, colorWhite, 30).Key("mob-search-go").OnClick(func() {
-				c.Blur()
 				a.RunSearch(a.searchInput.Peek())
 			})
 		})
@@ -1579,7 +1585,6 @@ func (a *App) renderMobileSearchPage(scrollState *ui.ScrollState) {
 	mobSegmentedControl("mob-search-mode", searchModeLabels, func() int {
 		return int(a.searchMode.Get())
 	}, a.mobilePalette, func(idx int) {
-		c.Blur()
 		a.SelectSearchMode(SearchMode(idx))
 	})
 
@@ -1709,7 +1714,6 @@ func (a *App) renderMobileSearchPage(scrollState *ui.ScrollState) {
 					for i, kw := range st.items {
 						q := kw
 						mobChip(q, false, mp).Key(fmt.Sprintf("mob-shist-%d", i)).OnClick(func() {
-							c.Blur()
 							a.RunSearch(q)
 						})
 					}
@@ -2972,7 +2976,6 @@ func (a *App) renderMobileSettingsOverview() {
 }
 
 func (a *App) renderMobileSettingsSubPage() {
-	c := ui.Current()
 	sub := a.mobileSettingsSub.Peek()
 	titles := map[string]string{
 		"appearance": "外观主题",
@@ -2991,7 +2994,6 @@ func (a *App) renderMobileSettingsSubPage() {
 		mp := a.mobilePalette()
 		ui.Row().Style(style.Width(style.Fill), style.Height(42), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
 			mobCircleIconBtn(iconChevronLeft, 20, 34, mp.Text, mp.SurfaceRaised, "返回设置").Key("mob-set-back").OnClick(func() {
-				c.Blur()
 				a.mobileSettingsSub.Set("")
 			})
 			ui.Text(title).Style(style.FontSize(17), style.FontWeight(700), style.LetterSpacing(-0.2), style.TextColor(mp.Text), style.SingleLine(true))
@@ -3009,7 +3011,6 @@ func (a *App) renderMobileSettingsSubPage() {
 					ui.Text("保存").Style(style.FontSize(14.5), style.FontWeight(700), style.TextColor(mp.Accent), style.NoWrap(true))
 				})
 				saveBtn.OnClick(func() {
-					c.Blur()
 					if sub == "room" {
 						a.SaveRoomSettings()
 					} else {
@@ -3238,61 +3239,65 @@ func (a *App) renderMobilePlaybackSubPage() {
 			})
 			mobSettingsFooter("听歌时可在全屏播放页随时切换当前单曲音质。", mp)
 		})
-
-		ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
-			ui.Text("原视频与歌词").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mp.TextMuted), style.Padding(2, 12, 0, 12))
-			ui.Row().Style(
-				style.Width(style.Fill),
-				style.Padding(13, 16),
-				style.Justify(style.SpaceBetween),
-				style.Align(style.Center),
-				style.Gap(12),
-				mobCardStyle(mp, 16),
-			).Children(func() {
-				ui.Text("原视频（MV）叠加歌词").Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(mp.Text), style.Grow(1))
-				mobSwitch(a.mvLyricsVisible, "原视频（MV）叠加歌词", func() {
-					a.SetMVLyricsVisible(!a.mvLyricsVisible.Peek())
-				}).Key("mob-set-mv-lrc")
-			})
-			mobSettingsFooter("部分 B 站 MV 画面自带内嵌字幕，默认关闭以避免重叠；横屏看视频时也可随时开关。", mp)
-		})
-
-		ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
-			ui.Text("收藏防重").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mp.TextMuted), style.Padding(2, 12, 0, 12))
-			ui.Row().Style(
-				style.Width(style.Fill),
-				style.Padding(13, 16),
-				style.Justify(style.SpaceBetween),
-				style.Align(style.Center),
-				style.Gap(12),
-				mobCardStyle(mp, 16),
-			).Children(func() {
-				ui.Text("收藏单曲防重模式").Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(mp.Text), style.Grow(1))
-				mobSwitch(a.favoriteDedup, "收藏单曲防重模式", func() {
-					a.SetFavoriteDedupEnabled(!a.favoriteDedup.Peek())
-				}).Key("mob-set-fav-dedup")
-			})
-			mobSettingsFooter("点红心或加入歌单时，自动检测不同 BV 号的同名歌曲并弹窗确认，避免重复收藏。", mp)
-		})
-
-		ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
-			ui.Text("标题显示").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mp.TextMuted), style.Padding(2, 12, 0, 12))
-			ui.Row().Style(
-				style.Width(style.Fill),
-				style.Padding(13, 16),
-				style.Justify(style.SpaceBetween),
-				style.Align(style.Center),
-				style.Gap(12),
-				mobCardStyle(mp, 16),
-			).Children(func() {
-				ui.Text("自动精简 B 站视频标题").Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(mp.Text), style.Grow(1))
-				mobSwitch(a.smartTitleClean, "自动精简 B 站视频标题", func() {
-					a.SetSmartTitleCleanEnabled(!a.smartTitleClean.Peek())
-				}).Key("mob-set-smart-title")
-			})
-			mobSettingsFooter("自动去除画质标签与冗长文案，在列表、播放条、通知栏与车机中直接显示歌名与歌手；导入歌单与手动编辑的歌名始终保留，播放页可随时查看原视频标题。", mp)
-		})
 	})
+
+	renderSwitchSection := func(section, title, key, footer string, on *ui.Signal[bool], onChange func()) {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
+			ui.Text(section).Style(
+				style.FontSize(12),
+				style.FontWeight(600),
+				style.TextColor(func() style.Color { return a.mobilePalette().TextMuted }),
+				style.Padding(2, 12, 0, 12),
+			)
+			ui.Row().Style(
+				style.Width(style.Fill),
+				style.Padding(13, 16),
+				style.Justify(style.SpaceBetween),
+				style.Align(style.Center),
+				style.Gap(12),
+				style.Dynamic(func() style.Attr { return mobCardStyle(a.mobilePalette(), 16) }),
+			).Children(func() {
+				ui.Text(title).Style(
+					style.FontSize(14.5),
+					style.FontWeight(600),
+					style.TextColor(func() style.Color { return a.mobilePalette().Text }),
+					style.Grow(1),
+				)
+				a.renderMobileSwitch(key, on, title, onChange)
+			})
+			ui.Text(footer).Style(
+				style.FontSize(12),
+				style.LineHeight(1.6),
+				style.TextColor(func() style.Color { return a.mobilePalette().TextMuted }),
+				style.Padding(0, 12),
+			)
+		})
+	}
+
+	renderSwitchSection(
+		"原视频与歌词",
+		"原视频（MV）叠加歌词",
+		"mob-set-mv-lrc",
+		"部分 B 站 MV 画面自带内嵌字幕，默认关闭以避免重叠；横屏看视频时也可随时开关。",
+		a.mvLyricsVisible,
+		func() { a.SetMVLyricsVisible(a.mvLyricsVisible.Peek()) },
+	)
+	renderSwitchSection(
+		"收藏防重",
+		"收藏单曲防重模式",
+		"mob-set-fav-dedup",
+		"点红心或加入歌单时，自动检测不同 BV 号的同名歌曲并弹窗确认，避免重复收藏。",
+		a.favoriteDedup,
+		func() { a.SetFavoriteDedupEnabled(a.favoriteDedup.Peek()) },
+	)
+	renderSwitchSection(
+		"标题显示",
+		"自动精简 B 站视频标题",
+		"mob-set-smart-title",
+		"自动去除画质标签与冗长文案，在列表、播放条、通知栏与车机中直接显示歌名与歌手；导入歌单与手动编辑的歌名始终保留，播放页可随时查看原视频标题。",
+		a.smartTitleClean,
+		func() { a.SetSmartTitleCleanEnabled(a.smartTitleClean.Peek()) },
+	)
 }
 
 // 二级子页 3：离线缓存
@@ -3428,9 +3433,9 @@ func (a *App) renderMobileWebDAVSubPage() {
 			style.Dynamic(func() style.Attr { return mobCardStyle(a.mobilePalette(), 16) }),
 		).Children(func() {
 			ui.Text("自动同步歌单与偏好").Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(func() style.Color { return a.mobilePalette().Text }), style.Grow(1))
-			mobSwitch(a.webdavAutoSync, "自动同步歌单与偏好", func() {
-				a.ToggleWebDAVAutoSync()
-			}).Key("mob-wd-auto")
+			a.renderMobileSwitch("mob-wd-auto", a.webdavAutoSync, "自动同步歌单与偏好", func() {
+				a.SetWebDAVAutoSync(a.webdavAutoSync.Peek())
+			})
 		})
 		ui.Text("支持坚果云、Alist、Nextcloud、NAS；仅同步歌单、收藏、自定义歌名与歌词偏移，不上传 B 站登录态。").Style(
 			style.FontSize(12),
@@ -3569,15 +3574,14 @@ func (a *App) renderMobileWebDAVSubPage() {
 	})
 }
 
-// mobSwitch 封装 mobile.Switch：MyGo 的 mobile.Switch 仅在 OnClick 中翻转信号而不会触发 OnChange，
-// 统一改由 OnClick 触发轻触反馈与业务切换回调，确保状态更新与持久化可靠生效。
-func mobSwitch(on *ui.Signal[bool], label string, onToggle func()) ui.Element {
-	return mobile.Switch(on, label).OnClick(func() {
+// renderMobileSwitch 复用共享原生 ui.Switch（appSwitch），补足 >= 44x44 触控热区与触觉轻触反馈。
+func (a *App) renderMobileSwitch(key string, on *ui.Signal[bool], label string, onChange func()) {
+	a.appSwitch(on, label, func() {
 		mygo.Haptics.Light()
-		if onToggle != nil {
-			onToggle()
+		if onChange != nil {
+			onChange()
 		}
-	})
+	}).Key(key).Style(style.HitSlop(12, 4))
 }
 
 // ---------------------------------------------------------------------------
@@ -3683,7 +3687,7 @@ func (a *App) renderMobileMiniPlayer() {
 			// 支持轻点/向上轻扫展开全屏播放页，左右轻扫快速切歌
 			var pressX, pressY float32
 			var pressing, swiped bool
-			info.OnPointer(func(ev ui.PointerEvent) {
+			info.DragAxis().OnPointer(func(ev ui.PointerEvent) {
 				switch ev.Kind {
 				case ui.PointerPress:
 					if ev.Button == 0 {
@@ -3898,7 +3902,7 @@ func (a *App) renderMobileBottomNav() {
 		}),
 	).Children(func() {
 		ui.Box().Style(style.Width(style.Fill), style.Height(0.5), style.Background(func() style.Color { return a.mobilePalette().Hairline }))
-		navRow := ui.Row().Key("mob-nav-row").Style(style.Width(style.Fill), style.Padding(6, 8, 8, 8), style.Align(style.Center))
+		navRow := ui.Row().Key("mob-nav-row").Role(ui.RoleTabList).FocusGroup(ui.Horizontal).Style(style.Width(style.Fill), style.Padding(6, 8, 8, 8), style.Align(style.Center))
 		var curAccentSoft style.Color
 		ui.Effect(func() {
 			curAccentSoft = a.mobilePalette().AccentSoft
@@ -3927,7 +3931,7 @@ func (a *App) renderMobileBottomNav() {
 					style.Justify(style.Start),
 					style.Gap(3),
 					style.Cursor(style.CursorPointer),
-				).Role(ui.RoleTab).Label(it.label).Checked(isActive)
+				).Focusable().FocusRing(false).Role(ui.RoleTab).Label(it.label).Checked(isActive)
 				btn.Children(func() {
 					ui.Box().Style(style.Width(48), style.Height(28), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 						ui.Icon(it.icon).Style(style.Width(19), style.Height(19), style.TextColor(func() style.Color {
@@ -3957,7 +3961,6 @@ func (a *App) renderMobileBottomNav() {
 					)
 				})
 				btn.OnClick(func() {
-					c.Blur()
 					if runtime.GOOS == "android" || runtime.GOOS == "ios" {
 						mygo.Haptics.Selection()
 					}
@@ -4057,7 +4060,7 @@ func (a *App) renderMobileNowPlayingCard(getVideo func() player.VideoInstance) {
 		var pressY, lastY, velY, pull float32
 		var lastT time.Time
 		var pressing, dragged bool
-		el.OnPointer(func(ev ui.PointerEvent) {
+		el.DragAxis(style.Vertical).OnPointer(func(ev ui.PointerEvent) {
 			if a.queueDrawerOpen.Peek() || a.commentSheetOpen.Peek() || a.isHeadless {
 				return
 			}
@@ -4066,8 +4069,8 @@ func (a *App) renderMobileNowPlayingCard(getVideo func() player.VideoInstance) {
 				if ev.Button == 0 {
 					pressing = true
 					dragged = false
-					pressY = ev.Y
-					lastY = ev.Y
+					pressY = ev.Window.Y
+					lastY = ev.Window.Y
 					lastT = time.Now()
 					velY = 0
 					pull = 0
@@ -4079,11 +4082,11 @@ func (a *App) renderMobileNowPlayingCard(getVideo func() player.VideoInstance) {
 				now := time.Now()
 				dt := float32(now.Sub(lastT).Seconds())
 				if dt > 0.001 {
-					velY = (ev.Y - lastY) / dt
+					velY = (ev.Window.Y - lastY) / dt
 				}
-				lastY = ev.Y
+				lastY = ev.Window.Y
 				lastT = now
-				pull = ev.Y - pressY
+				pull = ev.Window.Y - pressY
 				if !dragged && abs32(pull) > 6 {
 					dragged = true
 				}
@@ -4094,7 +4097,7 @@ func (a *App) renderMobileNowPlayingCard(getVideo func() player.VideoInstance) {
 					}
 					npShift.Jump(ui.Rubberband(pull, 0, winH, 160))
 				}
-			case ui.PointerRelease, ui.PointerCancel:
+			case ui.PointerRelease:
 				if !pressing {
 					return
 				}
@@ -4114,6 +4117,15 @@ func (a *App) renderMobileNowPlayingCard(getVideo func() player.VideoInstance) {
 					return
 				}
 				npShift.Set(0)
+			case ui.PointerCancel:
+				if !pressing {
+					return
+				}
+				pressing = false
+				if dragged {
+					dragged = false
+					npShift.Set(0)
+				}
 			}
 		})
 	}
@@ -4529,7 +4541,6 @@ func (a *App) renderMobileNowPlayingCard(getVideo func() player.VideoInstance) {
 							coverCard.Children(func() {
 								renderFadeCover(func() *ui.Bitmap { return backdrop.Get().cover }, 56, func() style.Color { return npMobPal.Accent })
 							})
-							attachNPDrag(coverCard)
 							coverCard.OnClick(func() {
 								a.mobileNPLyrics.Set(true)
 							})
@@ -5141,7 +5152,7 @@ func (a *App) renderMobileBottomSheetWithHeader(
 		var pressY, lastY, velY, pull float32
 		var lastT time.Time
 		var pressing, dragged bool
-		el.OnPointer(func(ev ui.PointerEvent) {
+		el.DragAxis(style.Vertical).OnPointer(func(ev ui.PointerEvent) {
 			if a.isHeadless {
 				return
 			}
@@ -5150,8 +5161,8 @@ func (a *App) renderMobileBottomSheetWithHeader(
 				if ev.Button == 0 {
 					pressing = true
 					dragged = false
-					pressY = ev.Y
-					lastY = ev.Y
+					pressY = ev.Window.Y
+					lastY = ev.Window.Y
 					lastT = time.Now()
 					velY = 0
 					pull = 0
@@ -5163,18 +5174,18 @@ func (a *App) renderMobileBottomSheetWithHeader(
 				now := time.Now()
 				dt := float32(now.Sub(lastT).Seconds())
 				if dt > 0.001 {
-					velY = (ev.Y - lastY) / dt
+					velY = (ev.Window.Y - lastY) / dt
 				}
-				lastY = ev.Y
+				lastY = ev.Window.Y
 				lastT = now
-				pull = ev.Y - pressY
+				pull = ev.Window.Y - pressY
 				if !dragged && abs32(pull) > 6 {
 					dragged = true
 				}
 				if dragged {
 					shift.Jump(ui.Rubberband(pull, 0, peekMaxH(), 140))
 				}
-			case ui.PointerRelease, ui.PointerCancel:
+			case ui.PointerRelease:
 				if !pressing {
 					return
 				}
@@ -5191,6 +5202,15 @@ func (a *App) renderMobileBottomSheetWithHeader(
 					return
 				}
 				shift.Set(0)
+			case ui.PointerCancel:
+				if !pressing {
+					return
+				}
+				pressing = false
+				if dragged {
+					dragged = false
+					shift.Set(0)
+				}
 			}
 		})
 	}
@@ -5276,7 +5296,6 @@ func (a *App) renderMobileBottomSheetWithHeader(
 				attachDrag(sheet)
 				sheet.Children(func() {
 					headerGrab := ui.Column().Key(key+"-grab").Style(style.Width(style.Fill), style.Gap(10))
-					attachDrag(headerGrab)
 					headerGrab.Children(func() {
 						ui.Box().Style(
 							style.Width(40),
@@ -5411,7 +5430,6 @@ func (a *App) renderMobileLoginSheet() {
 			)
 
 			mobSegmentedControl("mob-login-tab", []string{"扫码登录", "粘贴 Cookie"}, a.loginTab.Get, a.mobilePalette, func(idx int) {
-				c.Blur()
 				a.loginTab.Set(idx)
 			})
 
@@ -5508,7 +5526,6 @@ func (a *App) renderMobileLoginSheet() {
 							lbl = "校验中…"
 						}
 						mobActionPill(nil, lbl, mp.Accent, colorWhite, 44).Key("mob-cookie-submit").Style(style.Width(style.Fill)).Disabled(cookieBusy).OnClick(func() {
-							c.Blur()
 							a.LoginWithCookie(a.cookieInput.Peek())
 						})
 					})
@@ -5661,7 +5678,6 @@ func (a *App) renderMobileNewPlaylistSheet() {
 				mp := a.mobileSheetPalette()
 				mobActionPill(nil, "创建歌单", mp.AccentSolid, colorWhite, 44).Key("mob-new-pl-submit").Style(style.Width(style.Fill)).OnClick(func() {
 					if strings.TrimSpace(a.newPlaylistName.Peek()) != "" {
-						c.Blur()
 						a.createPlaylistFromInput()
 						a.mobileNewPlSheetOpen.Set(false)
 					}
@@ -5733,7 +5749,6 @@ func (a *App) renderMobileRenamePlaylistSheet() {
 				ui.Dynamic(func() {
 					mp := a.mobilePalette()
 					mobActionPill(nil, "保存名称", mp.Accent, colorWhite, 44).Key("mob-renamepl-save").Style(style.Width(style.Fill)).OnClick(func() {
-						c.Blur()
 						a.submitRenamePlaylist()
 					})
 				})
@@ -5800,7 +5815,6 @@ func (a *App) renderMobileLyricSearchSheet() {
 				ui.Dynamic(func() {
 					mp := getMP()
 					mobActionPill(nil, "搜索", mp.Accent, colorWhite, 30).Key("mob-lrc-search-btn").OnClick(func() {
-						c.Blur()
 						a.SearchLyricCandidates(a.lyricSearchInput.Peek())
 					})
 				})

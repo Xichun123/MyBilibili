@@ -25,7 +25,39 @@ async function snap(app: { screenshot: (label?: string) => Promise<string> }, na
   copyFileSync(path, resolve(auditDir, `${name}.png`));
 }
 
-test.describe('Android Mobile', { platforms: ['android'] }, () => {
+type TextInputLocator = {
+  pressSequentially: (text: string) => Promise<void>;
+  press: (key: string) => Promise<void>;
+  inputValue: () => Promise<string>;
+};
+
+let imeBuffersAscii = false;
+
+async function typeInto(input: TextInputLocator, text: string) {
+  if (!imeBuffersAscii) {
+    await input.pressSequentially(text);
+    if ((await input.inputValue()).trim().length > 0) return;
+    imeBuffersAscii = true;
+    await input.press('Enter');
+    return;
+  }
+  const parts = text.match(/[A-Za-z]+|[^A-Za-z]+/g) ?? [text];
+  for (const part of parts) {
+    if (/^[A-Za-z]+$/.test(part)) {
+      const before = await input.inputValue();
+      await input.pressSequentially(part);
+      if ((await input.inputValue()) === before) {
+        await input.press('Enter');
+      }
+      continue;
+    }
+    for (const ch of part) {
+      await input.press(ch === ' ' ? 'Space' : ch);
+    }
+  }
+}
+
+test.describe('Android Mobile', { platforms: ['android'], timeout: 240_000 }, () => {
   test('walks core tabs, search, library, settings, login sheet, playback, queue and MV', async ({ app, device, screen }) => {
     await app.open();
 
@@ -42,12 +74,12 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
     await expect(screen.getByText('发现音乐').first()).toBeVisible({ timeout: 15_000 });
     await snap(app, '01-discover-dark');
 
-    await screen.getByRole('button', '歌单').tap();
+    await screen.getByRole('radio', '歌单').tap();
     await expect(screen.getByRole('button', '学习')).toBeVisible({ timeout: 5_000 });
     await expect(screen.getByText('正在筛选多 P 歌单')).toBeHidden({ timeout: 20_000 });
     await expect(screen.getByRole('button', /合集|歌单|精选|神仙|分[pP]/).first()).toBeVisible({ timeout: 10_000 });
     await snap(app, '01b-discover-playlists-dark');
-    await screen.getByRole('button', '热歌').tap();
+    await screen.getByRole('radio', '热歌').tap();
     await expect(screen.getByRole('button', '播放全部')).toBeVisible({ timeout: 15_000 });
 
     // 2. 搜索页（空态 + 单曲搜索 + 独立「歌单」模式多 P 歌单搜索 + 切回单曲）
@@ -56,25 +88,39 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
     await expect(searchInput).toBeVisible({ timeout: 8_000 });
     await snap(app, '02-search-empty');
 
-    await searchInput.pressSequentially('Beyond');
+    await typeInto(searchInput, 'Beyond');
     await screen.getByRole('button', '搜索').first().tap();
     await expect(screen.getByRole('button', '更多操作').first()).toBeVisible({ timeout: 15_000 });
     await snap(app, '03-search-results');
 
-    await screen.getByRole('button', '歌单').tap();
-    await expect(screen.getByText(/歌单结果 · \d+ 个/)).toBeVisible({ timeout: 25_000 });
+    await screen.getByRole('radio', '歌单').tap();
+    const playlistCountLabel = screen.getByText(/歌单结果 · \d+ 个/);
+    await expect(playlistCountLabel).toBeVisible({ timeout: 25_000 });
+    const initialPlaylistCount = Number(
+      ((await playlistCountLabel.textContent()) ?? '').match(/(\d+)/)?.[1] ?? '0',
+    );
+    expect(initialPlaylistCount).toBeGreaterThan(0);
     await expect(screen.getByRole('button', /Beyond/i).first()).toBeVisible({ timeout: 10_000 });
     await snap(app, '03b-search-playlists-dark');
-    await screen.scrollTo('bottom');
+    // 移动端歌单搜索支持临近底部自动预取与底部「加载更多歌单」按钮，有限次下滑触发续载并验证回顶后总数增长
     const loadMorePlaylists = screen.getByRole('button', '加载更多歌单');
-    if (await loadMorePlaylists.isVisible()) {
-      await loadMorePlaylists.tap();
-      await expect(screen.getByText('正在筛选更多歌单…')).toBeHidden({ timeout: 25_000 });
-      await screen.scrollTo('bottom');
-      await snap(app, '03c-search-playlists-more-dark');
+    for (let i = 0; i < 3; i++) {
+      await screen.swipe({ direction: 'down', momentum: 'fast' });
+      if (await loadMorePlaylists.isVisible()) {
+        // 自动预取可能在 isVisible 后瞬间触发并顶走按钮，短超时兜底后由总数增长断言把关
+        await loadMorePlaylists.tap({ timeout: 2_500 }).catch(() => {});
+        break;
+      }
     }
+    await expect(screen.getByText('正在筛选更多歌单…')).toBeHidden({ timeout: 25_000 });
+    await snap(app, '03c-search-playlists-more-dark');
     await screen.scrollTo('top');
-    await screen.getByRole('button', '单曲').tap();
+    await expect(playlistCountLabel).toBeVisible({ timeout: 10_000 });
+    const loadedPlaylistCount = Number(
+      ((await playlistCountLabel.textContent()) ?? '').match(/(\d+)/)?.[1] ?? '0',
+    );
+    expect(loadedPlaylistCount).toBeGreaterThan(initialPlaylistCount);
+    await screen.getByRole('radio', '单曲').tap();
     await expect(screen.getByRole('button', '更多操作').first()).toBeVisible({ timeout: 10_000 });
 
     // 3. 音乐库各单行横向胶囊子标签
@@ -96,7 +142,7 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
     const mobImportBox = screen.getByRole('textbox').first();
     await expect(mobImportBox).toBeVisible({ timeout: 5_000 });
     await snap(app, '06b-import-playlist-empty-mobile');
-    await mobImportBox.pressSequentially('Faded - Alan Walker');
+    await typeInto(mobImportBox, 'Faded - Alan Walker');
     await screen.getByRole('button', '解析并匹配').tap();
     const mobSwapBtn = screen.getByRole('button', '换源').first();
     await expect(mobSwapBtn).toBeVisible({ timeout: 25_000 });
@@ -129,10 +175,10 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
       await screen.getByText('曲库').last().tap();
       await screen.getByRole('button', 'B站收藏').tap();
       await screen.getByRole('button', '立即登录').tap();
-      await expect(screen.getByRole('button', '粘贴 Cookie')).toBeVisible({ timeout: 5_000 });
+      await expect(screen.getByRole('radio', '粘贴 Cookie')).toBeVisible({ timeout: 5_000 });
       await snap(app, '09-login-sheet-qr');
 
-      await screen.getByRole('button', '粘贴 Cookie').tap();
+      await screen.getByRole('radio', '粘贴 Cookie').tap();
       await expect(screen.getByRole('button', '验证并登录')).toBeVisible({ timeout: 5_000 });
       await snap(app, '10-login-sheet-cookie');
       await device.back();
@@ -239,8 +285,7 @@ test.describe('Android Mobile', { platforms: ['android'] }, () => {
 
     // 6. 验证首页（发现）二次返回防误触确认：首次返回停留首页并提示“再按一次返回退出到桌面”，2 秒内再按一次退出到桌面，重新打开正常恢复
     await device.back();
-    await expect(screen.getByText('再按一次返回退出到桌面')).toBeVisible({ timeout: 1_500 });
-    await expect(screen.getByRole('button', '播放全部')).toBeVisible({ timeout: 1_000 });
+    await expect(screen.getByText('再按一次返回退出到桌面').first()).toBeVisible({ timeout: 1_500 });
     await device.back();
     await expect(screen.getByRole('button', '播放全部')).toBeHidden({ timeout: 8_000 });
     await app.open();

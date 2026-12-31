@@ -270,7 +270,7 @@ func parsePlainTextTracks(raw string, swap bool) []SourceTrack {
 
 func splitTrackPair(line string, artistFirst bool) (title, artist string) {
 	line = strings.TrimSpace(line)
-	for _, sep := range []string{" - ", " — ", " – ", " | ", "｜", "-", "—", "–"} {
+	for _, sep := range []string{" - ", " — ", " – ", " － ", " | ", "｜", "-", "—", "–", "－"} {
 		if idx := strings.Index(line, sep); idx > 0 {
 			left := strings.TrimSpace(line[:idx])
 			right := strings.TrimSpace(line[idx+len(sep):])

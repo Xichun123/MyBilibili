@@ -983,7 +983,7 @@ func (a *App) trayVolumeSlider(getStyle func() (trayStyle, bool)) {
 			if ev.Button == 0 {
 				pressed.Set(true)
 			}
-		case ui.PointerRelease:
+		case ui.PointerRelease, ui.PointerCancel:
 			pressed.Set(false)
 		}
 	})

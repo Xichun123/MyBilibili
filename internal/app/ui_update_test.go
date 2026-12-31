@@ -79,13 +79,15 @@ func TestUpdateModalNonDismissibleBackdropAndIgnore(t *testing.T) {
 			t.Fatalf("expected desktop update modal open on auto check")
 		}
 
-		// 点击弹窗外遮罩区域不得关闭更新弹窗
+		// 点击弹窗外遮罩区域与按 Escape 均不得关闭更新弹窗（DialogBase + refusable 零闪烁拒关）
 		tt.ClickAt(ui.Point{X: 12, Y: 12})
 		tt.Frame()
 		tt.ClickAt(ui.Point{X: 1208, Y: 808})
 		tt.Frame()
-		if !a.updateModalOpen.Peek() {
-			t.Fatalf("desktop update modal must not dismiss on backdrop click")
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if !a.updateModalOpen.Peek() || !tt.HasText("发现新版本") {
+			t.Fatalf("desktop update modal must not dismiss on backdrop click or Escape")
 		}
 
 		// 忽略此版本后自动检查静默跳过；手动检查清除忽略并重新弹窗
@@ -120,13 +122,15 @@ func TestUpdateModalNonDismissibleBackdropAndIgnore(t *testing.T) {
 			t.Fatalf("expected centered mobile update modal (not bottom sheet), open=%v sheet=%v", a.updateModalOpen.Peek(), a.hasMobileSheetOpen())
 		}
 
-		// 点击遮罩上下空白区域均不得关闭更新弹窗
+		// 点击遮罩上下空白区域与按 Escape 均不得关闭更新弹窗
 		tt.ClickAt(ui.Point{X: 8, Y: 8})
 		tt.Frame()
 		tt.ClickAt(ui.Point{X: 8, Y: 836})
 		tt.Frame()
-		if !a.updateModalOpen.Peek() {
-			t.Fatalf("mobile update modal must not dismiss on backdrop tap")
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if !a.updateModalOpen.Peek() || !tt.HasText("发现新版本") {
+			t.Fatalf("mobile update modal must not dismiss on backdrop tap or Escape")
 		}
 		if err := tt.Click("稍后再说"); err != nil {
 			t.Fatalf("click 稍后再说: %v", err)
@@ -314,6 +318,28 @@ func TestMobileUpdateModalNarrow360AndLandscapeBounds(t *testing.T) {
 	}
 	if dlg.Bounds.H > 360-24-20-30 {
 		t.Fatalf("landscape mobile update modal exceeded safe viewport max height: bounds=%+v", dlg.Bounds)
+	}
+	assertCleanReactivity(t, tt)
+}
+
+func TestNotifyUpdateRolledBackQueuesAndShowsToast(t *testing.T) {
+	a := newTestApp(t)
+	// 在首帧挂载前调用（模拟 main.go WhenReady 启动回滚检测）
+	a.NotifyUpdateRolledBack("0.1.22")
+
+	tt := ui.NewTester(a.View, 1220, 820)
+	defer tt.Close()
+	tt.Frame()
+
+	want := "新版本 0.1.22 启动异常，已自动回滚至当前稳定版本"
+	if !tt.HasText(want) {
+		t.Fatalf("expected rollback toast %q on first frame, texts=%q", want, tt.Texts())
+	}
+
+	// 超时自动消失
+	tt.Advance(4500 * time.Millisecond)
+	if tt.HasText(want) {
+		t.Fatalf("expected rollback toast auto-dismissed after timeout, texts=%q", tt.Texts())
 	}
 	assertCleanReactivity(t, tt)
 }

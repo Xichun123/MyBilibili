@@ -671,12 +671,10 @@ func (a *App) renderMobileEditTrackMetaSheet() {
 						ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Padding(4, 0, 0, 0)).Children(func() {
 							if hasOv {
 								mobActionPill(nil, "恢复默认", mp.SurfaceRaised, mp.Text, 44).Key("mob-editmeta-reset").Style(style.Grow(1)).OnClick(func() {
-									c.Blur()
 									a.ResetEditTrackMeta()
 								})
 							}
 							mobActionPill(nil, "保存修改", mp.Accent, colorWhite, 44).Key("mob-editmeta-save").Style(style.Grow(1)).OnClick(func() {
-								c.Blur()
 								a.SaveEditTrackMeta()
 							})
 						})

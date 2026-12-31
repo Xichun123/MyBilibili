@@ -32,7 +32,7 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 	c := ui.Current()
 	// 正在播放页恒为深色沉浸画布，统一使用深色高对比度强调色与浅色滚动条，避免浅色主题下高亮偏暗或出现黑色滚动条
 	npPal := paletteFor(true)
-	npTheme := buildUITheme(true)
+	npTheme := npDarkTheme()
 	textMain := colorWhite
 	textSub := s.RGBA(235, 238, 245, 0.78)
 	textMuted := s.RGBA(220, 226, 238, 0.52)
@@ -658,12 +658,6 @@ func (a *App) renderNowPlayingCard(getVideo func() player.VideoInstance) {
 	})
 }
 
-var npDarkScrollbarStyle = ui.ScrollbarStyle{
-	Thumb:  colorWhite.Alpha(0.24),
-	Hover:  colorWhite.Alpha(0.42),
-	Active: colorWhite.Alpha(0.56),
-}
-
 func (a *App) renderLyricsPanel(textMain, textSub, textMuted s.Color) {
 	// 切歌时复位滚动条
 	ui.Watch(func() string {
@@ -765,78 +759,80 @@ func (a *App) renderLyricsPanel(textMain, textSub, textMuted s.Color) {
 		rowEls = make(map[int]ui.Element, len(doc.Lines))
 		ui.Textf("来源：%s", doc.Source).Style(s.FontSize(11.5), s.TextColor(textMuted), s.Padding(0, 0, 4, 14))
 
-		ui.ScrollView().Key("np-lyrics-scroll").ScrollbarStyle(npDarkScrollbarStyle).Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill), s.Margin(4, 0, 6, 0)).TrackScroll(a.lyricScroll).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(16, 12, 16, 0), s.Gap(8)).Children(func() {
-				// 顶部留白，使开头几句也能自然居中
-				ui.Box().Style(s.Height(110))
+		ui.Themed(npDarkTheme()).Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill), s.Margin(4, 0, 6, 0), s.Background(s.Transparent)).Children(func() {
+			ui.ScrollView().Key("np-lyrics-scroll").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).TrackScroll(a.lyricScroll).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(16, 12, 16, 0), s.Gap(8)).Children(func() {
+					// 顶部留白，使开头几句也能自然居中
+					ui.Box().Style(s.Height(110))
 
-				for i, ln := range doc.Lines {
-					i, ln := i, ln
-					isAct := func() bool { return activeSel.Is(i) }
-					lineBox := ui.Column().Key(fmt.Sprintf("lrc-ln-%d", i)).Style(
-						s.Width(s.Fill),
-						s.Padding(10, 14),
-						s.Radius(12),
-						s.Gap(4),
-						s.Cursor(s.CursorPointer),
-						s.Dynamic(func() s.Attr {
-							if isAct() {
+					for i, ln := range doc.Lines {
+						i, ln := i, ln
+						isAct := func() bool { return activeSel.Is(i) }
+						lineBox := ui.Column().Key(fmt.Sprintf("lrc-ln-%d", i)).Style(
+							s.Width(s.Fill),
+							s.Padding(10, 14),
+							s.Radius(12),
+							s.Gap(4),
+							s.Cursor(s.CursorPointer),
+							s.Dynamic(func() s.Attr {
+								if isAct() {
+									return s.Of(
+										s.Background(colorWhite.Alpha(0.09)),
+										s.TextColor(textMain),
+									)
+								}
 								return s.Of(
-									s.Background(colorWhite.Alpha(0.09)),
-									s.TextColor(textMain),
+									s.Background(s.Transparent),
+									s.TextColor(textSub.Alpha(0.45)),
+									s.Hover(s.Background(colorWhite.Alpha(0.05)), s.TextColor(textSub.Alpha(0.85))),
 								)
-							}
-							return s.Of(
-								s.Background(s.Transparent),
-								s.TextColor(textSub.Alpha(0.45)),
-								s.Hover(s.Background(colorWhite.Alpha(0.05)), s.TextColor(textSub.Alpha(0.85))),
-							)
-						}),
-						ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond}}),
-					)
-					rowEls[i] = lineBox
-					lineBox.Children(func() {
-						ui.Text(ln.Text).Style(
-							s.FontSize(func() float32 {
-								if isAct() {
-									return 24
-								}
-								return 18
 							}),
-							s.LineHeight(1.45),
-							s.FontWeight(func() s.Weight {
-								if isAct() {
-									return 800
-								}
-								return 600
-							}),
+							ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond}}),
 						)
-						if ln.Trans != "" {
-							ui.Text(ln.Trans).Style(
-								s.FontSize(14),
-								s.TextColor(func() s.Color {
+						rowEls[i] = lineBox
+						lineBox.Children(func() {
+							ui.Text(ln.Text).Style(
+								s.FontSize(func() float32 {
 									if isAct() {
-										return textSub
+										return 24
 									}
-									return textMuted
+									return 18
+								}),
+								s.LineHeight(1.45),
+								s.FontWeight(func() s.Weight {
+									if isAct() {
+										return 800
+									}
+									return 600
 								}),
 							)
-						}
-					})
-					lineBox.OnClick(func() {
-						a.dataMu.RLock()
-						offset := a.lyricOffset
-						a.dataMu.RUnlock()
-						target := ln.Time - time.Duration(offset*float64(time.Second))
-						if target < 0 {
-							target = 0
-						}
-						a.player.Seek(target)
-					})
-				}
+							if ln.Trans != "" {
+								ui.Text(ln.Trans).Style(
+									s.FontSize(14),
+									s.TextColor(func() s.Color {
+										if isAct() {
+											return textSub
+										}
+										return textMuted
+									}),
+								)
+							}
+						})
+						lineBox.OnClick(func() {
+							a.dataMu.RLock()
+							offset := a.lyricOffset
+							a.dataMu.RUnlock()
+							target := ln.Time - time.Duration(offset*float64(time.Second))
+							if target < 0 {
+								target = 0
+							}
+							a.player.Seek(target)
+						})
+					}
 
-				// 底部留白，使结尾几句也能居中显示
-				ui.Box().Style(s.Height(220))
+					// 底部留白，使结尾几句也能居中显示
+					ui.Box().Style(s.Height(220))
+				})
 			})
 		})
 
@@ -900,7 +896,7 @@ func (a *App) renderNowPlayingQueue(pal Palette, textMain, textMuted s.Color) {
 			a.player.PlayAt(it.Index)
 		})
 	}).RowHeight(60)
-	qList.Key("np-queue-list").ScrollbarStyle(npDarkScrollbarStyle).Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill))
+	qList.Key("np-queue-list").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill))
 }
 
 // renderVideoStage 沉浸视频剧场 / 全屏模式：
@@ -966,7 +962,7 @@ func (a *App) renderVideoStage(getVideo func() player.VideoInstance) {
 		return 0
 	}, ui.Animation{Duration: 160 * time.Millisecond})
 
-	stage := ui.Box().Key("mv-stage").Style(
+	stage := ui.Themed(npDarkTheme()).Key("mv-stage").Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.Background(s.Hex("#050608")),

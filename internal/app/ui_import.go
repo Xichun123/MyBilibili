@@ -1655,7 +1655,6 @@ func (a *App) renderDesktopImportSwapModal() {
 // ===========================================================================
 
 func (a *App) renderMobileImportPage() {
-	c := ui.Current()
 	ui.Dynamic(func() {
 		a.importVer.Get()
 		a.libraryVer.Get()
@@ -1676,7 +1675,6 @@ func (a *App) renderMobileImportPage() {
 		// 顶部导航栏
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
 			mobActionPill(nil, "← 返回", mp.SurfaceRaised, mp.Text, 32).Key("mob-import-back").OnClick(func() {
-				c.Blur()
 				a.CloseImportPage()
 			})
 			ui.Text("导入外部歌单").Style(s.FontSize(16.5), s.FontWeight(700), s.TextColor(mp.Text), s.SingleLine(true))
@@ -1718,7 +1716,6 @@ func (a *App) renderMobileImportPage() {
 }
 
 func (a *App) renderMobileImportInputCard(mp mobilePalette, parsing bool, parseErr string) {
-	c := ui.Current()
 	ui.Column().Style(s.Width(s.Fill), s.Padding(14), s.Gap(12), mobCardStyle(mp, 16)).Children(func() {
 		ui.Text("支持网易云、QQ 音乐、酷狗/酷狗码、酷我、汽水、Spotify、Apple Music 分享文案或每行「歌名 - 歌手」").Style(s.FontSize(12.5), s.TextColor(mp.TextSub))
 
@@ -1798,7 +1795,6 @@ func (a *App) renderMobileImportInputCard(mp mobilePalette, parsing bool, parseE
 				})
 			} else {
 				mobActionPill(nil, "解析并匹配", mp.Accent, colorWhite, 40).Key("mob-import-parse-go").Style(s.Grow(1)).OnClick(func() {
-					c.Blur()
 					a.ParseImportInput("")
 				})
 			}
@@ -1816,7 +1812,6 @@ func (a *App) renderMobileImportWorkspace(
 	startedAt time.Time,
 	doneInRun int,
 ) {
-	c := ui.Current()
 	st := summarizeImportRows(items)
 	okFg, okBg, warnFg, warnBg := importStatusColors(mp.Dark)
 	pls := a.store.Playlists()
@@ -1925,7 +1920,6 @@ func (a *App) renderMobileImportWorkspace(
 			}
 			saveBtn := mobActionPill(nil, fmt.Sprintf("保存已选 (%d)", st.SelectedCnt), saveBg, saveFg, 38).Key("mob-import-save").Style(s.Grow(1))
 			saveBtn.OnClick(func() {
-				c.Blur()
 				a.SaveImportedPlaylist()
 			})
 		})
@@ -2134,7 +2128,6 @@ func (a *App) renderMobileImportSwapSheet() {
 					inp.Key("mob-imp-swap-inp").Label("B 站换源搜索词").FocusRing(false).Style(s.FontSize(13.5), s.TextColor(mp.Text), s.Grow(1), s.MinWidth(0))
 				})
 				mobActionPill(nil, "搜索", mp.Accent, colorWhite, 40).Key("mob-imp-swap-go").OnClick(func() {
-					c.Blur()
 					a.SearchImportSwapCandidates(a.importSwapSearchInput.Peek())
 				})
 			})

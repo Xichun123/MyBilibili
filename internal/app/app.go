@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -98,11 +99,13 @@ type App struct {
 	importMatcher      *plimport.Matcher
 	importSwapSearcher plimport.BiliSearcher
 
-	winMu      sync.RWMutex
-	win        *mygo.Window
-	uiCtxs     []*ui.Context
-	tray       *trayController // 系统状态栏图标与迷你播控浮层（由 winMu 保护）
-	isHeadless bool
+	winMu         sync.RWMutex
+	win           *mygo.Window
+	mainCtx       *ui.Context
+	pendingToasts []ui.Toast
+	uiCtxs        []*ui.Context
+	tray          *trayController // 系统状态栏图标与迷你播控浮层（由 winMu 保护）
+	isHeadless    bool
 
 	// 响应式页面导航与交互状态信号（仅在 UI 主线程读写）
 	page                 *ui.Signal[PageID]
@@ -157,9 +160,6 @@ type App struct {
 	darkMode             *ui.Signal[bool]
 	themePref            *ui.Signal[string] // "dark" | "light" | "system"
 	deskCfg              *ui.Signal[library.DeskSettings]
-	toastMsg             *ui.Signal[string]
-	toastKind            *ui.Signal[toastKind]
-	toastSeq             *ui.Signal[int]
 	mobileExitArmed      *ui.Signal[bool]
 	mobileExitSeq        *ui.Signal[int]
 	bgVideoMode          player.VideoMode
@@ -356,7 +356,8 @@ type App struct {
 	updateLastChecked    time.Time
 	updateStatusText     string
 	updateStatusErr      bool
-	updateModalOpen      *ui.Signal[bool]
+	updateModalOpen       *ui.Signal[bool]
+	updateModalAllowClose bool
 	autoCheckUpdate      bool
 	ignoredUpdateVer     string
 	updateCancel         context.CancelFunc
@@ -500,9 +501,6 @@ func New(opts Options) (*App, error) {
 		darkMode:              ui.NewSignal(dark),
 		themePref:             ui.NewSignal(themePref),
 		deskCfg:               ui.NewSignal(store.DeskSettings()),
-		toastMsg:              ui.NewSignal(""),
-		toastKind:             ui.NewSignal(toastKindInfo),
-		toastSeq:              ui.NewSignal(0),
 		mobileExitArmed:       ui.NewSignal(false),
 		mobileExitSeq:         ui.NewSignal(0),
 		webdavEndpoint:        ui.NewSignal(wdCfg.Endpoint),
@@ -609,6 +607,30 @@ func (a *App) registerUIContext(c *ui.Context) {
 		a.uiCtxs = slices.DeleteFunc(a.uiCtxs, func(x *ui.Context) bool { return x == c })
 		a.winMu.Unlock()
 	})
+}
+
+// registerMainUIContext 登记主窗口的 UI Context，用于原生 Toast 投递与关闭，
+// 避免在打开托盘浮层或桌面歌词子窗时将提示误投递到子窗口。
+func (a *App) registerMainUIContext(c *ui.Context) {
+	a.winMu.Lock()
+	a.mainCtx = c
+	pending := a.pendingToasts
+	a.pendingToasts = nil
+	a.winMu.Unlock()
+	ui.OnCleanup(func() {
+		a.winMu.Lock()
+		if a.mainCtx == c {
+			a.mainCtx = nil
+		}
+		a.winMu.Unlock()
+	})
+	if len(pending) > 0 {
+		c.Post(func() {
+			for _, t := range pending {
+				c.AddToast(t)
+			}
+		})
+	}
 }
 
 // postMain 在 UI 主线程（或无头 Tester 下一帧前）安全执行 fn。
@@ -994,8 +1016,11 @@ func (a *App) resetMobileExitConfirm() {
 		if a.mobileExitArmed.Peek() {
 			a.mobileExitArmed.Set(false)
 		}
-		if a.toastMsg.Peek() == mobileExitConfirmToast {
-			a.toastMsg.Set("")
+		a.winMu.RLock()
+		ctx := a.mainCtx
+		a.winMu.RUnlock()
+		if ctx != nil {
+			ctx.CloseToast(mobileExitConfirmToast)
 		}
 	})
 }
@@ -1349,12 +1374,52 @@ func (a *App) showToast(msg string) {
 	a.showToastWithKind(msg, toastKindInfo)
 }
 
+func toastMessageIsError(msg string, kind toastKind) bool {
+	return kind == toastKindError ||
+		strings.Contains(msg, "失败") || strings.Contains(msg, "错误") ||
+		strings.Contains(msg, "无效") || strings.Contains(msg, "无法") ||
+		strings.Contains(msg, "不能为空") || strings.Contains(msg, "未找到")
+}
+
 func (a *App) showToastWithKind(msg string, kind toastKind) {
-	a.postMain(func() {
-		a.toastKind.Set(kind)
-		a.toastMsg.Set(msg)
-		bumpSig(a.toastSeq)
-	})
+	if msg == "" {
+		return
+	}
+	dur := 2800 * time.Millisecond
+	if kind == toastKindRoom || utf8.RuneCountInString(msg) > 14 {
+		dur = 3800 * time.Millisecond
+	}
+	toastType := "info"
+	if toastMessageIsError(msg, kind) {
+		toastType = "error"
+	} else if kind == toastKindRoom {
+		toastType = "room"
+	}
+	t := ui.Toast{
+		ID:      msg,
+		Title:   msg,
+		Type:    toastType,
+		Timeout: dur,
+	}
+
+	a.winMu.Lock()
+	w := a.win
+	ctx := a.mainCtx
+	if ctx == nil {
+		a.pendingToasts = append(a.pendingToasts, t)
+		a.winMu.Unlock()
+		return
+	}
+	a.winMu.Unlock()
+
+	deliver := func() {
+		ctx.AddToast(t)
+	}
+	if w != nil {
+		w.Update(deliver)
+		return
+	}
+	ctx.Post(deliver)
 }
 
 // openRenamePlaylist 打开歌单重命名弹窗（移动端为底部抽屉），并预填当前名称。
@@ -1420,7 +1485,7 @@ func (a *App) SetDeskLocked(locked bool) {
 	a.deskCfg.Set(cfg)
 	_ = a.store.SaveDeskSettings(cfg)
 	if a.desk != nil {
-		a.desk.updatePointerState()
+		a.desk.syncInputRegion()
 	}
 	a.syncTray()
 }
@@ -1494,9 +1559,8 @@ func (a *App) SaveWebDAVSettings() {
 	a.showToast("WebDAV 配置已保存")
 }
 
-// ToggleWebDAVAutoSync 开关多端自动同步并持久化配置。
-func (a *App) ToggleWebDAVAutoSync() {
-	next := !a.webdavAutoSync.Peek()
+// SetWebDAVAutoSync 设置 WebDAV 自动同步状态并持久化。
+func (a *App) SetWebDAVAutoSync(next bool) {
 	a.webdavAutoSync.Set(next)
 	cfg := a.currentWebDAVConfig()
 	_ = a.store.SaveWebDAVConfig(cfg)

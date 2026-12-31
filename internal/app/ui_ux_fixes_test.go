@@ -3,12 +3,14 @@ package app
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"mybilibili/internal/bilibili"
@@ -221,8 +223,8 @@ func TestMobileHomeReleasesBackToSystem(t *testing.T) {
 	// 1. 首页无弹层时首次返回拦截并进入二次确认；窗口内第二次返回交还系统
 	tt.Key(0, ui.KeyBack)
 	tt.Frame()
-	if fellThrough != 0 || !a.mobileExitArmed.Peek() || a.toastMsg.Peek() != mobileExitConfirmToast {
-		t.Fatalf("1st KeyBack on home should arm exit confirm, fellThrough=%d armed=%v toast=%q", fellThrough, a.mobileExitArmed.Peek(), a.toastMsg.Peek())
+	if fellThrough != 0 || !a.mobileExitArmed.Peek() || !tt.HasText(mobileExitConfirmToast) {
+		t.Fatalf("1st KeyBack on home should arm exit confirm, fellThrough=%d armed=%v texts=%q", fellThrough, a.mobileExitArmed.Peek(), tt.Texts())
 	}
 	tt.Key(0, ui.KeyBack)
 	tt.Frame()
@@ -507,4 +509,167 @@ func TestMobileRoomPaletteFollowsDarkNowPlaying(t *testing.T) {
 	if a.mobileRoomPalette().Dark {
 		t.Fatalf("expected light mobile room palette when Now Playing is closed in light mode")
 	}
+}
+
+func testRelativeLuminance(c style.Color) float64 {
+	lin := func(u uint8) float64 {
+		v := float64(u) / 255.0
+		if v <= 0.03928 {
+			return v / 12.92
+		}
+		return math.Pow((v+0.055)/1.055, 2.4)
+	}
+	return 0.2126*lin(c.R) + 0.7152*lin(c.G) + 0.0722*lin(c.B)
+}
+
+func testContrastRatio(a, b style.Color) float64 {
+	la, lb := testRelativeLuminance(a), testRelativeLuminance(b)
+	if la < lb {
+		la, lb = lb, la
+	}
+	return (la + 0.05) / (lb + 0.05)
+}
+
+func TestDesktopNativeThemeSwitchSegmentedToastAndDeskRegion(t *testing.T) {
+	// 1. 主题令牌：MenuHighlight/MenuHighlightText、npDarkTheme 滚动条与 ui.Switch 关闭态 WCAG >= 3:1 对比度
+	for _, dark := range []bool{false, true} {
+		th := buildUITheme(dark)
+		if th.MenuHighlight != th.SurfaceHover || th.MenuHighlightText != th.Text {
+			t.Fatalf("dark=%v: expected MenuHighlight=SurfaceHover & MenuHighlightText=Text", dark)
+		}
+		swTh := buildSwitchTheme(dark)
+		off := swTh.Resolve(swTh.Border).Mix(swTh.Resolve(swTh.Text), 0.15)
+		cardBg := paletteFor(dark).Card
+		if cr := testContrastRatio(off.Over(cardBg), cardBg); cr < 3.0 {
+			t.Fatalf("dark=%v: switch off-track contrast vs card = %.2f < 3.0", dark, cr)
+		}
+		if cr := testContrastRatio(off.Over(cardBg), colorWhite); cr < 3.0 {
+			t.Fatalf("dark=%v: switch off-track contrast vs white knob = %.2f < 3.0", dark, cr)
+		}
+	}
+	if npTh := npDarkTheme(); !npTh.Dark || npTh.ScrollbarStyle != npDarkScrollbarStyle {
+		t.Fatalf("npDarkTheme must be dark with npDarkScrollbarStyle")
+	}
+
+	// 2. 桌面原生 ui.Switch：全部 7 处开关具备 RoleSwitch、点击持久化且外部写入无反馈环路
+	a := newTestApp(t)
+	a.page.Set(PageSettings)
+	tt := ui.NewTester(a.View, 1220, 2600)
+	defer tt.Close()
+	tt.Frame()
+
+	for _, tc := range []struct {
+		label string
+		read  func() bool
+	}{
+		{"原视频（MV）叠加歌词", a.mvLyricsVisible.Peek},
+		{"收藏单曲防重模式", a.favoriteDedup.Peek},
+		{"自动精简 B 站视频标题", a.smartTitleClean.Peek},
+		{"桌面悬浮歌词", func() bool { return a.deskCfg.Peek().Enabled }},
+		{"锁定鼠标穿透", func() bool { return a.deskCfg.Peek().Locked }},
+		{"WebDAV 自动同步", a.webdavAutoSync.Peek},
+		{"启动时自动检查更新", func() bool { return a.snapshotUpdate().autoCheck }},
+	} {
+		before := tc.read()
+		info, ok := tt.AccessByRole(ui.RoleSwitch, tc.label)
+		if !ok {
+			t.Fatalf("desktop switch %q missing RoleSwitch", tc.label)
+		}
+		if info.Checked != before {
+			t.Fatalf("desktop switch %q initial Checked=%v, want %v", tc.label, info.Checked, before)
+		}
+		if err := tt.Click(tc.label); err != nil {
+			t.Fatalf("click desktop switch %q: %v", tc.label, err)
+		}
+		tt.Frame()
+		if tc.read() == before {
+			t.Fatalf("desktop switch %q did not toggle state on click", tc.label)
+		}
+		afterInfo, _ := tt.AccessByRole(ui.RoleSwitch, tc.label)
+		if afterInfo.Checked != tc.read() {
+			t.Fatalf("desktop switch %q a11y Checked=%v != state=%v", tc.label, afterInfo.Checked, tc.read())
+		}
+	}
+
+	// 3. 原生 ui.SegmentedBase：RoleRadioGroup/RoleRadio + 键盘方向键/Home/End 导航
+	a.page.Set(PageDiscover)
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleRadio, "热歌榜"); !ok {
+		t.Fatalf("expected deskSpringSegmented segment 热歌榜 to expose RoleRadio")
+	}
+	if err := tt.Click("热歌榜"); err != nil {
+		t.Fatalf("click segmented 热歌榜: %v", err)
+	}
+	tt.Frame()
+	if a.discoverTab.Peek() != DiscoverTabHot {
+		t.Fatalf("discoverTab = %v, want DiscoverTabHot", a.discoverTab.Peek())
+	}
+	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	if a.discoverTab.Peek() != DiscoverTabNew {
+		t.Fatalf("KeyRight on SegmentedBase: discoverTab = %v, want DiscoverTabNew", a.discoverTab.Peek())
+	}
+	tt.Key(0, ui.KeyHome)
+	tt.Frame()
+	if a.discoverTab.Peek() != DiscoverTabForYou {
+		t.Fatalf("KeyHome on SegmentedBase: discoverTab = %v, want DiscoverTabForYou", a.discoverTab.Peek())
+	}
+
+	// 4. 原生 ui.ToastViewportBase：展示、非阻塞穿透与自动消失
+	a.showToast("原生通知测试")
+	tt.Frame()
+	if !tt.HasText("原生通知测试") {
+		t.Fatalf("expected native toast visible after Frame(), texts=%q", tt.Texts())
+	}
+	tt.Advance(3200 * time.Millisecond)
+	if tt.HasText("原生通知测试") {
+		t.Fatalf("expected native toast auto-dismissed after timeout")
+	}
+
+	// 5. 桌面歌词 SetInputRegion 几何热区与无头视图响应干净性
+	rect := deskUnlockRect(deskWidth)
+	if rect.Width < 52 || rect.Height < deskTopPad+deskBarH || rect.X <= 0 || rect.X+rect.Width >= deskWidth {
+		t.Fatalf("unexpected deskUnlockRect(%d) = %+v", deskWidth, rect)
+	}
+	d := newDeskLyrics(a)
+	dtt := ui.NewTester(d.view, deskWidth, deskHeight)
+	defer dtt.Close()
+	dtt.Frame()
+	a.SetDeskLocked(true)
+	dtt.Frame()
+	assertCleanReactivity(t, dtt)
+
+	// 6. 桌面 scrubber PointerCancel 不触发 seek 且恢复外部进度同步
+	posSig := ui.NewSignal(20 * time.Second)
+	seekCount := 0
+	stt := ui.NewTester(func() {
+		scrubber(
+			posSig.Get,
+			func() time.Duration { return 200 * time.Second },
+			func() float64 { return 1 },
+			func() bool { return false },
+			func() style.Color { return colorWhite.Alpha(0.2) },
+			func() style.Color { return colorWhite },
+			16,
+			func(time.Duration) { seekCount++ },
+		).Style(style.Width(200))
+	}, 240, 40)
+	defer stt.Close()
+	stt.Frame()
+	r, ok := stt.Find("播放进度")
+	if !ok {
+		t.Fatalf("desktop scrubber missing label 播放进度")
+	}
+	stt.Press(ui.Point{X: r.X + r.W*0.75, Y: r.Y + r.H/2}, 0)
+	stt.CancelPress()
+	if seekCount != 0 {
+		t.Fatalf("desktop scrubber PointerCancel must not seek, got %d seeks", seekCount)
+	}
+	posSig.Set(90 * time.Second)
+	stt.Frame()
+	if info, ok := stt.AccessByRole(ui.RoleSlider, "播放进度"); !ok || math.Abs(info.Now-90) > 1 {
+		t.Fatalf("desktop scrubber did not resume external position sync after PointerCancel: ok=%v now=%v", ok, info.Now)
+	}
+	assertCleanReactivity(t, stt)
+	assertCleanReactivity(t, tt)
 }

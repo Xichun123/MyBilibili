@@ -126,6 +126,7 @@ func main() {
 			dlog.Info("single_instance_exit")
 			return
 		}
+		mygo.Updater.JudgeStart()
 	}
 
 	application, err := app.New(app.Options{AppVersion: embeddedAppVersion()})
@@ -218,6 +219,13 @@ func main() {
 		})
 		application.AttachWindow(mainWin)
 		incoming.markReadyAndFlush()
+		if !smokeExit {
+			if rolledBack := mygo.Updater.RolledBack(); rolledBack != "" {
+				dlog.Warn("update_rolled_back", "version", rolledBack)
+				log.Printf("update rolled back from version %s after failed startup", rolledBack)
+				application.NotifyUpdateRolledBack(rolledBack)
+			}
+		}
 
 		// 关闭窗口时隐藏到系统托盘继续听歌，仅在应用退出或系统注销时放行销毁。
 		mainWin.OnClose(func(e *mygo.CloseEvent) {

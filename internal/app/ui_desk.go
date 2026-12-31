@@ -3,7 +3,6 @@ package app
 import (
 	"math"
 	"runtime"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -20,25 +19,24 @@ const (
 	deskBarH   = 32
 )
 
-var deskSupported = runtime.GOOS == "darwin" || runtime.GOOS == "windows"
+var deskSupported = runtime.GOOS == "darwin" || runtime.GOOS == "windows" || runtime.GOOS == "linux"
 
 // deskLyrics 复刻 MySpotify 的桌面悬浮歌词独立窗口：
-// 置顶透明无边框 Panel 窗，不抢焦点；悬停显示播控与拖动栏；锁定后鼠标穿透，仅顶部中央解锁按钮响应点击。
+// 置顶透明无边框 Panel 窗，不抢焦点；未锁定时悬停显示播控与拖动栏；
+// 锁定后通过原生 Window.SetInputRegion 仅保留顶部中央解锁热区，其余区域跨平台（macOS/Windows/Linux）原生穿透。
 type deskLyrics struct {
-	a       *App
-	win     *mygo.Window
-	shown   bool
-	hover   *ui.Signal[bool]
-	passing bool
-
-	stopMu sync.Mutex
-	stopCh chan struct{}
+	a           *App
+	win         *mygo.Window
+	shown       bool
+	hover       *ui.Signal[bool]
+	unlockHover *ui.Signal[bool]
 }
 
 func newDeskLyrics(a *App) *deskLyrics {
 	d := &deskLyrics{
-		a:     a,
-		hover: ui.NewSignal(false),
+		a:           a,
+		hover:       ui.NewSignal(false),
+		unlockHover: ui.NewSignal(false),
 	}
 	if a.isHeadless || !deskSupported {
 		return d
@@ -77,7 +75,6 @@ func (d *deskLyrics) Close() {
 	if d == nil {
 		return
 	}
-	d.stopPolling()
 	if d.win != nil {
 		d.win.Destroy()
 		d.win = nil
@@ -97,52 +94,15 @@ func (d *deskLyrics) setEnabled(on bool) {
 	}
 	d.shown = on
 	d.hover.Set(false)
+	d.unlockHover.Set(false)
 	if on {
 		d.syncWindowHeight(d.a.deskCfg.Peek().FontSize)
 		d.win.ShowInactive()
-		d.updatePointerState()
-		d.startPolling()
+		d.syncInputRegion()
 	} else {
-		d.stopPolling()
+		d.win.SetInputRegion(nil)
 		d.win.Hide()
 	}
-}
-
-func (d *deskLyrics) startPolling() {
-	d.stopMu.Lock()
-	if d.stopCh != nil {
-		d.stopMu.Unlock()
-		return
-	}
-	ch := make(chan struct{})
-	d.stopCh = ch
-	d.stopMu.Unlock()
-
-	go func() {
-		ticker := time.NewTicker(120 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ch:
-				return
-			case <-ticker.C:
-				if d.win != nil && d.shown {
-					d.win.Update(func() {
-						d.updatePointerState()
-					})
-				}
-			}
-		}
-	}()
-}
-
-func (d *deskLyrics) stopPolling() {
-	d.stopMu.Lock()
-	if d.stopCh != nil {
-		close(d.stopCh)
-		d.stopCh = nil
-	}
-	d.stopMu.Unlock()
 }
 
 func abs32(v float32) float32 {
@@ -187,6 +147,7 @@ func (d *deskLyrics) syncWindowHeight(fontSize float32) {
 		w = deskWidth
 	}
 	d.win.SetBounds(mygo.Rectangle{X: b.X, Y: newY, Width: w, Height: wantH})
+	d.applyInputRegion(w)
 }
 
 // clampDeskLyricColor 将桌面歌词主色转换至 Oklch 并钳位亮度 L >= 0.84，
@@ -218,24 +179,44 @@ func clampDeskLyricColor(c s.Color) s.Color {
 	return s.Oklch(float32(L), float32(C), float32(H))
 }
 
-// updatePointerState 检测鼠标是否停留在桌面歌词窗或中央「解锁」按钮热区，动态切换点击穿透。
-func (d *deskLyrics) updatePointerState() {
-	if d.win == nil || !d.shown {
+// deskUnlockRect 返回锁定穿透状态下顶部中央解锁热区（含四周 8px 退出缓冲环，确保离开解锁槽时在各平台稳定触发 OnHover(false)）。
+func deskUnlockRect(winW int) mygo.Rectangle {
+	if winW <= 0 {
+		winW = deskWidth
+	}
+	const (
+		slotW = 68
+		slotH = deskTopPad + deskBarH + 8
+	)
+	return mygo.Rectangle{
+		X:      max(0, (winW-slotW)/2),
+		Y:      0,
+		Width:  slotW,
+		Height: slotH,
+	}
+}
+
+// syncInputRegion 根据当前锁定状态刷新原生窗口输入区域，并在进入锁定时清空悬停态。
+func (d *deskLyrics) syncInputRegion() {
+	if d == nil || d.win == nil || !d.shown {
 		return
 	}
-	pt := mygo.Screen.CursorScreenPoint()
-	b := d.win.Bounds()
-	x, y := float32(pt.X-b.X), float32(pt.Y-b.Y)
-	inside := x >= 0 && y >= 0 && x < float32(b.Width) && y < float32(b.Height)
-	d.hover.Set(inside)
-	const unlockHalf = float32(deskBarH+16) / 2
-	onUnlock := inside && abs32(x-float32(b.Width)/2) <= unlockHalf && abs32(y-deskTopPad-deskBarH/2) <= unlockHalf
-	locked := d.a.deskCfg.Peek().Locked
-	pass := locked && !onUnlock
-	if pass != d.passing {
-		d.passing = pass
-		d.win.SetIgnoreMouseEvents(pass)
+	if d.a.deskCfg.Peek().Locked {
+		d.hover.Set(false)
+		d.unlockHover.Set(false)
 	}
+	d.applyInputRegion(d.win.Bounds().Width)
+}
+
+func (d *deskLyrics) applyInputRegion(winW int) {
+	if d == nil || d.win == nil || !d.shown {
+		return
+	}
+	if d.a.deskCfg.Peek().Locked {
+		d.win.SetInputRegion([]mygo.Rectangle{deskUnlockRect(winW)})
+		return
+	}
+	d.win.SetInputRegion(nil)
 }
 
 type deskLines struct {
@@ -342,6 +323,11 @@ func (d *deskLyrics) view() {
 	ui.Watch(fontSize, func(sz, _ float32) {
 		d.syncWindowHeight(sz)
 	})
+	ui.Watch(c.Size().Get, func(sz, _ ui.Size) {
+		if d.a.deskCfg.Peek().Locked && sz.Width > 0 {
+			d.applyInputRegion(int(math.Round(float64(sz.Width))))
+		}
+	})
 
 	ui.Column().Style(
 		s.Width(s.Fill),
@@ -356,27 +342,41 @@ func (d *deskLyrics) view() {
 		s.Padding(deskTopPad, 20, 12, 20),
 		s.Align(s.Center),
 		s.Gap(6),
-	).Children(func() {
-		// 顶部工具栏：未锁定且悬停显示完整控制条（可拖拽移动位置）；锁定且悬停仅在中央显示解锁键。
+	).OnHover(func(in bool) {
+		d.hover.Set(in)
+	}).Children(func() {
+		// 顶部工具栏：未锁定且悬停显示完整控制条（可拖拽移动位置）；锁定时由原生 SetInputRegion 仅保留顶部中央解锁槽，悬停即浮现解锁键。
 		ui.Row().Style(s.Width(s.Fill), s.Height(deskBarH), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-			ui.Show(d.hover, func() {
-				ui.Show(func() bool { return d.a.deskCfg.Get().Locked }, func() {
-					btn := ui.ButtonBase().Key("desk-unlock").Style(s.Width(34), s.Height(30),
-						s.Radius(15),
-						s.HitSlop(4),
-						s.Background(s.RGBA(20, 20, 24, 0.85)),
-						s.BorderWidth(1),
-						s.BorderColor(s.RGBA(255, 255, 255, 0.16)),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.TextColor(colorWhite),
-						s.Cursor(s.CursorPointer),
-					).Label("解锁桌面歌词").Tooltip("点击解锁桌面歌词")
-					btn.Children(func() { ui.Icon(iconUnlock).Style(s.Width(15), s.Height(15)) })
-					btn.OnClick(func() {
-						d.a.SetDeskLocked(false)
+			ui.Show(func() bool { return d.a.deskCfg.Get().Locked }, func() {
+				ui.Box().Key("desk-unlock-slot").Style(
+					s.Width(52),
+					s.Height(deskBarH),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+				).OnHover(func(in bool) {
+					d.unlockHover.Set(in)
+				}).Children(func() {
+					ui.Show(d.unlockHover, func() {
+						btn := ui.ButtonBase().Key("desk-unlock").Style(s.Width(34), s.Height(30),
+							s.Radius(15),
+							s.HitSlop(4),
+							s.Background(s.RGBA(20, 20, 24, 0.85)),
+							s.BorderWidth(1),
+							s.BorderColor(s.RGBA(255, 255, 255, 0.16)),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.TextColor(colorWhite),
+							s.Cursor(s.CursorPointer),
+						).Label("解锁桌面歌词").Tooltip("点击解锁桌面歌词")
+						btn.Children(func() { ui.Icon(iconUnlock).Style(s.Width(15), s.Height(15)) })
+						btn.OnClick(func() {
+							d.a.SetDeskLocked(false)
+							d.hover.Set(true)
+						})
 					})
-				}, func() {
+				})
+			}, func() {
+				ui.Show(d.hover, func() {
 					ui.Row().Style(
 						s.Height(deskBarH),
 						s.Padding(0, 10),

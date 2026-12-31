@@ -48,12 +48,12 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
   await snap(app, '01-discover-dark');
 
   // 1.5 切换到「歌单」板块，验证真实 B 站多 P 歌单加载后切回热歌榜
-  await screen.getByRole('button', '歌单').tap();
+  await screen.getByRole('radio', '歌单').tap();
   await expect(screen.getByRole('button', '学习')).toBeVisible({ timeout: 5_000 });
   await expect(screen.getByRole('button', '连播整张歌单').first()).toBeVisible({ timeout: 15_000 });
   await snap(app, '01b-playlists-featured-dark');
   // 切回热歌榜，确保后续流程发现页处于默认热歌单曲流
-  await screen.getByRole('button', '热歌榜').tap();
+  await screen.getByRole('radio', '热歌榜').tap();
   await expect(screen.getByRole('button', '播放全部')).toBeVisible({ timeout: 10_000 });
 
   // 2. 进入搜索页并逐字输入含 l/m/空格 的真实关键词，验证不与全局单键快捷键冲突
@@ -88,10 +88,10 @@ test('launches MyBilibili, searches Bilibili live, verifies queue drawer, downlo
 
   // 3.5 搜索页切到「歌单」单独搜索指定歌手多 P 歌单，验证真实 B 站歌单卡片渲染并可切回「单曲」
   await searchBox.fill('王力宏');
-  await screen.getByRole('button', '歌单').tap();
+  await screen.getByRole('radio', '歌单').tap();
   await expect(screen.getByRole('button', '连播整张歌单').first()).toBeVisible({ timeout: 20_000 });
   await snap(app, '02b-search-playlists-dark');
-  await screen.getByRole('button', '单曲').tap();
+  await screen.getByRole('radio', '单曲').tap();
   await expect(screen.getByRole('button', '下一首播放').first()).toBeVisible({ timeout: 15_000 });
 
   // 3.6 搜索长视频合集关键词，验证搜索结果自动补齐并展示“展开视频分 P”按钮，点击可展开分 P 详情并返回
@@ -189,8 +189,8 @@ test('plays a real Bilibili track, opens now-playing lyrics, switches to MV thea
   // 3. 展开全屏正在播放与歌词页，验证编辑歌名/查看原视频弹窗与左上角音质标下拉切换菜单
   await openNP.tap();
   await expect(screen.getByRole('button', '收起播放页')).toBeVisible({ timeout: 5_000 });
-  await expect(screen.getByRole('button', '显示滚动歌词')).toBeVisible();
-  await expect(screen.getByRole('button', '显示待播队列')).toBeVisible();
+  await expect(screen.getByRole('radio', '显示滚动歌词')).toBeVisible();
+  await expect(screen.getByRole('radio', '显示待播队列')).toBeVisible();
   await snap(app, '09-now-playing');
 
   await screen.getByRole('button', '编辑歌名与歌手').tap();

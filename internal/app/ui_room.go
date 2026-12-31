@@ -1054,11 +1054,9 @@ func (a *App) renderMobileRoomLobbyBody() {
 				})
 				ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 					mobActionPill(iconClipboard, "粘贴并加入", mp.SurfaceRaised, mp.Text, 36).Key("mob-room-paste").Style(s.Grow(1)).OnClick(func() {
-						c.Blur()
 						a.PasteAndJoinRoomAction()
 					})
 					mobActionPill(nil, joinLbl, mp.AccentSoft, mp.Accent, 36).Key("mob-room-join").Style(s.Grow(1)).OnClick(func() {
-						c.Blur()
 						a.JoinRoomAction()
 					})
 				})
@@ -1079,7 +1077,6 @@ func (a *App) renderMobileRoomLobbyBody() {
 					createBg, createFg = mp.SurfaceRaised, mp.Text
 				}
 				mobActionPill(iconListenTogether, createLbl, createBg, createFg, 40).Key("mob-room-create").Style(s.Width(s.Fill)).OnClick(func() {
-					c.Blur()
 					a.CreateRoomAction()
 				})
 			})
@@ -1136,7 +1133,6 @@ func (a *App) renderMobileRoomLobbyBody() {
 							)
 						})
 						mobActionPill(nil, "完成", mp.Accent, colorWhite, 38).Key("mob-room-save-nick").OnClick(func() {
-							c.Blur()
 							a.SaveRoomSettings()
 						})
 					})
