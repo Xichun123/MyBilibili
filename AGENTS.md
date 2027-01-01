@@ -10,7 +10,8 @@ MyBilibili 是一款基于 Go 与 MyGo (`github.com/egoist/mygo`) 打造的原�
 
 - **开发期原则**：允许直接破坏性更新，不编写也不保留历史数据迁移或旧字段兼容层。
 - **界面与文档规范**：界面显示文字与正式文档中不出现任何内部版本号。
-- **发版更新日志规范**：每次发版前须在根目录 `CHANGELOG.md` 顶部补充对应版本（`## x.y.z`）的简洁用户向中文日志，篇幅简短、不写技术实现细节，只说明新增了什么功能、修复了什么问题；桌面端更新清单（`mygo build`）与 GitHub Actions 发布流水线会自动读取该段落同步到更新弹窗与发布页。
+- **版本号规范**：采用日期版本号 `YY.MMDD.N`（如 2027-01-01 当天首次发版为 `27.0101.1`，同日再发为 `27.0101.2`），`N` 从 1 起按当天发版次数递增；`mygo.json` 的 `version` 与 Git tag（`v27.0101.1`）保持一致，发布流水线会校验格式并据此推导 Android `versionCode`（`YY×1000000 + MMDD×100 + N`）。
+- **发版更新日志规范**：每次发版前须在根目录 `CHANGELOG.md` 顶部补充对应版本（`## YY.MMDD.N`）的简洁用户向中文日志，篇幅简短、不写技术实现细节，只说明新增了什么功能、修复了什么问题；桌面端更新清单（`mygo build`）与 GitHub Actions 发布流水线会自动读取该段落同步到更新弹窗与发布页。
 - **发版房间服同步检查**：每次发版前对比上个版本 tag，检查 `cmd/roomserver/`、`internal/roomserver/`、`internal/roomproto/` 是否有变更（`git diff <last-tag>..HEAD -- cmd/roomserver internal/roomserver internal/roomproto`）。仅当上述目录有改动时，须同步交叉编译 `linux/amd64` 二进制并通过 `vpsctl` 原子替换 RackNerd（`rn`）上的 `/opt/mybilibili-room/roomserver`、重启 `mybilibili-room.service`，并验收 `https://comusic.ixichun.com/healthz` 返回 `ok: true` 及 `MYBILI_LIVE=1 go test -v ./internal/room -run TestLiveRoomServerEndToEnd` 通过；未涉及这三处改动时无需重部署房间服。
 - **数据最小单元**：统一以 `(bvid, cid)` 作为单曲最小标识，单 P 视频视为分 P 数为 1 的特例。
 - **B站接口纪律**：

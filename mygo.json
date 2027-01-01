@@ -1,7 +1,7 @@
 {
   "name": "MyBilibili",
   "identifier": "com.mybilibili",
-  "version": "0.1.22",
+  "version": "27.0101.1",
   "urlSchemes": ["mybilibili"],
   "out": "build",
   "updates": {

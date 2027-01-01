@@ -176,8 +176,13 @@ func TestLiveDiscoverSources(t *testing.T) {
 	if err != nil || len(hot2) < 10 {
 		t.Fatalf("MusicHotRank(2): err=%v len=%d", err, len(hot2))
 	}
-	if hot1[0].BVID == hot2[0].BVID {
-		t.Fatalf("expected MusicHotRank page 2 to differ from page 1, both start with %s", hot1[0].BVID)
+	// 周榜榜首可能连续多期不变，只要求整期曲目序列不同。
+	sameList := len(hot1) == len(hot2)
+	for i := 0; sameList && i < len(hot1); i++ {
+		sameList = hot1[i].BVID == hot2[i].BVID
+	}
+	if sameList {
+		t.Fatalf("expected MusicHotRank page 2 to differ from page 1, got identical %d tracks", len(hot1))
 	}
 
 	newSongs, err := client.MusicNewReleases(ctx)

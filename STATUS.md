@@ -2,6 +2,11 @@
 
 ## 当前任务
 
+已完成 MyGo 升级至 `v1.0.0-beta.20` 并切换日期版本号（首个日期版本 `27.0101.1`）：
+- **版本号规范**：改用 `YY.MMDD.N`；`release.yml` 校验格式并显式注入 Android `versionCode = YY×1000000 + MMDD×100 + N`（MyGo 默认 `major×10000+minor×100+patch` 推导在跨年时会倒退）。
+- **beta.20 差异核对**：逐项比对 beta.19→beta.20 源码与文档，本次为缺陷修复与平台打磨（Linux 最低 GTK 降至 4.6、音频输出采样率自动回退、Windows 安装/卸载自动退出运行中的应用、触控滚动命中修正等），无可替换现有自研模块的新能力；`PullToRefresh` 底部越界阻尼与 `overscrollStretch` 相关代码未变，Android 仍无内置 Media3 播放器与自更新，相关自研实现保留。唯一迁移：移动端原视频舞台删除手算 `宽×9/16` 高度，改用原生 `style.AspectRatio(16.0/9)`（修正原先按窗口宽估算导致的比例偏差）。
+- **测试修正**：`TestLiveDiscoverSources` 改为比较整期榜单序列（全站音乐榜榜首可连续多期相同）。
+
 已完成 MyGo 框架升级至 `v1.0.0-beta.19` 及全端原生 API 深度迁移（零兼容性残留）：
 - **依赖、启动回滚、Android 配置与全桌面 CI 瘦身（`go.mod` / `main.go` / `mygo.json` / `AndroidManifest.xml` / `.github/workflows/release.yml`）**：升级 `github.com/egoist/mygo` 至 `v1.0.0-beta.19`（`go tool mygo version` 确认 `1.0.0-beta.19`）；桌面端启动单实例锁后接入 `mygo.Updater.JudgeStart()` 保护 `app.New(...)` 启动期崩溃自动回滚，并在就绪后单次读取 `mygo.Updater.RolledBack()` 联动日志与 `App.NotifyUpdateRolledBack` 提示；`mygo.json` 启用原生 `android.cleartextLocalhost: true` 并移除 5 项与 `AndroidManifest.xml` 重复的权限，彻底删除自定义 `mybilibili_network_security_config.xml`；发版流水线将 `GOFLAGS=-tags=mygo_nowebview` 扩展至 macOS / Windows / Linux 全部桌面目标。
 - **桌面端与共享主题原语原生迁移（`theme.go` / `app.go` / `ui_main.go` / `ui_pages.go` / `ui_nowplaying.go` / `ui_comments.go` / `ui_desk.go` / `ui_tray.go` / `ui_update.go`）**：`buildUITheme` 配置 `MenuHighlight`/`MenuHighlightText` 统一绘制型菜单高亮；删除自绘 `deskSwitch` 与死包装 `ToggleWebDAVAutoSync`/`ToggleAutoCheckUpdate`，全部 7 处桌面开关与移动更新开关迁至原生 `ui.Switch`（经局部 `ui.Themed` 覆写关闭态 `Border` 保障浅/深卡片与白钮均 ≥ 3:1 WCAG 非文本对比度）；`deskSpringSegmented` 升级至 `ui.SegmentedBase` 获得真实 `RoleRadioGroup`/`RoleRadio`、方向键与 `Home`/`End` 漫游焦点；Toast 迁至原生 `ui.ToastViewportBase` + `c.AddToast`/`c.CloseToast`（按 `mainCtx` 隔离托盘与歌词子窗并支持挂载前队列），删除旧 `toastMsg`/`toastKind`/`toastSeq` 与 `renderToast`；全屏播放页、歌词与评论面板全面接入 `ui.Themed(npDarkTheme())` 并删除全部手工 `.ScrollbarStyle(...)`；桌面悬浮歌词启用 Linux 支持（`darwin || windows || linux`），以原生 `Window.SetInputRegion` + 根/解锁槽 `OnHover` 彻底替换 120ms `CursorScreenPoint` 轮询与 `SetIgnoreMouseEvents`；双端更新弹窗迁至原生 `ui.DialogBase` + 零闪烁 `refusable`（`ui.Watch`）拒关守卫；修复桌面 `scrubber` 与托盘 `trayVolumeSlider` 的 `PointerCancel` 卡死缺陷。
@@ -38,12 +43,12 @@
 
 ### 易重蹈的高成本工程约束
 - **Android 滚动性能红线**：尽管 MyGo `v1.0.0-beta.19` 通过 `paintStretchLayer` GPU 缓存缓解了越界拉伸期的圆角裁剪掉帧，仍坚持移动端滚动卡片、封面、缩略图、迷你播放条与头像零额外裁剪与零过绘红线——封面圆角一律透传至图片原生着色器（`renderFadeCoverWithPlaceholder` / `renderFixedCover`），禁止叠加多层全屏底色或给滚动卡片加高斯 `BoxShadow`。长列表分页必须用 `ui.DynamicOn` + `ui.For` 增量追加，配合临近底部自动预取（`TrackScroll`）与加载中骨架卡片缓冲高度（规避 `beta.19` `touch.go` 底部 `overscrollStretch` 回弹期续滑锁死）；固定 URL 列表封面走终态锁定 `renderFixedCover` 脱离全局 `coverVer` 广播，缩略图拉取走 4 并发 `coverSem` 与 40ms 合并刷新，柔焦背景 `blurCoverBackdrop` 仅在全屏播放页按需后台计算（较 GPU `style.Blur` 显著节省显存与填充率并保留 1.45× 饱和度增强）。
-- **MyGo `v1.0.0-beta.19` 框架实测边界**：
-  - 移动端 `ScrollView` 仍不可直接挂 `PullToRefresh`（`beta.19` 仍在底部越界时跳过 `0.25x` 阻尼），发现页须保留外层自定义 `DragAxis(Vertical)` 下拉容器。
+- **MyGo `v1.0.0-beta.20` 框架实测边界**：
+  - 移动端 `ScrollView` 仍不可直接挂 `PullToRefresh`（`beta.20` 仍在底部越界时跳过 `0.25x` 阻尼），发现页须保留外层自定义 `DragAxis(Vertical)` 下拉容器。
   - 开关控件统一采用核心原生 `ui.Switch`（经 `appSwitch` 局部 `ui.Themed` 保障关闭态轨道 ≥ 3:1 对比度；移动端加 `HitSlop(12, 4)` 与 `Haptics.Light()`），不再引入 `ui/mobile`（`mobile.Switch` 仍不触发 `OnChange`）。
   - 触控拖拽原语（`beta.17+`）：凡监听 `OnPointer` 且需在滚动容器或可点击子元素上接管拖拽的控件（进度条、迷你播放条、播放页下拉、底抽屉），均须显式声明 `.DragAxis(...)` 并处理 `ui.PointerCancel`；含 `LivePose` 位移的拖拽层须使用 `ev.Window` 坐标避免反向偏移。
   - 状态栏托盘（`internal/app/ui_tray.go`）：macOS 保持 `Popover: false`（防止唤起后台主窗）、`SetMenu(nil)` + `OnRightClick`/`PopUpMenu`（避免常驻菜单吞掉左键迷你播控）与 `SetThemes` 托管深浅外观，禁止在 `ui.Effect` 内读写 `c.Theme()`；Windows 与 Linux 使用 `Tray.OnMenuWillOpen` + 稳定 `MenuItem.ID` 按需重建菜单（Linux 刻意不绑 `OnClick` 以保持 GNOME 单击立即弹菜单）。主窗与悬浮歌词窗关闭/退出统一由 `CloseEvent.Quitting` 区分，退出清理统一放 `OnQuit`。
-  - 平台与更新能力边界：无修饰键全局快捷键依赖 `leavesToText` 与 `c.FocusTakesText()` 隔离输入焦点；Android `Back`/`Escape` 保留按 `canHandleEscapeOrBack` 动态挂载以支持首页 2 秒二次返回退出到桌面；Linux 系统分享回退剪贴板；MyGo `beta.19` 仍无内置 Android Media3 后台音画播放器及 Android 自更新/APK 增量能力，`internal/androidmedia`、`internal/updater/android_update.go`、`cmd/apkdelta` 与 `cmd/r2sync` 保持自研。
+  - 平台与更新能力边界：无修饰键全局快捷键依赖 `leavesToText` 与 `c.FocusTakesText()` 隔离输入焦点；Android `Back`/`Escape` 保留按 `canHandleEscapeOrBack` 动态挂载以支持首页 2 秒二次返回退出到桌面；Linux 系统分享回退剪贴板；MyGo `beta.20` 仍无内置 Android Media3 后台音画播放器及 Android 自更新/APK 增量能力，`internal/androidmedia`、`internal/updater/android_update.go`、`cmd/apkdelta` 与 `cmd/r2sync` 保持自研。
   - 全仓 HTTP / WebSocket 客户端统一继承 `mygo/netproxy.Transport()`（需定制连接池参数时先 `.Clone()` 避免竞态）。
 - **媒体与同步关键约束**：
   - 音画零中断依赖「纯音频常驻主时钟 + 静音视频画轨自动对齐」；桌面端解码器隔离在 `!android` 标签，Android 包体不链接 `tphakala/go-aac`。

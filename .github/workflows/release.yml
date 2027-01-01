@@ -14,6 +14,7 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
+      version_code: ${{ steps.tag.outputs.version_code }}
     steps:
       - uses: actions/checkout@v7
 
@@ -21,6 +22,13 @@ jobs:
         id: tag
         run: |
           version="$(jq -r .version mygo.json)"
+          # 日期版本号：YY.MMDD.N（N 为当天第几次发版，从 1 开始）
+          if ! [[ "$version" =~ ^([0-9]{2})\.((0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01]))\.([1-9][0-9]?)$ ]]; then
+            echo "::error::mygo.json version '$version' is not in YY.MMDD.N format (e.g. 27.0101.1)"
+            exit 1
+          fi
+          # Android versionCode 须单调递增：YY×1000000 + MMDD×100 + N（如 27.0101.1 → 27010101）
+          version_code=$(( 10#${BASH_REMATCH[1]} * 1000000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[5]} ))
           tag="v${version}"
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             if [ "$GITHUB_REF_NAME" != "$tag" ]; then
@@ -35,6 +43,7 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version_code=$version_code" >> "$GITHUB_OUTPUT"
 
       - name: Create draft release
         env:
@@ -192,6 +201,10 @@ jobs:
           fi
           if [ "${{ matrix.name }}" != "Android" ]; then
             export GOFLAGS="${GOFLAGS:+$GOFLAGS }-tags=mygo_nowebview"
+          else
+            # MyGo 默认按 major×10000+minor×100+patch 推导，日期版本跨年会倒退，这里显式注入
+            jq --argjson code "${{ needs.prepare.outputs.version_code }}" '.android.versionCode = $code' mygo.json > mygo.json.tmp
+            mv mygo.json.tmp mygo.json
           fi
           go tool mygo build -platform "${{ matrix.platform }}" -version "$VERSION"
 

@@ -4451,19 +4451,9 @@ func (a *App) renderMobileNowPlayingCard(getVideo func() player.VideoInstance) {
 						)
 						attachNPDrag(stageZone)
 						stageZone.Children(func() {
-							mvW := func() float32 {
-								w := c.Size().Get().Width
-								if w <= 0 {
-									w = 360
-								}
-								sa := c.SafeArea().Get()
-								return max(float32(240), w-padH*2-sa.Left-sa.Right)
-							}
 							ui.Box().Style(
 								style.Width(style.Fill),
-								style.Height(func() style.Length {
-									return style.Px(mvW() * 9 / 16)
-								}),
+								style.AspectRatio(16.0/9),
 								style.Radius(14),
 								style.Overflow(style.Clip),
 								style.Background(style.Hex("#050608")),
